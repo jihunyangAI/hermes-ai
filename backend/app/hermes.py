@@ -1,0 +1,143 @@
+"""헤르메스 해설 (MVP: 규칙 기반).
+
+모든 수치는 실행 엔진이 계산한 결과 JSON에서만 가져온다 (기획서 9.4).
+LLM 해설·대화는 Phase 2에서 이 모듈 뒤에 붙인다.
+"""
+
+from .codegen import TASK_LABEL
+
+
+def _pct(x: float) -> str:
+    return f"{x * 100:.1f}%"
+
+
+def dataset_insights(prof: dict, target: str | None = None, task: str | None = None) -> dict:
+    n, cols = prof["n_rows"], prof["columns"]
+    points = [f"{n:,}행 × {prof['n_cols']}열 데이터입니다."]
+    missing = sorted((c for c in cols if c["missing"]), key=lambda c: -c["missing"])
+    if missing:
+        desc = ", ".join(f"`{c['name']}` {_pct(c['missing'] / n)}" for c in missing[:5])
+        points.append(f"결측치가 있는 열이 {len(missing)}개 있습니다: {desc}. 머신러닝 모델은 자동으로 대체하고, 통계 모델은 해당 행을 제외합니다.")
+    else:
+        points.append("결측치가 없습니다.")
+    ids = [c["name"] for c in cols if c["id_like"]]
+    if ids:
+        points.append(f"ID처럼 보이는 열은 피처에서 기본 제외했습니다: {', '.join(f'`{i}`' for i in ids)}")
+    tgt = next(c for c in cols if c["name"] == (target or prof["suggested_target"]))
+    task = task or tgt["task"]
+    if target:
+        points.append(f"예제 설정에 따라 `{tgt['name']}`을(를) 분석합니다 → {TASK_LABEL[task]}.")
+    else:
+        points.append(f"타겟 후보로 `{tgt['name']}`을(를) 골랐습니다 → {TASK_LABEL[task]} 문제로 보입니다.")
+    if task == "classification" and tgt.get("top"):
+        counts = [t["count"] for t in tgt["top"]]
+        if len(counts) >= 2 and counts[0] / sum(counts) > 0.8:
+            points.append(f"클래스 불균형이 큽니다 (최다 클래스 {_pct(counts[0] / sum(counts))}). 정확도보다 F1·AUC를 함께 보세요.")
+    rec = "random_forest"
+    return {"points": points, "recommended_algorithm": rec, "suggested_target": tgt["name"], "task": task}
+
+
+def _ml_points(algo_id: str, task: str, r: dict, hp: dict) -> tuple[list[str], list[str]]:
+    m, tm, base = r["metrics"], r.get("train_metrics", {}), r.get("baseline", {})
+    points, sugg = [], []
+    if task == "classification":
+        acc = m["accuracy"]
+        points.append(f"테스트 정확도 {_pct(acc)} — 가장 많은 클래스만 찍는 기준선({_pct(base['accuracy'])})보다 "
+                      f"{(acc - base['accuracy']) * 100:+.1f}%p 입니다.")
+        if "roc_auc" in m:
+            auc = m["roc_auc"]
+            level = "매우 좋음" if auc >= 0.9 else "좋음" if auc >= 0.8 else "보통" if auc >= 0.7 else "약함"
+            points.append(f"ROC-AUC {auc:.3f} ({level}): 양성 클래스를 가려내는 능력입니다.")
+        gap = tm.get("accuracy", acc) - acc
+    else:
+        r2 = m["r2"]
+        points.append(f"테스트 R² {r2:.3f} — 타겟 변동의 {_pct(max(r2, 0))}를 설명합니다.")
+        if base.get("rmse"):
+            points.append(f"RMSE {m['rmse']:.4g}, 평균만 예측했을 때({base['rmse']:.4g})보다 오차가 "
+                          f"{_pct(1 - m['rmse'] / base['rmse'])} 줄었습니다.")
+        gap = tm.get("r2", r2) - r2
+    if gap > 0.1:
+        points.append(f"학습 성능이 테스트보다 {gap * 100:.0f}%p 높습니다 → 과적합 신호입니다.")
+        if algo_id in ("decision_tree", "xgboost"):
+            sugg.append(f"최대 깊이를 {max(2, int(hp.get('max_depth', 6)) - 2)} 정도로 낮춰 보세요.")
+        if algo_id == "random_forest":
+            sugg.append("리프 최소 샘플 수를 5~10으로 늘리거나 최대 깊이를 제한해 보세요.")
+        if algo_id == "xgboost":
+            sugg.append("학습률을 낮추고(예: 0.05) 행·열 샘플링 비율을 0.8로 줄여 보세요.")
+    fi = r.get("feature_importance") or []
+    if fi:
+        top = ", ".join(f"`{f['feature']}`" for f in fi[:3])
+        points.append(f"예측에 가장 크게 기여한 변수: {top}")
+    nxt = {"decision_tree": "랜덤포레스트", "random_forest": "XGBoost", "xgboost": "랜덤포레스트"}[algo_id]
+    sugg.append(f"같은 설정으로 {nxt}와(과) 비교해 보세요. 실험 비교 탭에서 나란히 볼 수 있습니다.")
+    return points, sugg
+
+
+def _glm_points(algo_id: str, r: dict, hp: dict) -> tuple[list[str], list[str]]:
+    points, sugg = [], []
+    ms = r.get("model_stats", {})
+    coefs = [c for c in r.get("coefficients", []) if c["term"] != "const"]
+    sig = sorted((c for c in coefs if c["p_value"] < 0.05), key=lambda c: c["p_value"])
+    if algo_id == "ols":
+        points.append(f"학습 데이터 R² {ms.get('r2', 0):.3f}, 수정 R² {ms.get('adj_r2', 0):.3f}, "
+                      f"테스트 R² {r['metrics']['r2']:.3f}")
+        for c in sig[:4]:
+            d = "증가" if c["coef"] > 0 else "감소"
+            points.append(f"`{c['term']}`이(가) 1 늘 때 타겟이 평균 {abs(c['coef']):.4g} {d} (p={c['p_value']:.3g})")
+        if hp.get("cov_type") == "nonrobust":
+            sugg.append("잔차 그림에서 깔때기 모양(이분산)이 보이면 표준오차를 HC3로 바꿔 보세요.")
+        sugg.append("비선형 관계가 의심되면 머신러닝 파트의 랜덤포레스트와 비교해 보세요.")
+    else:
+        m = r["metrics"]
+        points.append(f"테스트 정확도 {_pct(m['accuracy'])}" + (f", ROC-AUC {m['roc_auc']:.3f}" if "roc_auc" in m else ""))
+        pos = (r.get("classes") or ["", "양성"])[1]
+        for c in sig[:4]:
+            if "odds_ratio" in c:
+                points.append(f"`{c['term']}` 1 증가 → '{pos}' 오즈 {c['odds_ratio']:.3g}배 (p={c['p_value']:.3g})")
+            else:
+                d = "높아짐" if c["coef"] > 0 else "낮아짐"
+                points.append(f"`{c['term']}`이(가) 클수록 '{pos}' 확률이 {d} (p={c['p_value']:.3g})")
+        sugg.append("임계값을 바꾸면 정밀도·재현율 균형이 달라집니다. 불균형 데이터라면 0.3~0.4도 시도해 보세요.")
+    if not sig:
+        points.append("유의수준 5%에서 유의한 계수가 없습니다.")
+    return points, sugg
+
+
+def _ttest_points(r: dict) -> tuple[list[str], list[str]]:
+    t, m = r["test"], r["metrics"]
+    g1, g2 = t["group_stats"]
+    d = abs(m["cohens_d"])
+    size = "큰" if d >= 0.8 else "중간" if d >= 0.5 else "작은" if d >= 0.2 else "매우 작은"
+    points = [
+        f"`{g1['group']}` 평균 {g1['mean']:.4g} (n={g1['n']}) vs `{g2['group']}` 평균 {g2['mean']:.4g} (n={g2['n']})",
+        f"t = {m['t']:.3f}, 자유도 {m['df']:.1f}, p = {m['p_value']:.4g} → "
+        + ("유의수준 {:.0%}에서 두 그룹 평균이 다르다고 볼 수 있습니다.".format(t["alpha"]) if t["reject"]
+           else "유의수준 {:.0%}에서 차이가 있다고 말할 근거가 부족합니다.".format(t["alpha"])),
+        f"효과크기 Cohen's d = {m['cohens_d']:.3f} ({size} 효과)",
+    ]
+    sugg = []
+    if min(g1["n"], g2["n"]) < 30:
+        sugg.append("표본이 작습니다. 정규성 가정이 의심되면 Mann-Whitney U 검정(다음 버전 추가 예정)도 고려하세요.")
+    return points, sugg
+
+
+def explain(spec, result: dict) -> dict:
+    a = spec.algo["id"]
+    if a == "ttest":
+        points, sugg = _ttest_points(result)
+    elif a in ("ols", "logit"):
+        points, sugg = _glm_points(a, result, spec.hyperparams)
+    else:
+        points, sugg = _ml_points(a, spec.task, result, spec.hyperparams)
+    return {"points": spec.warnings + points, "suggestions": sugg}
+
+
+def explain_error(error: str) -> dict:
+    hints = []
+    if "singular" in error.lower() or "perfect separation" in error.lower():
+        hints.append("완전 분리 또는 다중공선성 문제입니다. 타겟을 거의 완벽히 예측하는 피처나 중복 피처를 빼 보세요.")
+    if "memory" in error.lower():
+        hints.append("메모리가 부족합니다. 피처 수나 트리 개수를 줄여 보세요.")
+    if "제한 시간" in error:
+        hints.append("트리 개수·부스팅 라운드를 줄이거나 데이터를 샘플링해 보세요.")
+    return {"points": [f"실행 중 오류가 발생했습니다: {error}"], "suggestions": hints or ["로그 탭에서 전체 오류 메시지를 확인하세요."]}

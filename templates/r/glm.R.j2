@@ -1,0 +1,78 @@
+{% include "r/_header.j2" %}
+SEED <- {{ seed }}
+TEST_SIZE <- {{ test_size }}
+set.seed(SEED)
+
+{% include "r/_load.j2" %}
+# 통계 모델은 완전 사례 분석: 사용 변수 중 하나라도 비어 있는 행은 제외
+df <- df[complete.cases(df[c(FEATURES, TARGET)]), c(FEATURES, TARGET)]
+cat("분석 행 수:", nrow(df), "\n")
+
+# 2. 범주형 변수는 factor로 (첫 번째 수준이 기준 범주)
+for (col in FEATURES) {
+  if (!is.numeric(df[[col]]) && !is.logical(df[[col]])) {
+    df[[col]] <- factor(df[[col]], levels = sort(unique(df[[col]]), method = "radix"))
+  }
+}
+{% if algo.id == "logit" %}
+classes <- sort(unique(as.character(df[[TARGET]])), method = "radix")
+stopifnot("로지스틱 회귀는 이진 타겟만 지원합니다" = length(classes) == 2)
+df[[TARGET]] <- as.integer(as.character(df[[TARGET]]) == classes[2])  # 양성(1) = classes[2]
+{% endif %}
+
+# 3. 학습 / 테스트 분할 ({{ ((1 - test_size) * 100)|round|int }}:{{ (test_size * 100)|round|int }})
+test_idx <- sample.int(nrow(df), size = round(nrow(df) * TEST_SIZE))
+train <- df[-test_idx, ]
+test <- df[test_idx, ]
+
+# 4. 모델 적합
+formula <- reformulate(paste0("`", gsub("`", "\\`", FEATURES, fixed = TRUE), "`"), response = as.name(TARGET),
+                       intercept = {{ hp.fit_intercept|r }})
+{% if algo.id == "ols" %}
+fit <- lm(formula, data = train)
+print(summary(fit))
+{% if hp.cov_type != "nonrobust" %}
+# 강건 표준오차 ({{ hp.cov_type }})
+robust_se <- sqrt(diag(sandwich::vcovHC(fit, type = {{ hp.cov_type|r }})))
+z <- coef(fit) / robust_se
+coef_table <- cbind(estimate = coef(fit), robust_se = robust_se, z = z, p_value = 2 * pnorm(-abs(z)),
+                    ci_low = coef(fit) - qnorm(0.975) * robust_se, ci_high = coef(fit) + qnorm(0.975) * robust_se)
+cat("[강건 표준오차 계수표]\n"); print(round(coef_table, 4))
+{% else %}
+print(round(cbind(coef(summary(fit)), confint(fit)), 4))
+{% endif %}
+
+# 5. 테스트 데이터 예측 성능
+pred <- predict(fit, test)
+truth <- test[[TARGET]]
+print(round(c(rmse = sqrt(mean((truth - pred)^2)),
+              mae = mean(abs(truth - pred)),
+              r2 = 1 - sum((truth - pred)^2) / sum((truth - mean(truth))^2)), 4))
+
+# 6. 진단 그림
+op <- par(mfrow = c(2, 2)); plot(fit); par(op)
+{% else %}
+fit <- glm(formula, data = train, family = binomial(link = {{ hp.link|r }}))
+print(summary(fit))
+{% if hp.link == "logit" %}
+cat("[오즈비와 95% 신뢰구간]\n")
+print(round(exp(cbind(odds_ratio = coef(fit), confint.default(fit))), 4))
+{% endif %}
+
+# 5. 테스트 데이터 예측 성능
+THRESHOLD <- {{ hp.threshold }}
+proba <- predict(fit, test, type = "response")
+pred <- as.integer(proba >= THRESHOLD)
+truth <- test[[TARGET]]
+r <- rank(proba)
+auc <- (sum(r[truth == 1]) - sum(truth) * (sum(truth) + 1) / 2) / (sum(truth) * sum(1 - truth))
+print(round(c(accuracy = mean(pred == truth), roc_auc = auc), 4))
+print(table(predicted = pred, actual = truth))
+
+# 6. 계수 그림
+est <- coef(fit)[-1]; se <- sqrt(diag(vcov(fit)))[-1]
+plot(est, seq_along(est), xlim = range(c(est - 2 * se, est + 2 * se)), yaxt = "n", pch = 16,
+     xlab = "Coefficient (95% CI)", ylab = "")
+segments(est - 1.96 * se, seq_along(est), est + 1.96 * se, seq_along(est))
+axis(2, at = seq_along(est), labels = names(est), las = 1); abline(v = 0, lty = 2)
+{% endif %}

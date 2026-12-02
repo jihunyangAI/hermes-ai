@@ -1,0 +1,174 @@
+"""실험 스펙 검증과 Python/R 코드 생성 (Jinja2 템플릿)."""
+
+import json
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any
+
+import pandas as pd
+from jinja2 import Environment, FileSystemLoader, StrictUndefined
+
+from . import datasets, store
+from .config import TEMPLATES_DIR
+from .registry import SpecError, get_algorithm, resolve_hyperparams
+
+TASK_LABEL = {"regression": "회귀", "classification": "분류", "test": "가설검정"}
+R_ENCODING = {"utf-8-sig": "UTF-8-BOM", "utf-8": "UTF-8", "cp949": "CP949", "latin-1": "latin1"}
+
+
+def py_literal(v: Any) -> str:
+    if isinstance(v, bool):
+        return "True" if v else "False"
+    if isinstance(v, str):
+        return json.dumps(v, ensure_ascii=False)
+    if isinstance(v, (list, tuple)):
+        return "[" + ", ".join(py_literal(x) for x in v) + "]"
+    if v is None:
+        return "None"
+    return repr(v)
+
+
+def r_literal(v: Any) -> str:
+    if isinstance(v, bool):
+        return "TRUE" if v else "FALSE"
+    if isinstance(v, str):
+        return json.dumps(v, ensure_ascii=False)
+    if isinstance(v, (list, tuple)):
+        return "c(" + ", ".join(r_literal(x) for x in v) + ")"
+    if v is None:
+        return "NULL"
+    return repr(v)
+
+
+_env = Environment(
+    loader=FileSystemLoader(str(TEMPLATES_DIR)),
+    trim_blocks=True,
+    lstrip_blocks=True,
+    keep_trailing_newline=True,
+    undefined=StrictUndefined,
+)
+_env.filters["py"] = py_literal
+_env.filters["r"] = r_literal
+_env.filters["oneline"] = lambda s: " ".join(str(s).split())  # 주석 안에 넣을 때 줄바꿈 제거
+
+
+@dataclass
+class Spec:
+    dataset: dict
+    algo: dict
+    task: str
+    target: str
+    features: list[str]
+    group: str | None
+    hyperparams: dict
+    test_size: float
+    seed: int
+    warnings: list[str] = field(default_factory=list)
+
+
+def build_spec(payload: dict) -> Spec:
+    ds = store.get_dataset(payload.get("dataset_id", ""))
+    if not ds:
+        raise SpecError("데이터셋을 먼저 선택해 주세요.")
+    algo = get_algorithm(payload.get("algorithm_id", ""))
+    df = datasets.read_dataset(ds)
+    cols = [str(c) for c in df.columns]
+
+    target = payload.get("target")
+    if target not in cols:
+        raise SpecError("타겟 변수를 선택해 주세요.")
+    y = df[target]
+    warnings: list[str] = []
+
+    try:
+        test_size = float(payload.get("test_size", 0.2))
+        seed = int(payload.get("seed", 42))
+    except (TypeError, ValueError):
+        raise SpecError("테스트 비율과 랜덤 시드는 숫자여야 합니다.") from None
+    if not 0.1 <= test_size <= 0.5:
+        raise SpecError("테스트 비율은 0.1 ~ 0.5 사이여야 합니다.")
+    if not 0 <= seed < 2**31:
+        raise SpecError("랜덤 시드는 0 이상 2147483647 이하의 정수여야 합니다.")
+
+    group = None
+    features: list[str] = []
+    if algo["input_mode"] == "group":
+        task = "test"
+        if datasets.column_kind(y) != "numeric":
+            raise SpecError(f"{algo['name']}의 타겟은 수치형이어야 합니다. '{target}'은 수치형이 아닙니다.")
+        group = payload.get("group")
+        if group not in cols or group == target:
+            raise SpecError("두 그룹을 나누는 그룹 변수를 선택해 주세요.")
+        levels = df[group].dropna().astype(str).nunique()
+        if levels != 2:
+            raise SpecError(f"그룹 변수 '{group}'의 수준이 {levels}개입니다. 정확히 2개여야 합니다.")
+    else:
+        task = payload.get("task") or datasets.infer_task(y)
+        if task not in algo["tasks"]:
+            names = "/".join(TASK_LABEL[t] for t in algo["tasks"])
+            raise SpecError(f"{algo['name']}은(는) {names} 문제에만 쓸 수 있습니다 (현재: {TASK_LABEL.get(task, task)}).")
+        if task == "regression" and datasets.column_kind(y) != "numeric":
+            raise SpecError(f"회귀의 타겟은 수치형이어야 합니다. '{target}'은 수치형이 아닙니다.")
+        if algo.get("binary_only") and y.dropna().nunique() != 2:
+            raise SpecError(f"{algo['name']}은(는) 클래스가 2개인 타겟만 지원합니다 (현재 {y.dropna().nunique()}개).")
+        features = [f for f in payload.get("features") or [] if f in cols and f != target]
+        if not features:
+            raise SpecError("피처를 하나 이상 선택해 주세요.")
+        if task == "classification":
+            counts = y.dropna().astype(str).value_counts()
+            rare = counts[counts < 2].index.tolist()
+            if rare:
+                raise SpecError(f"행이 1개뿐인 클래스가 있어 학습/테스트로 나눌 수 없습니다: {', '.join(rare[:5])}. "
+                                "해당 행을 빼거나 다른 클래스와 합쳐 주세요.")
+        if task == "classification" and y.dropna().nunique() > 50:
+            warnings.append(f"타겟 클래스가 {y.dropna().nunique()}개로 매우 많습니다. 회귀 문제가 아닌지 확인해 보세요.")
+        num = df[features].select_dtypes(include="number")
+        if task == "regression" and pd.api.types.is_numeric_dtype(y) and not num.empty:
+            corr = num.corrwith(y).abs()
+            leaky = corr[corr > 0.99].index.tolist()
+            if leaky:
+                warnings.append(f"타겟과 거의 같은 피처가 있습니다 (데이터 누수 의심): {', '.join(map(str, leaky))}")
+
+    hp = resolve_hyperparams(algo, task, payload.get("hyperparams"))
+    return Spec(ds, algo, task, target, features, group, hp, test_size, seed, warnings)
+
+
+def _packages(spec: Spec) -> tuple[str, list[str]]:
+    a = spec.algo["id"]
+    if a == "ttest":
+        return "pandas numpy scipy matplotlib", []
+    if a in ("ols", "logit"):
+        r = ["sandwich"] if spec.hyperparams.get("cov_type", "nonrobust") != "nonrobust" else []
+        return "pandas numpy scikit-learn statsmodels matplotlib", r
+    py = "pandas numpy scikit-learn matplotlib" + (" xgboost" if a == "xgboost" else "")
+    r = {"decision_tree": ["rpart"], "random_forest": ["ranger"], "xgboost": ["xgboost"]}[a]
+    return py, r
+
+
+def generate(spec: Spec, exp_no: int) -> dict[str, str]:
+    pip_packages, r_packages = _packages(spec)
+    ctx = {
+        "exp_no": exp_no,
+        "algo": spec.algo,
+        "dataset_file": spec.dataset["file_name"],
+        "encoding": spec.dataset["encoding"],
+        "r_encoding": R_ENCODING.get(spec.dataset["encoding"], spec.dataset["encoding"]),
+        "sep": spec.dataset["sep"],
+        "target": spec.target,
+        "features": spec.features,
+        "group": spec.group,
+        "task": spec.task,
+        "task_label": TASK_LABEL[spec.task],
+        "is_clf": spec.task == "classification",
+        "hp": spec.hyperparams,
+        "test_size": spec.test_size,
+        "seed": spec.seed,
+        "created": datetime.now().strftime("%Y-%m-%d %H:%M"),
+        "pip_packages": pip_packages,
+        "r_packages": r_packages,
+    }
+    tpl = spec.algo["template"]
+    return {
+        "python": _env.get_template(f"python/{tpl}.py.j2").render(ctx),
+        "r": _env.get_template(f"r/{tpl}.R.j2").render(ctx),
+    }

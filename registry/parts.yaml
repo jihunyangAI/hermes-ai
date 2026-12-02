@@ -1,0 +1,7 @@
+# 파트 정의. 새 파트를 추가하려면 여기에 항목을 넣고 같은 이름의 폴더에 알고리즘 YAML을 둔다.
+- id: statistics
+  name: 통계
+  description: 추론 중심 — 계수, p-value, 신뢰구간
+- id: machine_learning
+  name: 머신러닝
+  description: 예측 중심 — 테스트 성능, 변수 중요도

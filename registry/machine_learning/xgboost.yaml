@@ -1,0 +1,66 @@
+id: xgboost
+part: machine_learning
+name: XGBoost
+order: 3
+tasks: [regression, classification]
+description: 그래디언트 부스팅 트리. 표 데이터에서 강력한 성능을 보입니다.
+template: ml
+hyperparameters:
+  - key: n_estimators
+    label: 부스팅 라운드 수
+    type: int
+    widget: slider
+    default: 300
+    min: 10
+    max: 2000
+    step: 10
+    map: { python: n_estimators, r: nrounds }
+  - key: learning_rate
+    label: 학습률 (eta)
+    type: float
+    widget: slider
+    default: 0.1
+    min: 0.01
+    max: 0.5
+    step: 0.01
+    help: 작을수록 안정적이지만 더 많은 라운드가 필요합니다.
+    map: { python: learning_rate, r: eta }
+  - key: max_depth
+    label: 최대 깊이
+    type: int
+    widget: slider
+    default: 6
+    min: 1
+    max: 15
+    step: 1
+    map: { python: max_depth, r: max_depth }
+  - key: subsample
+    label: 행 샘플링 비율
+    type: float
+    widget: slider
+    default: 1.0
+    min: 0.3
+    max: 1.0
+    step: 0.05
+    map: { python: subsample, r: subsample }
+  - key: colsample_bytree
+    label: 열 샘플링 비율
+    type: float
+    widget: slider
+    default: 1.0
+    min: 0.3
+    max: 1.0
+    step: 0.05
+    map: { python: colsample_bytree, r: colsample_bytree }
+  - key: reg_lambda
+    label: L2 규제 (lambda)
+    type: float
+    widget: number
+    default: 1.0
+    min: 0
+    max: 100
+    step: 0.1
+    map: { python: reg_lambda, r: lambda }
+references:
+  - { type: paper, title: "XGBoost: A Scalable Tree Boosting System", authors: "T. Chen, C. Guestrin", year: 2016, doi: "10.1145/2939672.2939785" }
+  - { type: doc, title: "XGBoost docs", url: "https://xgboost.readthedocs.io/" }

@@ -1,0 +1,4 @@
+# 1. 데이터 로드
+df = pd.read_csv({{ dataset_file|py }}, encoding={{ encoding|py }}, sep={{ sep|py }})
+TARGET = {{ target|py }}
+FEATURES = {{ features|py }}

@@ -1,0 +1,69 @@
+{% include "python/_header.j2" %}
+import json
+import os
+import sys
+
+import numpy as np
+import pandas as pd
+import scipy
+from scipy import stats
+
+ALPHA = {{ hp.alpha }}
+
+# 1. 데이터 로드
+df = pd.read_csv({{ dataset_file|py }}, encoding={{ encoding|py }}, sep={{ sep|py }})
+VALUE = {{ target|py }}  # 비교할 수치형 변수
+GROUP = {{ group|py }}  # 두 수준을 가진 그룹 변수
+
+d = df[[VALUE, GROUP]].dropna()
+d[GROUP] = d[GROUP].astype(str)
+groups = sorted(d[GROUP].unique())
+if len(groups) != 2:
+    raise ValueError(f"그룹 변수의 수준은 정확히 2개여야 합니다. 현재: {groups}")
+a = d.loc[d[GROUP] == groups[0], VALUE].astype(float)
+b = d.loc[d[GROUP] == groups[1], VALUE].astype(float)
+
+# 2. {{ "Student" if hp.equal_var else "Welch" }} t-검정 (대립가설: {{ hp.alternative }})
+res = stats.ttest_ind(a, b, equal_var={{ hp.equal_var }}, alternative={{ hp.alternative|py }})
+ci = res.confidence_interval(confidence_level=1 - ALPHA)
+
+# 3. 효과크기 (Cohen's d, 합동 표준편차 기준)
+pooled_sd = np.sqrt(((len(a) - 1) * a.var() + (len(b) - 1) * b.var()) / (len(a) + len(b) - 2))
+cohens_d = (a.mean() - b.mean()) / pooled_sd
+
+print(f"그룹 {groups[0]}: n={len(a)}, 평균={a.mean():.4f}, 표준편차={a.std():.4f}")
+print(f"그룹 {groups[1]}: n={len(b)}, 평균={b.mean():.4f}, 표준편차={b.std():.4f}")
+print(f"t = {res.statistic:.4f}, df = {res.df:.2f}, p-value = {res.pvalue:.4g}")
+print(f"평균 차이({groups[0]} - {groups[1]}) {round((1 - ALPHA) * 100)}% 신뢰구간: [{ci.low:.4f}, {ci.high:.4f}]")
+print(f"Cohen's d = {cohens_d:.4f}")
+print("결론:", "귀무가설 기각 (유의한 차이)" if res.pvalue < ALPHA else "귀무가설 기각 못함")
+
+# 4. 시각화 -- 헤르메스 밖에서 직접 실행할 때 그림을 띄웁니다.
+if not os.environ.get("HERMES_RESULT"):
+    import matplotlib.pyplot as plt
+
+    plt.boxplot([a, b], tick_labels=groups)
+    plt.ylabel(VALUE)
+    plt.title(f"{VALUE} by {GROUP}  (p = {res.pvalue:.4g})")
+    plt.show()
+
+# 5. 결과 정리
+result = {
+    "task": "test",
+    "metrics": {"t": float(res.statistic), "df": float(res.df), "p_value": float(res.pvalue), "cohens_d": float(cohens_d)},
+    "test": {
+        "alpha": ALPHA,
+        "alternative": {{ hp.alternative|py }},
+        "equal_var": {{ hp.equal_var }},
+        "groups": groups,
+        "ci": [float(ci.low), float(ci.high)],
+        "reject": bool(res.pvalue < ALPHA),
+        "group_stats": [
+            {"group": g, "n": int(len(s)), "mean": float(s.mean()), "sd": float(s.std())}
+            for g, s in zip(groups, [a, b])
+        ],
+    },
+    "plots": {"groups": {g: s.head(2000).tolist() for g, s in zip(groups, [a, b])}},
+    "versions": {"python": sys.version.split()[0], "scipy": scipy.__version__},
+}
+{% include "python/_output.j2" %}

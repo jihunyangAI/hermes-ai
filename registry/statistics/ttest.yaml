@@ -1,0 +1,31 @@
+id: ttest
+part: statistics
+name: 독립표본 t-검정
+order: 3
+tasks: [test]
+input_mode: group      # 타겟(수치형) + 2수준 그룹 변수
+description: 두 그룹의 평균이 다른지 검정합니다. 타겟은 수치형, 그룹 변수는 수준이 2개여야 합니다.
+template: ttest
+hyperparameters:
+  - key: equal_var
+    label: 등분산 가정
+    type: bool
+    default: false
+    help: 끄면 Welch t-검정(권장), 켜면 Student t-검정입니다.
+  - key: alternative
+    label: 대립가설
+    type: enum
+    options: [two-sided, less, greater]
+    default: two-sided
+    help: "less/greater: 첫 번째 그룹 평균이 두 번째보다 작다/크다"
+  - key: alpha
+    label: 유의수준
+    type: float
+    widget: slider
+    default: 0.05
+    min: 0.01
+    max: 0.1
+    step: 0.01
+references:
+  - { type: doc, title: "scipy.stats.ttest_ind", url: "https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats.ttest_ind.html" }
+  - { type: paper, title: "The generalization of 'Student's' problem when several different population variances are involved", authors: "B. L. Welch", year: 1947 }

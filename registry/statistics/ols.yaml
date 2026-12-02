@@ -1,0 +1,22 @@
+id: ols
+part: statistics
+name: 선형회귀 (OLS)
+order: 1
+tasks: [regression]
+description: 최소제곱법으로 수치형 타겟과 피처의 선형 관계를 추정합니다.
+template: glm
+hyperparameters:
+  - key: fit_intercept
+    label: 절편 포함
+    type: bool
+    default: true
+    help: 모델에 상수항(절편)을 넣습니다.
+  - key: cov_type
+    label: 표준오차 종류
+    type: enum
+    options: [nonrobust, HC0, HC1, HC2, HC3]
+    default: nonrobust
+    help: 이분산이 의심되면 강건 표준오차(HC3 권장)를 사용하세요.
+references:
+  - { type: doc, title: "statsmodels OLS", url: "https://www.statsmodels.org/stable/regression.html" }
+  - { type: doc, title: "R lm()", url: "https://stat.ethz.ch/R-manual/R-devel/library/stats/html/lm.html" }

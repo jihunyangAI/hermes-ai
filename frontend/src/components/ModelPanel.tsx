@@ -1,0 +1,113 @@
+import type { Algorithm, HyperParam, Part, Task } from '../api'
+import { TASK_LABEL } from '../api'
+
+type HPValue = number | string | boolean
+
+interface Props {
+  parts: Part[]
+  partId: string
+  onPart: (id: string) => void
+  algoId: string
+  onAlgo: (a: Algorithm) => void
+  availability: (a: Algorithm) => string | null // null = 사용 가능, 문자열 = 비활성 사유
+  hp: Record<string, HPValue>
+  onHp: (key: string, v: HPValue) => void
+  onResetHp: () => void
+  task: Task
+}
+
+export function ModelPanel(p: Props) {
+  const part = p.parts.find((x) => x.id === p.partId)
+  const algo = part?.algorithms.find((a) => a.id === p.algoId) ?? p.parts.flatMap((x) => x.algorithms).find((a) => a.id === p.algoId)
+  const params = (algo?.hyperparameters ?? []).filter((h) => !h.tasks || h.tasks.includes(p.task))
+
+  return (
+    <section className="panel model-panel">
+      <header className="panel-head">
+        <span className="step">2</span>
+        <h2>모델</h2>
+      </header>
+
+      <div className="tabs part-tabs">
+        {p.parts.map((x) => (
+          <button key={x.id} className={x.id === p.partId ? 'on' : ''} onClick={() => p.onPart(x.id)} title={x.description}>
+            {x.name}
+          </button>
+        ))}
+        <button className="add" disabled title="파트 추가 (비지도·시계열·딥러닝은 다음 단계)">+</button>
+      </div>
+      {part && <p className="muted part-desc">{part.description}</p>}
+
+      <ul className="algo-list">
+        {part?.algorithms.map((a) => {
+          const reason = p.availability(a)
+          return (
+            <li key={a.id}>
+              <button
+                className={`algo ${a.id === p.algoId ? 'on' : ''}`}
+                disabled={!!reason}
+                onClick={() => p.onAlgo(a)}
+                title={reason ?? a.description}
+              >
+                <span className="algo-name">{a.name}</span>
+                <span className="algo-tasks">
+                  {a.tasks.map((t) => <span key={t} className="badge">{TASK_LABEL[t]}</span>)}
+                </span>
+                {reason && <span className="algo-why">{reason}</span>}
+              </button>
+            </li>
+          )
+        })}
+      </ul>
+
+      <header className="panel-head sub">
+        <span className="step">3</span>
+        <h2>하이퍼파라미터</h2>
+        {params.length > 0 && <button className="link" onClick={p.onResetHp}>기본값으로</button>}
+      </header>
+      {algo && <p className="muted">{algo.description}</p>}
+      <div className="hp-list">
+        {params.map((h) => <HpControl key={h.key} h={h} value={p.hp[h.key] ?? h.default} onChange={(v) => p.onHp(h.key, v)} />)}
+        {algo && params.length === 0 && <p className="muted">조정할 하이퍼파라미터가 없습니다.</p>}
+      </div>
+    </section>
+  )
+}
+
+function HpControl({ h, value, onChange }: { h: HyperParam; value: HPValue; onChange: (v: HPValue) => void }) {
+  const num = typeof value === 'number' ? value : Number(value)
+  const outOfRange = (h.type === 'int' || h.type === 'float') && ((h.min !== undefined && num < h.min) || (h.max !== undefined && num > h.max))
+  return (
+    <div className={`hp ${outOfRange ? 'bad' : ''}`} title={h.help}>
+      <div className="hp-label">
+        <span>{h.label}</span>
+        <code>{h.key}</code>
+      </div>
+      {h.type === 'bool' && (
+        <label className="toggle">
+          <input type="checkbox" checked={Boolean(value)} onChange={(e) => onChange(e.target.checked)} />
+          <span>{value ? '켜짐' : '꺼짐'}</span>
+        </label>
+      )}
+      {h.type === 'enum' && (
+        <div className="seg">
+          {h.options!.map((o) => (
+            <button key={o} className={value === o ? 'on' : ''} onClick={() => onChange(o)}>{o}</button>
+          ))}
+        </div>
+      )}
+      {(h.type === 'int' || h.type === 'float') && (
+        <div className="hp-num">
+          {h.widget === 'slider' && (
+            <input type="range" min={h.min} max={h.max} step={h.step ?? (h.type === 'int' ? 1 : 0.01)} value={num}
+              onChange={(e) => onChange(+e.target.value)} />
+          )}
+          <input type="number" min={h.min} max={h.max} step={h.step ?? (h.type === 'int' ? 1 : 0.01)} value={num}
+            onChange={(e) => onChange(h.type === 'int' ? Math.trunc(+e.target.value) : +e.target.value)} />
+        </div>
+      )}
+      {h.help && <div className="hp-help">{h.help}</div>}
+      {outOfRange && <div className="hp-err">허용 범위: {h.min} ~ {h.max}</div>}
+    </div>
+  )
+}

@@ -1,0 +1,31 @@
+id: logit
+part: statistics
+name: 로지스틱 회귀 (GLM)
+order: 2
+tasks: [classification]
+binary_only: true
+description: 이진 타겟의 발생 확률을 로짓/프로빗 연결함수로 모델링합니다.
+template: glm
+hyperparameters:
+  - key: link
+    label: 연결함수
+    type: enum
+    options: [logit, probit]
+    default: logit
+    help: logit은 오즈비로 해석하기 쉽고, probit은 정규분포 잠재변수를 가정합니다.
+  - key: fit_intercept
+    label: 절편 포함
+    type: bool
+    default: true
+  - key: threshold
+    label: 분류 임계값
+    type: float
+    widget: slider
+    default: 0.5
+    min: 0.05
+    max: 0.95
+    step: 0.05
+    help: 예측 확률이 이 값 이상이면 양성 클래스로 분류합니다.
+references:
+  - { type: doc, title: "statsmodels Logit / Probit", url: "https://www.statsmodels.org/stable/discretemod.html" }
+  - { type: doc, title: "R glm()", url: "https://stat.ethz.ch/R-manual/R-devel/library/stats/html/glm.html" }

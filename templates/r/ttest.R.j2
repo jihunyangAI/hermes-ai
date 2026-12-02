@@ -1,0 +1,31 @@
+{% include "r/_header.j2" %}
+ALPHA <- {{ hp.alpha }}
+
+# 1. 데이터 로드
+df <- read.csv({{ dataset_file|r }}, fileEncoding = {{ r_encoding|r }}, sep = {{ sep|r }},
+               check.names = FALSE, stringsAsFactors = FALSE, na.strings = c("", "#N/A", "#N/A N/A", "#NA", "-1.#IND", "-1.#QNAN", "-NaN", "-nan", "1.#IND", "1.#QNAN", "<NA>", "N/A", "NA", "NULL", "NaN", "None", "n/a", "nan", "null"))  # pandas와 같은 결측 토큰
+names(df) <- enc2utf8(names(df))
+df[] <- lapply(df, function(x) if (is.character(x)) enc2utf8(x) else x)  # 한글 문자열을 UTF-8로 통일
+VALUE <- {{ target|r }}  # 비교할 수치형 변수
+GROUP <- {{ group|r }}  # 두 수준을 가진 그룹 변수
+
+d <- df[!is.na(df[[VALUE]]) & !is.na(df[[GROUP]]), c(VALUE, GROUP)]
+groups <- sort(unique(as.character(d[[GROUP]])), method = "radix")
+stopifnot("그룹 변수의 수준은 정확히 2개여야 합니다" = length(groups) == 2)
+a <- d[[VALUE]][as.character(d[[GROUP]]) == groups[1]]
+b <- d[[VALUE]][as.character(d[[GROUP]]) == groups[2]]
+
+# 2. {{ "Student" if hp.equal_var else "Welch" }} t-검정 (대립가설: {{ hp.alternative }})
+res <- t.test(a, b, var.equal = {{ hp.equal_var|r }},
+              alternative = {{ {"two-sided": "two.sided", "less": "less", "greater": "greater"}[hp.alternative]|r }},
+              conf.level = 1 - ALPHA)
+print(res)
+
+# 3. 효과크기 (Cohen's d, 합동 표준편차 기준)
+pooled_sd <- sqrt(((length(a) - 1) * var(a) + (length(b) - 1) * var(b)) / (length(a) + length(b) - 2))
+cat("Cohen's d =", round((mean(a) - mean(b)) / pooled_sd, 4), "\n")
+cat("결론:", if (res$p.value < ALPHA) "귀무가설 기각 (유의한 차이)" else "귀무가설 기각 못함", "\n")
+
+# 4. 시각화
+boxplot(list(a, b), names = groups, ylab = VALUE,
+        main = sprintf("%s by %s (p = %.4g)", VALUE, GROUP, res$p.value))

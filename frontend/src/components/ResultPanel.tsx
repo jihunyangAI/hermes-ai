@@ -1,0 +1,202 @@
+import { useState } from 'react'
+import type { Algorithm, ChatAction, ChatRequest, Experiment } from '../api'
+import { METRIC_LABEL, api, fmt } from '../api'
+import { highlight } from '../highlight'
+import { ChatPanel } from './ChatPanel'
+
+type Tab = 'summary' | 'python' | 'r' | 'hermes' | 'chat' | 'refs' | 'log'
+
+interface Props {
+  experiment: Experiment | null
+  stale: boolean
+  warnings: string[]
+  preview: { python: string; r: string } | null
+  previewError: string | null
+  algo: Algorithm | undefined
+  running: boolean
+  tab: Tab
+  onTab: (t: Tab) => void
+  datasetId: string | null
+  chatCurrent: ChatRequest['current']
+  algoName: (id: string) => string
+  onApply: (a: ChatAction) => void
+  chatRequest: { text: string; nonce: number } | null
+  onAskReferences: () => void
+}
+
+export function ResultPanel(p: Props) {
+  const exp = p.experiment
+  const showPreview = !exp || p.stale
+  const code = showPreview ? p.preview : { python: exp.code_python, r: exp.code_r }
+  const tabs: [Tab, string][] = [
+    ['summary', '결과 요약'], ['python', 'Python'], ['r', 'R'], ['hermes', '헤르메스 해설'], ['chat', '💬 헤르메스와 대화'], ['refs', '📚 레퍼런스'], ['log', '로그'],
+  ]
+  return (
+    <section className="panel result-panel">
+      <header className="panel-head">
+        <span className="step">4</span>
+        <h2>결과 &amp; 코드</h2>
+        <div className="tabs small">
+          {tabs.map(([k, label]) => (
+            <button key={k} className={p.tab === k ? 'on' : ''} onClick={() => p.onTab(k)}>{label}</button>
+          ))}
+        </div>
+        {p.stale && <span className="stale-tag">설정이 바뀌었습니다 · 다시 실행하세요</span>}
+        {exp && <span className="muted exp-tag">실험 #{exp.id} · {exp.runtime_sec}s · {exp.created_at.replace('T', ' ')}</span>}
+      </header>
+      <div className="result-body">
+        {p.warnings.length > 0 && !p.running && p.tab !== 'chat' && <div className="warn-box">{p.warnings.map((w, i) => <div key={i}>⚠ {w}</div>)}</div>}
+        <ChatPanel
+          key={p.datasetId ?? 'none'} datasetId={p.datasetId} experimentId={exp?.id ?? null}
+          current={p.chatCurrent} algoName={p.algoName} onApply={p.onApply} request={p.chatRequest} hidden={p.tab !== 'chat'}
+        />
+        {p.running && p.tab !== 'chat' && <div className="running"><span className="spinner" /> 헤르메스가 실험 중입니다… 전처리 → 학습 → 평가 → 코드 생성</div>}
+        {!p.running && p.tab === 'summary' && <Summary exp={exp} />}
+        {!p.running && (p.tab === 'python' || p.tab === 'r') && (
+          <CodeView lang={p.tab} code={code?.[p.tab] ?? null} expId={showPreview ? undefined : exp?.id} error={showPreview ? p.previewError : null} isPreview={showPreview} />
+        )}
+        {!p.running && p.tab === 'hermes' && <HermesView exp={exp} />}
+        {!p.running && p.tab === 'refs' && <RefsView algo={p.algo} onAsk={p.onAskReferences} canAsk={!!p.datasetId} />}
+        {!p.running && p.tab === 'log' && <pre className="log">{exp ? exp.log || '(출력 없음)' : '실행하면 표준 출력과 오류가 여기에 표시됩니다.'}</pre>}
+      </div>
+    </section>
+  )
+}
+
+function Summary({ exp }: { exp: Experiment | null }) {
+  if (!exp) return <div className="empty">설정을 마치고 <b>▶ 실행</b>을 누르면 결과가 여기에 나타납니다. 실행 전에도 Python/R 탭에서 생성될 코드를 미리 볼 수 있습니다.</div>
+  if (exp.status !== 'success' || !exp.result) {
+    return <div className="error-box"><b>실행 실패</b><p>{exp.error}</p><p className="muted">헤르메스 해설과 로그 탭에서 원인을 확인하세요.</p></div>
+  }
+  const r = exp.result
+  return (
+    <div className="summary">
+      <div className="metrics">
+        {Object.entries(r.metrics).map(([k, v]) => {
+          const train = r.train_metrics?.[k]
+          const base = r.baseline?.[k]
+          return (
+            <div className="metric" key={k}>
+              <div className="m-label">{METRIC_LABEL[k] ?? k}</div>
+              <div className="m-value">{fmt(v)}</div>
+              {train !== undefined && <div className="m-sub">학습 {fmt(train)}</div>}
+              {base !== undefined && <div className="m-sub">기준선 {fmt(base)}</div>}
+            </div>
+          )
+        })}
+        {r.model_stats && Object.entries(r.model_stats).map(([k, v]) => (
+          <div className="metric alt" key={k}>
+            <div className="m-label">{{ r2: '학습 R²', adj_r2: '수정 R²', aic: 'AIC', bic: 'BIC', f_pvalue: 'F검정 p', nobs: '관측치', log_likelihood: '로그우도', pseudo_r2: '유사 R²' }[k] ?? k}</div>
+            <div className="m-value">{fmt(v)}</div>
+          </div>
+        ))}
+        {r.n_train !== undefined && <div className="metric alt"><div className="m-label">학습 / 테스트</div><div className="m-value small">{r.n_train} / {r.n_test}</div></div>}
+      </div>
+
+      {r.test && (
+        <table className="tbl">
+          <thead><tr><th>그룹</th><th>n</th><th>평균</th><th>표준편차</th></tr></thead>
+          <tbody>{r.test.group_stats.map((g) => <tr key={g.group}><td>{g.group}</td><td>{g.n}</td><td>{fmt(g.mean)}</td><td>{fmt(g.sd)}</td></tr>)}</tbody>
+          <tfoot><tr><td colSpan={4}>평균 차이 {Math.round((1 - r.test.alpha) * 100)}% 신뢰구간 [{fmt(r.test.ci[0])}, {fmt(r.test.ci[1])}] · {r.test.equal_var ? 'Student' : 'Welch'} · 대립가설 {r.test.alternative} · <b>{r.test.reject ? '귀무가설 기각' : '귀무가설 기각 못함'}</b></td></tr></tfoot>
+        </table>
+      )}
+
+      {r.coefficients && (
+        <table className="tbl coef">
+          <thead><tr><th>항</th><th>계수</th><th>표준오차</th><th>p-value</th><th>95% 신뢰구간</th>{r.coefficients[0]?.odds_ratio !== undefined && <th>오즈비</th>}</tr></thead>
+          <tbody>
+            {r.coefficients.map((c) => (
+              <tr key={c.term} className={c.p_value != null && c.p_value < 0.05 ? 'sig' : ''}>
+                <td>{c.term}</td><td>{fmt(c.coef)}</td><td>{fmt(c.std_err)}</td>
+                <td>{fmt(c.p_value)}{c.p_value == null ? '' : c.p_value < 0.001 ? ' ***' : c.p_value < 0.01 ? ' **' : c.p_value < 0.05 ? ' *' : ''}</td>
+                <td>[{fmt(c.ci_low)}, {fmt(c.ci_high)}]</td>
+                {c.odds_ratio !== undefined && <td>{fmt(c.odds_ratio)}</td>}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      {r.versions && <p className="muted versions">실행 환경: {Object.entries(r.versions).map(([k, v]) => `${k} ${v}`).join(' · ')}</p>}
+    </div>
+  )
+}
+
+function CodeView({ lang, code, expId, error, isPreview }: { lang: 'python' | 'r'; code: string | null; expId?: number; error: string | null; isPreview: boolean }) {
+  const [copied, setCopied] = useState(false)
+  if (error) return <div className="error-box"><b>코드를 만들 수 없습니다</b><p>{error}</p></div>
+  if (!code) return <div className="empty">데이터·타겟·알고리즘을 고르면 코드가 생성됩니다.</div>
+  const copy = async () => {
+    await navigator.clipboard.writeText(code)
+    setCopied(true)
+    setTimeout(() => setCopied(false), 1500)
+  }
+  const download = () => {
+    if (expId) { window.location.href = api.codeUrl(expId, lang); return }
+    const blob = new Blob([code], { type: 'text/plain;charset=utf-8' })
+    const a = document.createElement('a')
+    a.href = URL.createObjectURL(blob)
+    a.download = `hermes_preview.${lang === 'python' ? 'py' : 'R'}`
+    a.click()
+    URL.revokeObjectURL(a.href)
+  }
+  return (
+    <div className="code-wrap">
+      <div className="code-bar">
+        <span className="muted">{isPreview ? '미리보기 — 실행하면 이 코드가 그대로 실행됩니다' : lang === 'python' ? '헤르메스가 실제로 실행한 코드' : 'Python과 같은 설정의 R 코드 (R 실행은 다음 단계)'}</span>
+        <button onClick={copy}>{copied ? '복사됨 ✓' : '복사'}</button>
+        <button onClick={download}>.{lang === 'python' ? 'py' : 'R'} 다운로드</button>
+      </div>
+      <pre className="code"><code dangerouslySetInnerHTML={{ __html: highlight(code, lang) }} /></pre>
+    </div>
+  )
+}
+
+function HermesView({ exp }: { exp: Experiment | null }) {
+  if (!exp) return <div className="empty">실행 후 헤르메스가 결과를 해석하고 다음 실험을 제안합니다.</div>
+  return (
+    <div className="hermes-view">
+      <div className="hermes-say">
+        <div className="avatar">⚚</div>
+        <div>
+          <ul>{exp.hermes.points.map((t, i) => <li key={i} dangerouslySetInnerHTML={{ __html: md(t) }} />)}</ul>
+          {exp.hermes.suggestions.length > 0 && (
+            <>
+              <h4>다음 실험 제안</h4>
+              <ul className="sugg">{exp.hermes.suggestions.map((t, i) => <li key={i} dangerouslySetInnerHTML={{ __html: md(t) }} />)}</ul>
+            </>
+          )}
+        </div>
+      </div>
+      <p className="muted">MVP의 해설은 규칙 기반입니다. 모든 수치는 실행 결과에서 가져옵니다. LLM 해설·대화는 Phase 2에서 추가됩니다.</p>
+    </div>
+  )
+}
+
+function RefsView({ algo, onAsk, canAsk }: { algo: Algorithm | undefined; onAsk: () => void; canAsk: boolean }) {
+  return (
+    <div className="refs">
+      <h4>알고리즘 원전 · {algo?.name ?? '—'}</h4>
+      <ul>
+        {(algo?.references ?? []).map((r, i) => (
+          <li key={i}>
+            <span className="badge">{r.type === 'paper' ? '논문' : '문서'}</span>{' '}
+            {r.url ? <a href={r.url} target="_blank" rel="noreferrer">{r.title}</a> : r.doi ? <a href={`https://doi.org/${r.doi}`} target="_blank" rel="noreferrer">{r.title}</a> : r.title}
+            {r.authors && <span className="muted"> — {r.authors}{r.year ? ` (${r.year})` : ''}</span>}
+          </li>
+        ))}
+      </ul>
+      <div className="ask-refs">
+        <div>
+          <b>Kaggle · GitHub · 논문에서 비슷한 문제 찾기</b>
+          <p className="muted">헤르메스가 현재 데이터·타겟·알고리즘에 맞는 자료를 웹에서 찾아 링크와 바로 써볼 아이디어를 정리합니다. 검색어에는 데이터 값을 넣지 않습니다.</p>
+        </div>
+        <button disabled={!canAsk} onClick={onAsk}>🔎 헤르메스에게 레퍼런스 찾기</button>
+      </div>
+    </div>
+  )
+}
+
+function md(s: string): string {
+  const esc = s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  return esc.replace(/`([^`]+)`/g, '<code>$1</code>')
+}

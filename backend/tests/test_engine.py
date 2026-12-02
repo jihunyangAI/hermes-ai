@@ -1,0 +1,342 @@
+"""엔진 통합 테스트: 예제 데이터 × 모든 알고리즘을 실제로 실행하고, 생성된 R 코드도 Rscript로 돌려 본다."""
+
+import os
+import subprocess
+import tempfile
+
+import pytest
+
+os.environ["HERMES_DATA_DIR"] = tempfile.mkdtemp(prefix="hermes_test_")
+os.environ["HERMES_SOURCE_DIR"] = os.environ["HERMES_DATA_DIR"]  # 테스트 소스가 프로젝트 python/, R/에 쌓이지 않게
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+from app import runner  # noqa: E402
+from app.config import EXPERIMENTS_DIR  # noqa: E402
+from app.main import app  # noqa: E402
+
+client = TestClient(app)
+RSCRIPT = runner.find_rscript()
+
+FAST = {"n_estimators": 50}
+TITANIC = ["pclass", "sex", "age", "sibsp", "parch", "fare", "embarked"]
+IRIS = ["sepal_length", "sepal_width", "petal_length", "petal_width"]
+HOUSING = ["MedInc", "HouseAge", "AveRooms", "AveBedrms", "Population", "AveOccup", "Latitude", "Longitude"]
+
+CASES = [
+    # (예제, 알고리즘, 타겟, 피처, 그룹, 하이퍼파라미터, 기대 지표)
+    ("titanic", "decision_tree", "survived", TITANIC, None, {"max_depth": 4}, "roc_auc"),
+    ("titanic", "random_forest", "survived", TITANIC, None, FAST, "roc_auc"),
+    ("titanic", "xgboost", "survived", TITANIC, None, FAST, "roc_auc"),
+    ("titanic", "logit", "survived", TITANIC, None, {"link": "logit"}, "roc_auc"),
+    ("titanic", "logit", "survived", ["pclass", "sex", "age"], None, {"link": "probit", "threshold": 0.4}, "accuracy"),
+    ("iris", "decision_tree", "species", IRIS, None, {"criterion": "entropy"}, "f1_macro"),
+    ("iris", "random_forest", "species", IRIS, None, {**FAST, "max_features": "all"}, "accuracy"),
+    ("iris", "xgboost", "species", IRIS, None, FAST, "accuracy"),
+    ("california_housing", "ols", "median_house_value", HOUSING, None, {"cov_type": "HC3"}, "r2"),
+    ("california_housing", "random_forest", "median_house_value", HOUSING, None, {**FAST, "max_depth": 12}, "r2"),
+    ("california_housing", "xgboost", "median_house_value", HOUSING, None, FAST, "r2"),
+    ("california_housing", "decision_tree", "median_house_value", HOUSING, None, {}, "rmse"),
+    ("mtcars", "ttest", "mpg", [], "am", {"equal_var": False}, "p_value"),
+    ("mtcars", "ttest", "mpg", [], "am", {"equal_var": True, "alternative": "less"}, "p_value"),
+    ("mtcars", "ols", "mpg", ["wt", "hp", "cyl"], None, {}, "r2"),
+]
+
+
+def _load(example: str) -> str:
+    r = client.post(f"/api/examples/{example}")
+    assert r.status_code == 200, r.text
+    return r.json()["profile"]["dataset"]["id"]
+
+
+def test_health_and_registry():
+    assert client.get("/api/health").json()["status"] == "ok"
+    parts = client.get("/api/registry").json()["parts"]
+    assert {p["id"] for p in parts} == {"statistics", "machine_learning"}
+    assert sum(len(p["algorithms"]) for p in parts) == 6
+
+
+def test_profile_titanic():
+    body = client.post("/api/examples/titanic").json()
+    prof = body["profile"]
+    assert prof["n_rows"] == 891 and prof["suggested_target"] == "survived"
+    age = next(c for c in prof["columns"] if c["name"] == "age")
+    assert age["missing"] == 177 and age["kind"] == "numeric"
+    assert body["hermes"]["points"]
+
+
+@pytest.mark.parametrize("example,algo,target,features,group,hp,metric", CASES,
+                         ids=[f"{c[0]}-{c[1]}-{i}" for i, c in enumerate(CASES)])
+def test_experiment_python_and_r(example, algo, target, features, group, hp, metric):
+    ds_id = _load(example)
+    r = client.post("/api/experiments", json={
+        "dataset_id": ds_id, "algorithm_id": algo, "target": target, "features": features,
+        "group": group, "hyperparams": hp, "test_size": 0.2, "seed": 42,
+    })
+    assert r.status_code == 200, r.text
+    exp = r.json()
+    assert exp["status"] == "success", exp["error"] + "\n" + exp["log"]
+    assert metric in exp["result"]["metrics"]
+    assert exp["hermes"]["points"]
+
+    if RSCRIPT is None:
+        pytest.skip("Rscript 없음")
+    workdir = EXPERIMENTS_DIR / f"exp_{exp['id']:05d}"
+    proc = subprocess.run([RSCRIPT, "experiment.R"], cwd=workdir, capture_output=True, text=True,
+                          encoding="utf-8", errors="replace", timeout=300)
+    assert proc.returncode == 0, f"R 코드 실행 실패\n{proc.stdout[-2000:]}\n{proc.stderr[-3000:]}"
+
+
+def test_sane_metrics():
+    ds = _load("iris")
+    exp = client.post("/api/experiments", json={
+        "dataset_id": ds, "algorithm_id": "random_forest", "target": "species", "features": IRIS,
+        "hyperparams": FAST}).json()
+    assert exp["result"]["metrics"]["accuracy"] > 0.85
+    assert exp["result"]["plots"]["confusion_matrix"]["labels"] == ["setosa", "versicolor", "virginica"]
+
+
+@pytest.mark.parametrize("payload,msg", [
+    ({"algorithm_id": "logit", "target": "species", "features": IRIS}, "클래스가 2개"),
+    ({"algorithm_id": "ols", "target": "species", "features": IRIS}, "회귀"),
+    ({"algorithm_id": "random_forest", "target": "species", "features": [], }, "피처"),
+    ({"algorithm_id": "random_forest", "target": "species", "features": IRIS,
+      "hyperparams": {"n_estimators": 5}}, "이상"),
+])
+def test_validation_errors(payload, msg):
+    ds = _load("iris")
+    r = client.post("/api/experiments", json={"dataset_id": ds, **payload})
+    assert r.status_code == 400 and msg in r.json()["detail"], r.text
+
+
+def test_ttest_group_must_have_two_levels():
+    ds = _load("mtcars")
+    r = client.post("/api/experiments", json={"dataset_id": ds, "algorithm_id": "ttest", "target": "mpg",
+                                              "group": "cyl"})
+    assert r.status_code == 400 and "2개" in r.json()["detail"]
+
+
+def test_upload_cp949_semicolon(tmp_path):
+    p = tmp_path / "한글데이터.csv"
+    rows = ["지역;매출;광고비"] + [f"{'서울' if i % 2 else '부산'};{100 + i * 3};{i}" for i in range(40)]
+    p.write_bytes("\n".join(rows).encode("cp949"))
+    with p.open("rb") as f:
+        r = client.post("/api/datasets", files={"file": ("한글데이터.csv", f, "text/csv")})
+    assert r.status_code == 200, r.text
+    ds = r.json()["profile"]["dataset"]
+    assert ds["encoding"] == "cp949" and ds["sep"] == ";" and ds["file_name"] == "data.csv"
+    exp = client.post("/api/experiments", json={"dataset_id": ds["id"], "algorithm_id": "ols", "target": "매출",
+                                                "features": ["지역", "광고비"]}).json()
+    assert exp["status"] == "success", exp["log"]
+    assert exp["result"]["metrics"]["r2"] > 0.9
+    if RSCRIPT:
+        workdir = EXPERIMENTS_DIR / f"exp_{exp['id']:05d}"
+        proc = subprocess.run([RSCRIPT, "experiment.R"], cwd=workdir, capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", timeout=120)
+        assert proc.returncode == 0, proc.stderr[-2000:]
+
+
+def test_code_download_and_history():
+    ds = _load("titanic")
+    exp = client.post("/api/experiments", json={"dataset_id": ds, "algorithm_id": "decision_tree",
+                                                "target": "survived", "features": TITANIC}).json()
+    py = client.get(f"/api/experiments/{exp['id']}/code/python")
+    assert py.status_code == 200 and "DecisionTreeClassifier" in py.text
+    rr = client.get(f"/api/experiments/{exp['id']}/code/r")
+    assert "rpart(" in rr.text
+    hist = client.get("/api/experiments", params={"dataset_id": ds}).json()
+    assert hist[0]["id"] == exp["id"] and "accuracy" in hist[0]["metrics"]
+
+
+# ---------------------------------------------------------------- 코드 리뷰에서 나온 경계 사례
+def _upload(tmp_path, name, text, enc="utf-8"):
+    p = tmp_path / name
+    p.write_bytes(text.encode(enc))
+    with p.open("rb") as f:
+        r = client.post("/api/datasets", files={"file": (name, f, "text/csv")})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_large_utf8_korean_sniff(tmp_path):
+    # 64KB 경계에서 한글 문자가 잘려도 UTF-8로 감지해야 한다
+    rows = ["이름,점수"] + [f"홍길동{i},{i % 50}" for i in range(6000)]
+    body = _upload(tmp_path, "big.csv", "\n".join(rows))
+    assert body["profile"]["dataset"]["encoding"] == "utf-8-sig"
+
+
+def test_inf_column_profile(tmp_path):
+    rows = ["a,b,y"] + [f"{'inf' if i == 3 else i},{i * 2},{i % 2}" for i in range(30)]
+    body = _upload(tmp_path, "inf.csv", "\n".join(rows))
+    col = next(c for c in body["profile"]["columns"] if c["name"] == "a")
+    assert col["stats"]["max"] == 29  # inf 제외
+
+
+def test_nan_metrics_do_not_crash(tmp_path):
+    # 그룹 하나에 1행뿐 -> 분산 NaN -> Cohen's d NaN. 해설 실패해도 실험은 저장되어야 한다
+    rows = ["v,g"] + [f"{i},A" for i in range(20)] + ["5,B"]
+    ds = _upload(tmp_path, "nan.csv", "\n".join(rows))["profile"]["dataset"]
+    r = client.post("/api/experiments", json={"dataset_id": ds["id"], "algorithm_id": "ttest", "target": "v", "group": "g"})
+    assert r.status_code == 200, r.text
+    assert r.json()["hermes"]["points"]
+
+
+def test_singleton_class_rejected(tmp_path):
+    rows = ["x,y"] + [f"{i},{'a' if i % 2 else 'b'}" for i in range(30)] + ["99,c"]
+    ds = _upload(tmp_path, "rare.csv", "\n".join(rows))["profile"]["dataset"]
+    r = client.post("/api/experiments", json={"dataset_id": ds["id"], "algorithm_id": "xgboost", "target": "y",
+                                              "features": ["x"]})
+    assert r.status_code == 400 and "1개뿐인 클래스" in r.json()["detail"]
+
+
+def test_weird_column_names_python_and_r(tmp_path):
+    # 따옴표·백틱·공백·줄바꿈이 섞인 열 이름도 안전하게 코드가 생성·실행되어야 한다
+    header = '"it`s x","say ""hi""","tar\nget"'
+    rows = [header] + [f"{i},{'p' if i % 3 else 'q'},{i * 1.5 + (i % 4)}" for i in range(40)]
+    ds = _upload(tmp_path, "weird.csv", "\n".join(rows))["profile"]["dataset"]
+    exp = client.post("/api/experiments", json={"dataset_id": ds["id"], "algorithm_id": "ols", "target": "tar\nget",
+                                                "features": ["it`s x", 'say "hi"']}).json()
+    assert exp["status"] == "success", exp["log"]
+    assert "\nget" not in exp["code_python"].split("import")[0].replace("tar\nget", "")  # 헤더 주석에 줄바꿈 없음
+    if RSCRIPT:
+        workdir = EXPERIMENTS_DIR / f"exp_{exp['id']:05d}"
+        proc = subprocess.run([RSCRIPT, "experiment.R"], cwd=workdir, capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", timeout=120)
+        assert proc.returncode == 0, proc.stderr[-2000:]
+
+
+def test_bad_numeric_payload():
+    ds = _load("iris")
+    r = client.post("/api/experiments", json={"dataset_id": ds, "algorithm_id": "decision_tree", "target": "species",
+                                              "features": IRIS, "seed": "abc"})
+    assert r.status_code == 400
+
+
+def test_sources_saved_by_date(tmp_path):
+    from datetime import date
+    from pathlib import Path
+
+    from app.config import PY_SOURCE_DIR, R_SOURCE_DIR
+    ds = _load("iris")
+    spec = {"dataset_id": ds, "algorithm_id": "decision_tree", "target": "species", "features": IRIS}
+    a = client.post("/api/experiments", json=spec).json()
+    b = client.post("/api/experiments", json=spec).json()
+    day = date.today().isoformat()
+    pa, pb = Path(a["saved_files"]["python"]), Path(b["saved_files"]["python"])
+    assert pa.parent == PY_SOURCE_DIR / day and pa.name.startswith("decision_tree_iris")
+    assert pa != pb and pa.read_text(encoding="utf-8") == a["code_python"]  # 같은 날 재실행은 덮어쓰지 않음
+    assert Path(a["saved_files"]["r"]).parent == R_SOURCE_DIR / day
+    # 업로드 데이터는 원래 파일명(한글 포함)을 사용
+    rows = ["x,y"] + [f"{i},{i * 2 + i % 3}" for i in range(30)]
+    up = _upload(tmp_path, "매출 데이터.csv", "\n".join(rows))["profile"]["dataset"]
+    c = client.post("/api/experiments", json={"dataset_id": up["id"], "algorithm_id": "ols", "target": "y",
+                                              "features": ["x"]}).json()
+    assert Path(c["saved_files"]["r"]).name == "ols_매출_데이터.R"
+
+
+# ---------------------------------------------------------------- 헤르메스 대화 (가짜 Claude Code CLI)
+def _chat(monkeypatch, tmp_path, mode="ok", **payload):
+    import json as _json
+    import sys as _sys
+    from pathlib import Path
+
+    from app import assistant
+    log = tmp_path / "claude_log.json"
+    monkeypatch.setattr(assistant, "claude_cmd", lambda: [_sys.executable, str(Path(__file__).with_name("fake_claude.py"))])
+    monkeypatch.setenv("FAKE_CLAUDE_LOG", str(log))
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", mode)
+    r = client.post("/api/assistant/chat", json=payload)
+    assert r.status_code == 200, r.text
+    events = [_json.loads(x) for x in r.text.splitlines() if x.strip()]
+    return events, _json.loads(log.read_text(encoding="utf-8"))
+
+
+def test_assistant_chat_stream_and_actions(monkeypatch, tmp_path):
+    ds = _load("titanic")
+    exp = client.post("/api/experiments", json={"dataset_id": ds, "algorithm_id": "random_forest", "target": "survived",
+                                                "features": TITANIC, "hyperparams": FAST}).json()
+    current = {"algorithm_id": "random_forest", "task": "classification", "target": "survived",
+               "features": TITANIC, "hyperparams": exp["hyperparams"]}
+    events, log = _chat(monkeypatch, tmp_path, dataset_id=ds, experiment_id=exp["id"], current=current,
+                        message="과적합인가요?", session_id="aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee")
+    kinds = [e["type"] for e in events]
+    assert "delta" in kinds and "tool" in kinds and kinds[-1] == "done"
+    done = events[-1]
+    assert done["session_id"] == "11111111-2222-3333-4444-555555555555"
+    assert "hermes-actions" not in done["text"] and "max_depth" in done["text"]
+    acts = done["actions"]
+    assert [a["type"] for a in acts] == ["set_hyperparams", "set_algorithm", "set_features"]  # 잘못된 3건 제거
+    assert acts[0]["hyperparams"] == {"max_depth": 4} and acts[1]["algorithm_id"] == "xgboost"
+    # 호출 인자: 도구 제한, 세션 이어가기 / 컨텍스트: 결과 지표 포함, 원본 행·범주 값 미포함
+    argv = log["argv"]
+    assert "--resume" in argv and argv[argv.index("--tools") + 1] == "WebSearch,WebFetch"
+    assert "--strict-mcp-config" in argv
+    assert '"roc_auc"' in log["prompt"] and "과적합인가요?" in log["prompt"]
+    assert "Braund" not in log["prompt"] and '"male"' not in log["prompt"]
+
+
+def test_assistant_auth_error_and_validation(monkeypatch, tmp_path):
+    ds = _load("iris")
+    events, _ = _chat(monkeypatch, tmp_path, mode="auth_error", dataset_id=ds, message="안녕")
+    assert events[-1]["type"] == "error" and "/login" in events[-1]["message"]
+    assert client.post("/api/assistant/chat", json={"dataset_id": ds, "message": " "}).status_code == 400
+    r = client.post("/api/assistant/chat", json={"dataset_id": ds, "message": "hi", "session_id": "x; rm -rf"})
+    assert r.status_code == 400
+
+
+# ---------------------------------------------------------------- 사용성: 대화 기록, 실행 중지, 소스 폴더 CSV
+def test_chat_history_saved(monkeypatch, tmp_path):
+    ds = _load("titanic")
+    current = {"algorithm_id": "random_forest", "task": "classification", "target": "survived", "features": TITANIC,
+               "hyperparams": {"n_estimators": 300}}
+    events, _ = _chat(monkeypatch, tmp_path, dataset_id=ds, message="첫 질문", current=current)
+    done = events[-1]
+    hist = client.get("/api/assistant/history", params={"dataset_id": ds}).json()
+    assert hist["session_id"] == done["session_id"]
+    assert [m["role"] for m in hist["messages"][-2:]] == ["user", "assistant"]
+    last = hist["messages"][-1]
+    assert last["id"] == done["message_id"] and last["tools"] and len(last["actions"]) == 3
+    client.post("/api/assistant/applied", json={"message_id": last["id"], "index": 1})
+    again = client.get("/api/assistant/history", params={"dataset_id": ds}).json()["messages"][-1]
+    assert again["applied"] == [False, True, False]
+
+
+def test_cancel_running_experiment(tmp_path):
+    import threading as _th
+    import time as _t
+
+    out = {}
+    data = tmp_path / "d.csv"
+    data.write_text("a\n1\n", encoding="utf-8")
+    th = _th.Thread(target=lambda: out.setdefault("r", runner.run_python("import time\ntime.sleep(60)\n", tmp_path / "w",
+                                                                         data, "d.csv")))
+    th.start()
+    for _ in range(50):
+        if runner.cancel():
+            break
+        _t.sleep(0.1)
+    th.join(timeout=20)
+    assert out["r"].cancelled and not out["r"].ok
+    assert client.post("/api/experiments/cancel").json() == {"cancelled": False}  # 실행 중인 것 없음
+
+
+def test_sources_include_csv(tmp_path):
+    from pathlib import Path
+
+    rows = ["x,y"] + [f"{i},{i * 3 + i % 2}" for i in range(30)]
+    a = _upload(tmp_path, "첫번째.csv", "\n".join(rows))["profile"]["dataset"]
+    rows2 = ["x,y"] + [f"{i},{i * 5 - i % 3}" for i in range(30)]
+    b = _upload(tmp_path, "두번째.csv", "\n".join(rows2))["profile"]["dataset"]
+    ea = client.post("/api/experiments", json={"dataset_id": a["id"], "algorithm_id": "ols", "target": "y", "features": ["x"]}).json()
+    eb = client.post("/api/experiments", json={"dataset_id": b["id"], "algorithm_id": "ols", "target": "y", "features": ["x"]}).json()
+    fa, fb = ea["saved_files"], eb["saved_files"]
+    assert Path(fa["data_python"]).parent == Path(fa["python"]).parent
+    assert a["file_name"] == b["file_name"] == "data.csv"
+    if True:  # 같은 이름의 다른 데이터 → 덮어쓰지 않고 이름을 바꿔 소스에도 반영
+        assert fa["data_python"] != fb["data_python"]
+        assert Path(fb["data_python"]).name in Path(fb["python"]).read_text(encoding="utf-8")
+    # 저장된 폴더에서 바로 실행 가능해야 한다
+    import subprocess as _sp, sys as _sys
+    p = _sp.run([_sys.executable, Path(fb["python"]).name], cwd=Path(fb["python"]).parent, capture_output=True,
+                text=True, encoding="utf-8", errors="replace", timeout=120, env={**os.environ, "MPLBACKEND": "Agg"})
+    assert p.returncode == 0, p.stderr[-1500:]

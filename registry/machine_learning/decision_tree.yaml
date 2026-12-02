@@ -1,0 +1,45 @@
+id: decision_tree
+part: machine_learning
+name: 의사결정나무
+order: 1
+tasks: [regression, classification]
+description: 피처 조건으로 데이터를 반복 분할하는 해석하기 쉬운 모델입니다.
+template: ml
+hyperparameters:
+  - key: max_depth
+    label: 최대 깊이
+    type: int
+    widget: slider
+    default: 5
+    min: 1
+    max: 30
+    step: 1
+    help: 깊을수록 복잡한 패턴을 잡지만 과적합 위험이 커집니다.
+    map: { python: max_depth, r: maxdepth }
+  - key: min_samples_split
+    label: 분할 최소 샘플 수
+    type: int
+    widget: number
+    default: 2
+    min: 2
+    max: 200
+    map: { python: min_samples_split, r: minsplit }
+  - key: min_samples_leaf
+    label: 리프 최소 샘플 수
+    type: int
+    widget: number
+    default: 1
+    min: 1
+    max: 100
+    map: { python: min_samples_leaf, r: minbucket }
+  - key: criterion
+    label: 분할 기준
+    type: enum
+    options: [gini, entropy]
+    default: gini
+    tasks: [classification]
+    help: R(rpart)에서는 gini / information 으로 대응됩니다.
+references:
+  - { type: paper, title: "Classification and Regression Trees", authors: "L. Breiman, J. Friedman, R. Olshen, C. Stone", year: 1984 }
+  - { type: doc, title: "scikit-learn DecisionTree", url: "https://scikit-learn.org/stable/modules/tree.html" }
+  - { type: doc, title: "rpart (R)", url: "https://cran.r-project.org/package=rpart" }

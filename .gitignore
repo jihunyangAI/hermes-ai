@@ -1,0 +1,12 @@
+node_modules/
+frontend/dist/
+backend/.venv/
+__pycache__/
+.pytest_cache/
+.playwright-mcp/
+*.pyc
+
+# 실행할 때 자동 저장되는 소스·데이터 사본 (사용자 결과물)
+/python/
+/R/
+.Rhistory

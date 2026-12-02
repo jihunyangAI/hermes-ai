@@ -1,0 +1,157 @@
+{% include "r/_header.j2" %}
+suppressPackageStartupMessages({
+{% if algo.id == "decision_tree" %}
+  library(rpart)
+{% elif algo.id == "random_forest" %}
+  library(ranger)
+{% elif algo.id == "xgboost" %}
+  library(xgboost)
+{% endif %}
+})
+
+SEED <- {{ seed }}
+TEST_SIZE <- {{ test_size }}
+set.seed(SEED)
+
+{% include "r/_load.j2" %}
+df <- df[!is.na(df[[TARGET]]), c(FEATURES, TARGET)]  # 타겟이 비어 있는 행은 제외
+{% if is_clf %}
+classes <- sort(unique(as.character(df[[TARGET]])), method = "radix")
+df[[TARGET]] <- factor(as.character(df[[TARGET]]), levels = classes)
+{% else %}
+df[[TARGET]] <- as.numeric(df[[TARGET]])
+{% endif %}
+
+# 2. 학습 / 테스트 분할 ({{ ((1 - test_size) * 100)|round|int }}:{{ (test_size * 100)|round|int }})
+test_idx <- sample.int(nrow(df), size = round(nrow(df) * TEST_SIZE))
+train <- df[-test_idx, ]
+test <- df[test_idx, ]
+
+# 3. 전처리: 학습 데이터 기준 중앙값(수치형) / 최빈값(범주형)으로 결측 대체 -- 테스트 정보 누수 방지
+impute <- function(data, col, fill, levels = NULL) {
+  x <- if (is.null(levels)) as.numeric(data[[col]]) else as.character(data[[col]])
+  x[is.na(x)] <- fill
+  data[[col]] <- if (is.null(levels)) x else factor(x, levels = levels)
+  data
+}
+for (col in FEATURES) {
+  if (is.numeric(df[[col]]) || is.logical(df[[col]])) {
+    fill <- median(as.numeric(train[[col]]), na.rm = TRUE)
+    train <- impute(train, col, fill); test <- impute(test, col, fill)
+  } else {
+    fill <- names(which.max(table(as.character(train[[col]]))))
+    lv <- sort(unique(c(fill, na.omit(as.character(df[[col]])))), method = "radix")
+    train <- impute(train, col, fill, lv); test <- impute(test, col, fill, lv)
+  }
+}
+
+# 4. 모델 학습 (헤르메스 제어판에서 선택한 하이퍼파라미터)
+{% if algo.id == "decision_tree" %}
+formula <- reformulate(paste0("`", gsub("`", "\\`", FEATURES, fixed = TRUE), "`"), response = as.name(TARGET))
+fit <- rpart(
+  formula, data = train,
+  method = {{ ("class" if is_clf else "anova")|r }},
+{% if is_clf %}
+  parms = list(split = {{ ("gini" if hp.criterion == "gini" else "information")|r }}),
+{% endif %}
+  control = rpart.control(maxdepth = {{ hp.max_depth }}, minsplit = {{ hp.min_samples_split }},
+                          minbucket = {{ hp.min_samples_leaf }}, cp = 0)
+)
+{% if is_clf %}
+proba_of <- function(data) predict(fit, data, type = "prob")
+pred_of <- function(data) predict(fit, data, type = "class")
+{% else %}
+pred_of <- function(data) predict(fit, data)
+{% endif %}
+importance <- sort(fit$variable.importance / sum(fit$variable.importance), decreasing = TRUE)
+{% elif algo.id == "random_forest" %}
+p <- length(FEATURES)
+fit <- ranger(
+  dependent.variable.name = TARGET, data = train,
+  num.trees = {{ hp.n_estimators }},
+  max.depth = {{ hp.max_depth }},  # 0 = 제한 없음
+  mtry = {{ {"sqrt": "max(1, floor(sqrt(p)))", "log2": "max(1, floor(log2(p)))", "all": "p"}[hp.max_features] }},  # 원-핫 전 변수 기준
+  min.node.size = {{ hp.min_samples_leaf }},
+  importance = "impurity",
+{% if is_clf %}
+  probability = TRUE,
+{% endif %}
+  seed = SEED
+)
+{% if is_clf %}
+proba_of <- function(data) predict(fit, data)$predictions
+pred_of <- function(data) factor(classes[max.col(proba_of(data), ties.method = "first")], levels = classes)
+{% else %}
+pred_of <- function(data) predict(fit, data)$predictions
+{% endif %}
+importance <- sort(fit$variable.importance / sum(fit$variable.importance), decreasing = TRUE)
+{% elif algo.id == "xgboost" %}
+fit <- xgboost(
+  x = train[FEATURES], y = train[[TARGET]],
+  nrounds = {{ hp.n_estimators }},
+  learning_rate = {{ hp.learning_rate }},
+  max_depth = {{ hp.max_depth }},
+  subsample = {{ hp.subsample }},
+  colsample_bytree = {{ hp.colsample_bytree }},
+  reg_lambda = {{ hp.reg_lambda }},
+  nthreads = parallel::detectCores(),
+  seed = SEED
+)
+{% if is_clf %}
+proba_of <- function(data) {
+  pr <- predict(fit, data[FEATURES])
+  if (is.matrix(pr)) pr else cbind(1 - pr, pr)  # 이진 분류는 양성 확률만 반환됨
+}
+pred_of <- function(data) factor(classes[max.col(proba_of(data), ties.method = "first")], levels = classes)
+{% else %}
+pred_of <- function(data) predict(fit, data[FEATURES])
+{% endif %}
+imp <- xgb.importance(model = fit)
+importance <- setNames(imp$Gain, imp$Feature)
+{% endif %}
+
+# 5. 평가
+{% if is_clf %}
+evaluate <- function(data) {
+  pred <- pred_of(data)
+  truth <- data[[TARGET]]
+  f1 <- sapply(classes, function(k) {
+    tp <- sum(pred == k & truth == k); fp <- sum(pred == k & truth != k); fn <- sum(pred != k & truth == k)
+    if (tp == 0) 0 else 2 * tp / (2 * tp + fp + fn)
+  })
+  scores <- c(accuracy = mean(pred == truth), f1_macro = mean(f1))
+  if (length(classes) == 2) {
+    pos <- proba_of(data)[, 2]
+    y <- as.integer(truth == classes[2])
+    r <- rank(pos)  # Mann-Whitney 방식 AUC
+    scores["roc_auc"] <- (sum(r[y == 1]) - sum(y) * (sum(y) + 1) / 2) / (sum(y) * sum(1 - y))
+  }
+  scores
+}
+{% else %}
+evaluate <- function(data) {
+  pred <- pred_of(data)
+  truth <- data[[TARGET]]
+  c(rmse = sqrt(mean((truth - pred)^2)),
+    mae = mean(abs(truth - pred)),
+    r2 = 1 - sum((truth - pred)^2) / sum((truth - mean(truth))^2))
+}
+{% endif %}
+cat("[테스트 성능]\n"); print(round(evaluate(test), 4))
+cat("[학습 성능]\n"); print(round(evaluate(train), 4))
+cat("[변수 중요도 상위 10]\n"); print(round(head(importance, 10), 4))
+
+# 6. 시각화
+op <- par(mfrow = c(1, 2), mar = c(4, 9, 3, 1))
+barplot(rev(head(importance, 15)), horiz = TRUE, las = 1, main = "Feature importance")
+par(mar = c(4, 4, 3, 1))
+{% if is_clf %}
+print(table(predicted = pred_of(test), actual = test[[TARGET]]))
+mosaicplot(table(actual = test[[TARGET]], predicted = pred_of(test)), main = "Confusion matrix", color = TRUE)
+{% else %}
+pred <- pred_of(test)
+plot(test[[TARGET]], pred, pch = 16, col = rgb(0, 0, 1, 0.4), xlab = "Actual", ylab = "Predicted",
+     main = "Actual vs Predicted")
+abline(0, 1, col = "red", lty = 2)
+{% endif %}
+par(op)

@@ -1,0 +1,224 @@
+"""헤르메스 엔진 API (127.0.0.1 전용)."""
+
+import asyncio
+import json
+import shutil
+import tempfile
+import threading
+from pathlib import Path
+
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+
+from . import assistant, codegen, datasets, hermes, runner, sources, store
+from .config import EXPERIMENTS_DIR, FRONTEND_DIST, MAX_UPLOAD_MB
+from .registry import SpecError, load_registry
+
+app = FastAPI(title="Hermes Engine", version="0.1.0")
+store.init_db()
+
+
+@app.exception_handler(SpecError)
+async def spec_error_handler(_: Request, exc: SpecError):
+    return JSONResponse(status_code=400, content={"detail": str(exc)})
+
+
+def _dataset_or_404(dataset_id: str) -> dict:
+    ds = store.get_dataset(dataset_id)
+    if not ds:
+        raise HTTPException(404, "데이터셋을 찾을 수 없습니다.")
+    return ds
+
+
+# ------------------------------------------------------------------ 기본
+@app.get("/api/health")
+def health():
+    import sys
+
+    return {"status": "ok", "python": sys.version.split()[0], "rscript": runner.find_rscript()}
+
+
+@app.get("/api/registry")
+def registry():
+    return {"parts": load_registry()["parts"]}
+
+
+# ------------------------------------------------------------------ 데이터
+@app.get("/api/examples")
+def examples():
+    return datasets.example_catalog()
+
+
+def _dataset_payload(ds: dict) -> dict:
+    prof = datasets.profile(ds)
+    return {"profile": prof, "preview": datasets.preview(ds), "hermes": hermes.dataset_insights(prof)}
+
+
+@app.post("/api/examples/{example_id}")
+def load_example(example_id: str):
+    ds = datasets.load_example(example_id)
+    payload = _dataset_payload(ds)
+    ex = next(e for e in datasets.example_catalog() if e["id"] == example_id)
+    payload["example"] = ex
+    payload["hermes"] = hermes.dataset_insights(payload["profile"], ex["target"], ex["task"])
+    return payload
+
+
+@app.post("/api/datasets")
+async def upload_dataset(file: UploadFile = File(...)):
+    if not (file.filename or "").lower().endswith((".csv", ".tsv", ".txt")):
+        raise HTTPException(400, "CSV 파일만 올릴 수 있습니다.")
+    with tempfile.NamedTemporaryFile(delete=False, suffix=".csv") as tmp:
+        tmp_path = Path(tmp.name)
+    try:
+        size = 0
+        with tmp_path.open("wb") as out:
+            while chunk := await file.read(1 << 20):
+                size += len(chunk)
+                if size > MAX_UPLOAD_MB << 20:
+                    raise HTTPException(400, f"파일이 너무 큽니다 (최대 {MAX_UPLOAD_MB}MB).")
+                out.write(chunk)
+        ds = datasets.save_upload(tmp_path, file.filename or "data.csv")
+    finally:
+        tmp_path.unlink(missing_ok=True)
+    return _dataset_payload(ds)
+
+
+@app.get("/api/datasets/{dataset_id}")
+def get_dataset(dataset_id: str):
+    return _dataset_payload(_dataset_or_404(dataset_id))
+
+
+# ------------------------------------------------------------------ 실험
+@app.post("/api/experiments/preview")
+def preview_code(payload: dict):
+    spec = codegen.build_spec(payload)
+    return {"code": codegen.generate(spec, store.next_experiment_no()), "warnings": spec.warnings,
+            "task": spec.task}
+
+
+@app.post("/api/experiments")
+def run_experiment(payload: dict):
+    spec = codegen.build_spec(payload)
+    exp_no = store.next_experiment_no()
+    code = codegen.generate(spec, exp_no)
+    workdir = Path(tempfile.mkdtemp(prefix=f"exp{exp_no}_", dir=EXPERIMENTS_DIR))
+    run = runner.run_python(code["python"], workdir, Path(spec.dataset["path"]), spec.dataset["file_name"])
+    if run.cancelled:  # 중지한 실험은 기록하지 않는다
+        shutil.rmtree(workdir, ignore_errors=True)
+        raise HTTPException(409, "실행을 중지했습니다.")
+    (workdir / "experiment.R").write_text(code["r"], encoding="utf-8")
+    try:
+        commentary = hermes.explain(spec, run.result) if run.ok else hermes.explain_error(run.error or "")
+    except Exception:  # noqa: BLE001 -- 일부 지표가 NaN(데이터가 너무 작거나 상수 열)이면 해설만 생략
+        commentary = {"points": ["일부 지표를 계산할 수 없어(데이터가 너무 작거나 값이 일정한 열) 해설을 만들지 못했습니다."],
+                      "suggestions": ["행 수를 늘리거나 값이 일정한 열을 피처에서 빼 보세요."]}
+    exp_id = store.insert_experiment(
+        dataset_id=spec.dataset["id"], algorithm_id=spec.algo["id"], part=spec.algo["part"], task=spec.task,
+        target=spec.target, features=spec.features, group_col=spec.group, hyperparams=spec.hyperparams,
+        test_size=spec.test_size, seed=spec.seed, status="success" if run.ok else "error", error=run.error,
+        result=run.result, code_python=code["python"], code_r=code["r"], hermes=commentary,
+        log=run.stdout + ("\n--- stderr ---\n" + run.stderr if run.stderr.strip() else ""),
+        runtime_sec=round(run.runtime_sec, 2),
+    )
+    final_dir = EXPERIMENTS_DIR / f"exp_{exp_id:05d}"
+    shutil.rmtree(final_dir, ignore_errors=True)
+    workdir.rename(final_dir)
+    exp = store.get_experiment(exp_id)
+    exp["saved_files"] = sources.save(spec.algo["id"], spec.dataset, code, Path(spec.dataset["path"]))
+    return exp
+
+
+@app.post("/api/experiments/cancel")
+def cancel_experiment():
+    return {"cancelled": runner.cancel()}
+
+
+@app.get("/api/experiments")
+def list_experiments(dataset_id: str | None = None):
+    return store.list_experiments(dataset_id)
+
+
+@app.get("/api/experiments/{exp_id}")
+def get_experiment(exp_id: int):
+    exp = store.get_experiment(exp_id)
+    if not exp:
+        raise HTTPException(404, "실험을 찾을 수 없습니다.")
+    return exp
+
+
+@app.get("/api/experiments/{exp_id}/code/{lang}")
+def download_code(exp_id: int, lang: str):
+    exp = get_experiment(exp_id)
+    if lang not in ("python", "r"):
+        raise HTTPException(400, "lang은 python 또는 r 입니다.")
+    ext = "py" if lang == "python" else "R"
+    return PlainTextResponse(
+        exp[f"code_{lang}"],
+        headers={"Content-Disposition": f'attachment; filename="hermes_exp{exp_id}.{ext}"'},
+    )
+
+
+# ------------------------------------------------------------------ 헤르메스 대화 (Claude Code)
+@app.get("/api/assistant/status")
+def assistant_status(refresh: bool = False):
+    return assistant.status(force=refresh)
+
+
+@app.post("/api/assistant/chat")
+async def assistant_chat(payload: dict, request: Request):
+    message = str(payload.get("message") or "").strip()
+    if not message:
+        raise HTTPException(400, "질문을 입력하세요.")
+    if len(message) > 8000:
+        raise HTTPException(400, "질문이 너무 깁니다 (8000자 이하).")
+    _dataset_or_404(str(payload.get("dataset_id")))
+    exp_id = payload.get("experiment_id")
+    gen_args = (message, str(payload["dataset_id"]), payload.get("current") or {},
+                int(exp_id) if exp_id else None, payload.get("session_id"))
+    stop = threading.Event()
+    events = assistant.stream_chat(*gen_args, stop)
+    first = await asyncio.to_thread(next, events, None)  # 시작 오류(SpecError 등)는 일반 HTTP 오류로
+
+    async def body():
+        try:
+            if first is not None and first["type"] != "ping":
+                yield json.dumps(first, ensure_ascii=False) + "\n"
+            while True:
+                if await request.is_disconnected():  # 사용자가 [중지]를 누르면 CLI 프로세스도 종료
+                    stop.set()
+                    break
+                ev = await asyncio.to_thread(next, events, None)
+                if ev is None:
+                    break
+                if ev["type"] != "ping":
+                    yield json.dumps(ev, ensure_ascii=False) + "\n"
+        finally:
+            stop.set()
+            await asyncio.to_thread(events.close)
+
+    return StreamingResponse(body(), media_type="application/x-ndjson")
+
+
+@app.get("/api/assistant/history")
+def assistant_history(dataset_id: str):
+    return store.latest_chat(dataset_id)
+
+
+@app.post("/api/assistant/applied")
+def assistant_applied(payload: dict):
+    store.set_chat_applied(int(payload["message_id"]), int(payload["index"]))
+    return {"ok": True}
+
+
+# ------------------------------------------------------------------ UI (빌드된 정적 파일)
+if FRONTEND_DIST.exists():
+    app.mount("/assets", StaticFiles(directory=FRONTEND_DIST / "assets"), name="assets")
+
+    @app.get("/{path:path}", include_in_schema=False)
+    def spa(path: str):
+        f = (FRONTEND_DIST / path).resolve()
+        if path and FRONTEND_DIST.resolve() in f.parents and f.is_file():
+            return FileResponse(f)
+        return FileResponse(FRONTEND_DIST / "index.html")

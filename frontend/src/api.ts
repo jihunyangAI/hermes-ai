@@ -1,0 +1,327 @@
+// 헤르메스 엔진 API 클라이언트와 타입
+
+export type Task = 'regression' | 'classification' | 'test'
+
+export interface HyperParam {
+  key: string
+  label: string
+  type: 'int' | 'float' | 'bool' | 'enum'
+  widget: 'slider' | 'number' | 'select' | 'toggle'
+  default: number | string | boolean
+  min?: number
+  max?: number
+  step?: number
+  options?: string[]
+  help?: string
+  tasks?: Task[]
+}
+
+export interface Reference {
+  type: string
+  title: string
+  url?: string
+  authors?: string
+  year?: number
+  doi?: string
+}
+
+export interface Algorithm {
+  id: string
+  part: string
+  name: string
+  tasks: Task[]
+  input_mode: 'features' | 'group'
+  binary_only: boolean
+  description: string
+  hyperparameters: HyperParam[]
+  references?: Reference[]
+}
+
+export interface Part {
+  id: string
+  name: string
+  description: string
+  algorithms: Algorithm[]
+}
+
+export interface Column {
+  name: string
+  kind: 'numeric' | 'categorical' | 'boolean' | 'datetime'
+  dtype: string
+  missing: number
+  unique: number
+  id_like: boolean
+  task: Task
+  stats?: { mean: number; std: number; min: number; median: number; max: number }
+  hist?: { counts: number[]; edges: number[] }
+  top?: { value: string; count: number }[]
+}
+
+export interface Dataset {
+  id: string
+  name: string
+  source: 'upload' | 'example'
+  file_name: string
+  encoding: string
+  sep: string
+  n_rows: number
+  n_cols: number
+}
+
+export interface Example {
+  id: string
+  name: string
+  file: string
+  task: Task
+  target: string
+  group?: string
+  algorithm: string
+  description: string
+  source: string
+}
+
+export interface DatasetPayload {
+  profile: {
+    dataset: Dataset
+    n_rows: number
+    n_cols: number
+    columns: Column[]
+    correlation: { columns: string[]; matrix: (number | null)[][] } | null
+    suggested_target: string
+  }
+  preview: { columns: string[]; data: unknown[][] }
+  hermes: { points: string[]; recommended_algorithm: string; suggested_target: string; task: Task }
+  example?: Example
+}
+
+export interface Commentary {
+  points: string[]
+  suggestions: string[]
+}
+
+export interface ExperimentResult {
+  task: Task
+  metrics: Record<string, number>
+  train_metrics?: Record<string, number>
+  baseline?: Record<string, number>
+  model_stats?: Record<string, number>
+  coefficients?: { term: string; coef: number; std_err: number; p_value: number; ci_low: number; ci_high: number; odds_ratio?: number }[]
+  feature_importance?: { feature: string; value: number }[]
+  classes?: string[]
+  n_train?: number
+  n_test?: number
+  test?: {
+    alpha: number
+    alternative: string
+    equal_var: boolean
+    groups: string[]
+    ci: (number | null)[]
+    reject: boolean
+    group_stats: { group: string; n: number; mean: number; sd: number }[]
+  }
+  plots: {
+    confusion_matrix?: { labels: string[]; matrix: number[][] }
+    roc_curve?: { fpr: number[]; tpr: number[]; auc: number; positive_class: string }
+    actual_vs_pred?: { actual: number[]; predicted: number[] }
+    residuals?: { predicted: number[]; residual: number[] }
+    groups?: Record<string, number[]>
+  }
+  versions?: Record<string, string>
+}
+
+export interface Experiment {
+  id: number
+  dataset_id: string
+  algorithm_id: string
+  part: string
+  task: Task
+  target: string
+  features: string[]
+  group_col: string | null
+  hyperparams: Record<string, number | string | boolean>
+  test_size: number
+  seed: number
+  status: 'success' | 'error'
+  error: string | null
+  result: ExperimentResult | null
+  code_python: string
+  code_r: string
+  hermes: Commentary
+  log: string
+  runtime_sec: number
+  created_at: string
+  saved_files?: { python: string; r: string; data_python?: string } // 실행 직후 응답에만 포함
+}
+
+export interface ExperimentSummary {
+  id: number
+  dataset_id: string
+  algorithm_id: string
+  task: Task
+  target: string
+  status: string
+  metrics: Record<string, number> | null
+  runtime_sec: number
+  created_at: string
+}
+
+export interface ExperimentSpec {
+  dataset_id: string
+  algorithm_id: string
+  target: string
+  task: Task
+  features: string[]
+  group: string | null
+  hyperparams: Record<string, number | string | boolean>
+  test_size: number
+  seed: number
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(`/api${path}`, init)
+  if (!res.ok) {
+    let msg = `${res.status} ${res.statusText}`
+    try {
+      const body = await res.json()
+      if (body?.detail) msg = typeof body.detail === 'string' ? body.detail : JSON.stringify(body.detail)
+    } catch {
+      /* 본문 없음 */
+    }
+    throw new Error(msg)
+  }
+  return res.json() as Promise<T>
+}
+
+const json = (body: unknown): RequestInit => ({
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify(body),
+})
+
+export const api = {
+  health: () => request<{ status: string; python: string; rscript: string | null }>('/health'),
+  registry: () => request<{ parts: Part[] }>('/registry'),
+  examples: () => request<Example[]>('/examples'),
+  loadExample: (id: string) => request<DatasetPayload>(`/examples/${id}`, { method: 'POST' }),
+  upload: (file: File) => {
+    const fd = new FormData()
+    fd.append('file', file)
+    return request<DatasetPayload>('/datasets', { method: 'POST', body: fd })
+  },
+  dataset: (id: string) => request<DatasetPayload>(`/datasets/${id}`),
+  preview: (spec: ExperimentSpec) =>
+    request<{ code: { python: string; r: string }; warnings: string[]; task: Task }>('/experiments/preview', json(spec)),
+  run: (spec: ExperimentSpec) => request<Experiment>('/experiments', json(spec)),
+  experiments: (datasetId: string) => request<ExperimentSummary[]>(`/experiments?dataset_id=${encodeURIComponent(datasetId)}`),
+  experiment: (id: number) => request<Experiment>(`/experiments/${id}`),
+  codeUrl: (id: number, lang: 'python' | 'r') => `/api/experiments/${id}/code/${lang}`,
+  cancelRun: () => request<{ cancelled: boolean }>('/experiments/cancel', { method: 'POST' }),
+  chatHistory: (datasetId: string) =>
+    request<{ session_id: string | null; messages: ChatRecord[] }>(`/assistant/history?dataset_id=${encodeURIComponent(datasetId)}`),
+  chatApplied: (messageId: number, index: number) => request<{ ok: boolean }>('/assistant/applied', json({ message_id: messageId, index })),
+  assistantStatus: (refresh = false) => request<AssistantStatus>(`/assistant/status${refresh ? '?refresh=true' : ''}`),
+}
+
+// ---------------------------------------------------------------- 헤르메스 대화 (Claude Code)
+export interface AssistantStatus {
+  available: boolean
+  logged_in: boolean
+  reason: 'not_installed' | 'not_logged_in' | null
+  model: string
+}
+
+export interface ChatAction {
+  type: 'set_algorithm' | 'set_hyperparams' | 'set_features'
+  algorithm_id?: string
+  algorithm_name?: string
+  hyperparams?: Record<string, number | string | boolean>
+  features?: string[]
+  reason: string
+}
+
+export type ChatEvent =
+  | { type: 'delta'; text: string }
+  | { type: 'tool'; name: string; label: string }
+  | { type: 'done'; session_id: string; text: string; actions: ChatAction[]; message_id: number }
+  | { type: 'error'; message: string; session_id?: string }
+
+export interface ChatRecord {
+  id: number
+  role: 'user' | 'assistant'
+  text: string
+  tools: string[]
+  actions: ChatAction[]
+  applied: boolean[]
+  error: boolean
+}
+
+export interface ChatRequest {
+  dataset_id: string
+  experiment_id: number | null
+  session_id: string | null
+  message: string
+  current: Partial<ExperimentSpec> & { algorithm_id?: string }
+}
+
+/** 답변을 NDJSON 스트림으로 받아 이벤트마다 콜백을 부른다. signal로 중지하면 엔진이 CLI 프로세스도 종료한다. */
+export async function chatStream(body: ChatRequest, onEvent: (e: ChatEvent) => void, signal: AbortSignal) {
+  const res = await fetch('/api/assistant/chat', { ...json(body), signal })
+  if (!res.ok || !res.body) {
+    let msg = `${res.status} ${res.statusText}`
+    try {
+      const b = await res.json()
+      if (b?.detail) msg = String(b.detail)
+    } catch {
+      /* 본문 없음 */
+    }
+    throw new Error(msg)
+  }
+  const reader = res.body.getReader()
+  const dec = new TextDecoder()
+  let buf = ''
+  for (;;) {
+    const { value, done } = await reader.read()
+    if (done) break
+    buf += dec.decode(value, { stream: true })
+    let nl
+    while ((nl = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, nl).trim()
+      buf = buf.slice(nl + 1)
+      if (line) onEvent(JSON.parse(line) as ChatEvent)
+    }
+  }
+}
+
+// 지표 이름과 표시 형식
+export const METRIC_LABEL: Record<string, string> = {
+  accuracy: '정확도',
+  f1_macro: 'F1 (macro)',
+  roc_auc: 'ROC-AUC',
+  rmse: 'RMSE',
+  mae: 'MAE',
+  r2: 'R²',
+  t: 't 통계량',
+  df: '자유도',
+  p_value: 'p-value',
+  cohens_d: "Cohen's d",
+}
+
+export const PRIMARY_METRIC: Record<Task, string> = {
+  classification: 'accuracy',
+  regression: 'r2',
+  test: 'p_value',
+}
+
+export const TASK_LABEL: Record<Task, string> = {
+  regression: '회귀',
+  classification: '분류',
+  test: '가설검정',
+}
+
+export function fmt(v: number | null | undefined, digits = 4): string {
+  if (v === null || v === undefined || Number.isNaN(v)) return '—'
+  if (!Number.isFinite(v)) return v > 0 ? '∞' : '-∞'
+  const a = Math.abs(v)
+  if (a !== 0 && (a < 1e-3 || a >= 1e6)) return v.toExponential(2)
+  return Number(v.toFixed(digits)).toString()
+}

@@ -1,0 +1,207 @@
+{% include "python/_header.j2" %}
+import json
+import os
+import sys
+
+import numpy as np
+import pandas as pd
+import sklearn
+from sklearn import metrics
+from sklearn.compose import ColumnTransformer
+from sklearn.impute import SimpleImputer
+from sklearn.model_selection import train_test_split
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import OneHotEncoder
+{% if algo.id == "decision_tree" %}
+from sklearn.tree import {{ "DecisionTreeClassifier" if is_clf else "DecisionTreeRegressor" }}
+{% elif algo.id == "random_forest" %}
+from sklearn.ensemble import {{ "RandomForestClassifier" if is_clf else "RandomForestRegressor" }}
+{% elif algo.id == "xgboost" %}
+import xgboost
+from xgboost import {{ "XGBClassifier" if is_clf else "XGBRegressor" }}
+{% endif %}
+
+SEED = {{ seed }}
+TEST_SIZE = {{ test_size }}
+
+{% include "python/_load.j2" %}
+df = df.dropna(subset=[TARGET])  # 타겟이 비어 있는 행은 제외
+X = df[FEATURES]
+{% if is_clf %}
+# 분류: 타겟 클래스를 0..K-1 정수로 변환
+classes = sorted(df[TARGET].astype(str).unique())
+y = df[TARGET].astype(str).map({c: i for i, c in enumerate(classes)})
+{% else %}
+y = df[TARGET].astype(float)
+{% endif %}
+
+# 2. 전처리: 수치형 = 중앙값으로 결측 대체 / 범주형 = 최빈값 대체 + 원-핫 인코딩
+num_cols = X.select_dtypes(include=["number", "bool"]).columns.tolist()
+cat_cols = [c for c in FEATURES if c not in num_cols]
+X = X.astype({c: float for c in num_cols} | {c: object for c in cat_cols})
+preprocess = ColumnTransformer(
+    [
+        ("num", SimpleImputer(strategy="median"), num_cols),
+        ("cat", Pipeline([
+            ("impute", SimpleImputer(strategy="most_frequent")),
+            ("onehot", OneHotEncoder(handle_unknown="ignore")),
+        ]), cat_cols),
+    ],
+    verbose_feature_names_out=False,
+)
+
+# 3. 학습 / 테스트 분할 ({{ ((1 - test_size) * 100)|round|int }}:{{ (test_size * 100)|round|int }})
+X_train, X_test, y_train, y_test = train_test_split(
+    X, y, test_size=TEST_SIZE, random_state=SEED,
+{% if is_clf %}
+    stratify=y if y.value_counts().min() >= 2 else None,
+{% endif %}
+)
+
+# 4. 모델 정의 (헤르메스 제어판에서 선택한 하이퍼파라미터)
+{% if algo.id == "decision_tree" %}
+estimator = {{ "DecisionTreeClassifier" if is_clf else "DecisionTreeRegressor" }}(
+    max_depth={{ hp.max_depth }},
+    min_samples_split={{ hp.min_samples_split }},
+    min_samples_leaf={{ hp.min_samples_leaf }},
+{% if is_clf %}
+    criterion={{ hp.criterion|py }},
+{% endif %}
+    random_state=SEED,
+)
+{% elif algo.id == "random_forest" %}
+estimator = {{ "RandomForestClassifier" if is_clf else "RandomForestRegressor" }}(
+    n_estimators={{ hp.n_estimators }},
+    max_depth={{ "None" if hp.max_depth == 0 else hp.max_depth }},  # None = 제한 없음
+    max_features={{ "1.0" if hp.max_features == "all" else hp.max_features|py }},
+    min_samples_leaf={{ hp.min_samples_leaf }},
+    n_jobs=-1,
+    random_state=SEED,
+)
+{% elif algo.id == "xgboost" %}
+estimator = {{ "XGBClassifier" if is_clf else "XGBRegressor" }}(
+    n_estimators={{ hp.n_estimators }},
+    learning_rate={{ hp.learning_rate }},
+    max_depth={{ hp.max_depth }},
+    subsample={{ hp.subsample }},
+    colsample_bytree={{ hp.colsample_bytree }},
+    reg_lambda={{ hp.reg_lambda }},
+    tree_method="hist",
+    n_jobs=-1,
+    random_state=SEED,
+)
+{% endif %}
+model = Pipeline([("preprocess", preprocess), ("model", estimator)])
+
+# 5. 학습
+model.fit(X_train, y_train)
+
+# 6. 평가
+{% if is_clf %}
+def evaluate(y_true, X_part):
+    pred = model.predict(X_part)
+    proba = model.predict_proba(X_part)
+    scores = {
+        "accuracy": metrics.accuracy_score(y_true, pred),
+        "f1_macro": metrics.f1_score(y_true, pred, average="macro"),
+    }
+    if len(classes) == 2 and y_true.nunique() == 2:
+        scores["roc_auc"] = metrics.roc_auc_score(y_true, proba[:, 1])
+    return scores, pred, proba
+
+
+train_scores, _, _ = evaluate(y_train, X_train)
+test_scores, pred, proba = evaluate(y_test, X_test)
+baseline = {"accuracy": float((y_test == y_train.mode()[0]).mean())}  # 학습 데이터 최빈 클래스만 찍었을 때
+{% else %}
+def evaluate(y_true, X_part):
+    pred = model.predict(X_part)
+    scores = {
+        "rmse": metrics.root_mean_squared_error(y_true, pred),
+        "mae": metrics.mean_absolute_error(y_true, pred),
+        "r2": metrics.r2_score(y_true, pred),
+    }
+    return scores, pred
+
+
+train_scores, _ = evaluate(y_train, X_train)
+test_scores, pred = evaluate(y_test, X_test)
+baseline = {"rmse": metrics.root_mean_squared_error(y_test, np.full(len(y_test), y_train.mean()))}  # 평균만 찍었을 때
+{% endif %}
+
+print("[테스트 성능]")
+for k, v in test_scores.items():
+    print(f"  {k:>9}: {v:.4f}")
+print("[학습 성능]")
+for k, v in train_scores.items():
+    print(f"  {k:>9}: {v:.4f}")
+
+# 7. 변수 중요도
+feature_names = model.named_steps["preprocess"].get_feature_names_out()
+importance = pd.Series(model.named_steps["model"].feature_importances_, index=feature_names)
+importance = importance.sort_values(ascending=False)
+print("[변수 중요도 상위 10]")
+print(importance.head(10).round(4).to_string())
+
+# 8. 시각화 -- 헤르메스 밖에서 직접 실행할 때 그림을 띄웁니다.
+if not os.environ.get("HERMES_RESULT"):
+    import matplotlib.pyplot as plt
+
+    fig, axes = plt.subplots(1, 2, figsize=(12, 5))
+    importance.head(15)[::-1].plot.barh(ax=axes[0], title="Feature importance")
+{% if is_clf %}
+    metrics.ConfusionMatrixDisplay.from_predictions(
+        y_test, pred, display_labels=classes, ax=axes[1], colorbar=False)
+    axes[1].set_title("Confusion matrix")
+{% else %}
+    axes[1].scatter(y_test, pred, s=8, alpha=0.5)
+    lims = [min(y_test.min(), pred.min()), max(y_test.max(), pred.max())]
+    axes[1].plot(lims, lims, "r--", linewidth=1)
+    axes[1].set(xlabel="Actual", ylabel="Predicted", title="Actual vs Predicted")
+{% endif %}
+    plt.tight_layout()
+    plt.show()
+
+# 9. 결과 정리
+rng = np.random.default_rng(SEED)
+result = {
+    "task": {{ task|py }},
+    "metrics": test_scores,
+    "train_metrics": train_scores,
+    "baseline": baseline,
+    "n_train": len(X_train),
+    "n_test": len(X_test),
+    "feature_importance": [
+        {"feature": str(k), "value": float(v)} for k, v in importance.head(20).items()
+    ],
+    "plots": {},
+    "versions": {
+        "python": sys.version.split()[0],
+        "scikit-learn": sklearn.__version__,
+        "pandas": pd.__version__,
+{% if algo.id == "xgboost" %}
+        "xgboost": xgboost.__version__,
+{% endif %}
+    },
+}
+{% if is_clf %}
+result["classes"] = classes
+result["plots"]["confusion_matrix"] = {
+    "labels": classes,
+    "matrix": metrics.confusion_matrix(y_test, pred, labels=range(len(classes))).tolist(),
+}
+if "roc_auc" in test_scores:
+    fpr, tpr, _ = metrics.roc_curve(y_test, proba[:, 1])
+    step = max(1, len(fpr) // 200)
+    result["plots"]["roc_curve"] = {
+        "fpr": fpr[::step].tolist() + [1.0], "tpr": tpr[::step].tolist() + [1.0],
+        "auc": test_scores["roc_auc"], "positive_class": classes[1],
+    }
+{% else %}
+idx = rng.permutation(len(y_test))[:2000]
+actual = np.asarray(y_test)[idx]
+predicted = np.asarray(pred)[idx]
+result["plots"]["actual_vs_pred"] = {"actual": actual.tolist(), "predicted": predicted.tolist()}
+result["plots"]["residuals"] = {"predicted": predicted.tolist(), "residual": (actual - predicted).tolist()}
+{% endif %}
+{% include "python/_output.j2" %}

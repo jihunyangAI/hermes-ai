@@ -1,0 +1,173 @@
+{% include "python/_header.j2" %}
+import json
+import os
+import sys
+
+import numpy as np
+import pandas as pd
+import statsmodels
+import statsmodels.api as sm
+from sklearn import metrics
+from sklearn.model_selection import train_test_split
+
+SEED = {{ seed }}
+TEST_SIZE = {{ test_size }}
+
+{% include "python/_load.j2" %}
+# 통계 모델은 완전 사례 분석: 사용 변수 중 하나라도 비어 있는 행은 제외
+n_before = len(df)
+df = df[FEATURES + [TARGET]].dropna()
+print(f"결측 제외: {n_before} -> {len(df)} 행")
+
+# 2. 설계행렬: 범주형 변수는 더미 변수(첫 번째 범주가 기준)로 변환
+X = pd.get_dummies(df[FEATURES], drop_first=True).astype(float)
+{% if algo.id == "logit" %}
+classes = sorted(df[TARGET].astype(str).unique())
+if len(classes) != 2:
+    raise ValueError(f"로지스틱 회귀는 이진 타겟만 지원합니다. 현재 클래스: {classes}")
+y = (df[TARGET].astype(str) == classes[1]).astype(int)  # 양성(1) = classes[1]
+{% else %}
+y = df[TARGET].astype(float)
+{% endif %}
+{% if hp.fit_intercept %}
+X = sm.add_constant(X, has_constant="add")
+{% endif %}
+
+# 3. 학습 / 테스트 분할 ({{ ((1 - test_size) * 100)|round|int }}:{{ (test_size * 100)|round|int }})
+X_train, X_test, y_train, y_test = train_test_split(
+    X, y, test_size=TEST_SIZE, random_state=SEED,
+{% if algo.id == "logit" %}
+    stratify=y if y.value_counts().min() >= 2 else None,
+{% endif %}
+)
+
+# 4. 모델 적합
+{% if algo.id == "ols" %}
+model = sm.OLS(y_train, X_train).fit(cov_type={{ hp.cov_type|py }})
+{% else %}
+family = sm.families.Binomial(link=sm.families.links.{{ "Logit" if hp.link == "logit" else "Probit" }}())
+model = sm.GLM(y_train, X_train, family=family).fit()
+{% endif %}
+print(model.summary())
+
+# 5. 계수표
+ci = model.conf_int(alpha=0.05)
+coef = pd.DataFrame({
+    "coef": model.params,
+    "std_err": model.bse,
+    "p_value": model.pvalues,
+    "ci_low": ci[0],
+    "ci_high": ci[1],
+})
+{% if algo.id == "logit" and hp.link == "logit" %}
+coef["odds_ratio"] = np.exp(coef["coef"])
+{% endif %}
+
+# 6. 테스트 데이터 예측 성능
+{% if algo.id == "ols" %}
+def evaluate(y_true, X_part):
+    pred = model.predict(X_part)
+    return {
+        "rmse": metrics.root_mean_squared_error(y_true, pred),
+        "mae": metrics.mean_absolute_error(y_true, pred),
+        "r2": metrics.r2_score(y_true, pred),
+    }, pred
+
+
+train_scores, _ = evaluate(y_train, X_train)
+test_scores, pred = evaluate(y_test, X_test)
+baseline = {"rmse": metrics.root_mean_squared_error(y_test, np.full(len(y_test), y_train.mean()))}
+model_stats = {
+    "r2": model.rsquared, "adj_r2": model.rsquared_adj,
+    "aic": model.aic, "bic": model.bic,
+    "f_pvalue": model.f_pvalue, "nobs": model.nobs,
+}
+{% else %}
+THRESHOLD = {{ hp.threshold }}
+
+
+def evaluate(y_true, X_part):
+    proba = model.predict(X_part)
+    pred = (proba >= THRESHOLD).astype(int)
+    scores = {
+        "accuracy": metrics.accuracy_score(y_true, pred),
+        "f1_macro": metrics.f1_score(y_true, pred, average="macro"),
+    }
+    if y_true.nunique() == 2:
+        scores["roc_auc"] = metrics.roc_auc_score(y_true, proba)
+    return scores, pred, proba
+
+
+train_scores, _, _ = evaluate(y_train, X_train)
+test_scores, pred, proba = evaluate(y_test, X_test)
+baseline = {"accuracy": float((y_test == y_train.mode()[0]).mean())}
+model_stats = {
+    "aic": model.aic, "log_likelihood": model.llf,
+    "pseudo_r2": model.pseudo_rsquared(), "nobs": model.nobs,
+}
+{% endif %}
+print("[테스트 성능]")
+for k, v in test_scores.items():
+    print(f"  {k:>9}: {v:.4f}")
+
+# 7. 시각화 -- 헤르메스 밖에서 직접 실행할 때 그림을 띄웁니다.
+if not os.environ.get("HERMES_RESULT"):
+    import matplotlib.pyplot as plt
+
+    c = coef.drop(index="const", errors="ignore")
+    fig, axes = plt.subplots(1, 2, figsize=(12, 5))
+    axes[0].errorbar(c["coef"], range(len(c)), xerr=[c["coef"] - c["ci_low"], c["ci_high"] - c["coef"]], fmt="o")
+    axes[0].set_yticks(range(len(c)), c.index)
+    axes[0].axvline(0, color="gray", linestyle="--")
+    axes[0].set_title("Coefficients (95% CI)")
+{% if algo.id == "ols" %}
+    axes[1].scatter(model.fittedvalues, model.resid, s=8, alpha=0.5)
+    axes[1].axhline(0, color="red", linestyle="--")
+    axes[1].set(xlabel="Fitted", ylabel="Residual", title="Residuals vs Fitted")
+{% else %}
+    metrics.RocCurveDisplay.from_predictions(y_test, proba, ax=axes[1])
+{% endif %}
+    plt.tight_layout()
+    plt.show()
+
+# 8. 결과 정리
+rng = np.random.default_rng(SEED)
+result = {
+    "task": {{ task|py }},
+    "metrics": test_scores,
+    "train_metrics": train_scores,
+    "baseline": baseline,
+    "model_stats": {k: float(v) for k, v in model_stats.items()},
+    "coefficients": [
+        {"term": str(t), **{k: float(v) for k, v in row.items()}} for t, row in coef.iterrows()
+    ],
+    "n_train": len(X_train),
+    "n_test": len(X_test),
+    "plots": {},
+    "versions": {
+        "python": sys.version.split()[0],
+        "statsmodels": statsmodels.__version__,
+        "pandas": pd.__version__,
+    },
+}
+{% if algo.id == "ols" %}
+idx = rng.permutation(len(y_test))[:2000]
+actual = np.asarray(y_test)[idx]
+predicted = np.asarray(pred)[idx]
+result["plots"]["actual_vs_pred"] = {"actual": actual.tolist(), "predicted": predicted.tolist()}
+result["plots"]["residuals"] = {"predicted": predicted.tolist(), "residual": (actual - predicted).tolist()}
+{% else %}
+result["classes"] = classes
+result["plots"]["confusion_matrix"] = {
+    "labels": classes,
+    "matrix": metrics.confusion_matrix(y_test, pred, labels=[0, 1]).tolist(),
+}
+if "roc_auc" in test_scores:
+    fpr, tpr, _ = metrics.roc_curve(y_test, proba)
+    step = max(1, len(fpr) // 200)
+    result["plots"]["roc_curve"] = {
+        "fpr": fpr[::step].tolist() + [1.0], "tpr": tpr[::step].tolist() + [1.0],
+        "auc": test_scores["roc_auc"], "positive_class": classes[1],
+    }
+{% endif %}
+{% include "python/_output.j2" %}

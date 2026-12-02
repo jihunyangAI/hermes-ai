@@ -1,0 +1,34 @@
+# 내장 예제 데이터. 고르면 추천 타겟·피처·알고리즘이 자동으로 설정된다.
+- id: titanic
+  name: Titanic 생존 예측
+  file: titanic.csv
+  task: classification
+  target: survived
+  algorithm: random_forest
+  description: 타이타닉 승객 891명의 생존 여부. 결측치(age, embarked)와 범주형(sex) 처리를 연습하기 좋습니다.
+  source: "seaborn-data (BSD-3-Clause), 원출처 Kaggle Titanic"
+- id: iris
+  name: Iris 품종 분류
+  file: iris.csv
+  task: classification
+  target: species
+  algorithm: decision_tree
+  description: 붓꽃 150개의 꽃잎·꽃받침 크기로 3개 품종을 분류합니다. 분류 입문용.
+  source: "R. A. Fisher (1936), scikit-learn 내장"
+- id: california_housing
+  name: California 집값 예측
+  file: california_housing.csv
+  task: regression
+  target: median_house_value
+  algorithm: xgboost
+  description: 1990년 캘리포니아 인구조사 블록 20,640개의 중위 주택가격(단위 10만 달러). 회귀 입문용.
+  source: "StatLib / Pace & Barry (1997), scikit-learn"
+- id: mtcars
+  name: mtcars 자동차 연비
+  file: mtcars.csv
+  task: test
+  target: mpg
+  group: am
+  algorithm: ttest
+  description: 자동차 32종의 연비와 사양. 변속기(am, 0=자동/1=수동)에 따른 연비 차이 t-검정, 선형회귀에 적합합니다.
+  source: "Henderson & Velleman (1981), R datasets"

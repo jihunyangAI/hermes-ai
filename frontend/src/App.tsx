@@ -1,0 +1,312 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { Algorithm, ChatAction, DatasetPayload, Example, Experiment, ExperimentSpec, ExperimentSummary, Part, Task } from './api'
+import { TASK_LABEL, api } from './api'
+import { DataPanel } from './components/DataPanel'
+import { ModelPanel } from './components/ModelPanel'
+import { ResultPanel } from './components/ResultPanel'
+import { VizPanel } from './components/VizPanel'
+import './index.css'
+
+type HPValue = number | string | boolean
+type VizTab = 'data' | 'model' | 'compare'
+type ResTab = 'summary' | 'python' | 'r' | 'hermes' | 'chat' | 'refs' | 'log'
+
+const defaultsOf = (a: Algorithm) => Object.fromEntries(a.hyperparameters.map((h) => [h.key, h.default])) as Record<string, HPValue>
+
+export default function App() {
+  const [parts, setParts] = useState<Part[]>([])
+  const [examples, setExamples] = useState<Example[]>([])
+  const [env, setEnv] = useState<{ python: string; rscript: string | null } | null>(null)
+  const [engineDown, setEngineDown] = useState(false)
+
+  const [payload, setPayload] = useState<DatasetPayload | null>(null)
+  const [loading, setLoading] = useState(false)
+  const [target, setTarget] = useState('')
+  const [task, setTask] = useState<Task>('classification')
+  const [features, setFeatures] = useState<string[]>([])
+  const [group, setGroup] = useState<string | null>(null)
+  const [testSize, setTestSize] = useState(0.2)
+  const [seed, setSeed] = useState(42)
+
+  const [partId, setPartId] = useState('machine_learning')
+  const [algoId, setAlgoId] = useState('random_forest')
+  const [hp, setHp] = useState<Record<string, HPValue>>({})
+
+  const [preview, setPreview] = useState<{ python: string; r: string } | null>(null)
+  const [previewError, setPreviewError] = useState<string | null>(null)
+  const [warnings, setWarnings] = useState<string[]>([])
+  const [experiment, setExperiment] = useState<Experiment | null>(null)
+  const [expSpecKey, setExpSpecKey] = useState('')
+  const [history, setHistory] = useState<ExperimentSummary[]>([])
+  const [running, setRunning] = useState(false)
+  const [toast, setToast] = useState<string | null>(null)
+  const [vizTab, setVizTab] = useState<VizTab>('data')
+  const [resTab, setResTab] = useState<ResTab>('summary')
+  const [chatRequest, setChatRequest] = useState<{ text: string; nonce: number } | null>(null)
+
+  const datasetRef = useRef<string | null>(null) // 현재 데이터셋 (늦게 도착한 응답 무시용)
+  const previewSeq = useRef(0)
+
+  const allAlgos = useMemo(() => parts.flatMap((p) => p.algorithms), [parts])
+  const algo = allAlgos.find((a) => a.id === algoId)
+  const groupMode = algo?.input_mode === 'group'
+  const effectiveTask: Task = groupMode ? 'test' : task
+  const cols = payload?.profile.columns ?? []
+  const targetCol = cols.find((c) => c.name === target)
+
+  // ---------------------------------------------------------- 초기 로드
+  useEffect(() => {
+    Promise.all([api.registry(), api.examples(), api.health()])
+      .then(([r, ex, h]) => {
+        setParts(r.parts)
+        setExamples(ex)
+        setEnv(h)
+        const rf = r.parts.flatMap((p) => p.algorithms).find((a) => a.id === 'random_forest')
+        if (rf) setHp(defaultsOf(rf))
+      })
+      .catch(() => setEngineDown(true))
+  }, [])
+
+  const notify = (msg: string) => {
+    setToast(msg)
+    window.setTimeout(() => setToast((t) => (t === msg ? null : t)), 6000)
+  }
+
+  const selectAlgo = useCallback((a: Algorithm) => {
+    setAlgoId(a.id)
+    setPartId(a.part)
+    setHp(defaultsOf(a))
+  }, [])
+
+  const refreshHistory = useCallback((datasetId: string) => {
+    api.experiments(datasetId)
+      .then((h) => { if (datasetRef.current === datasetId) setHistory(h) })
+      .catch(() => { if (datasetRef.current === datasetId) setHistory([]) })
+  }, [])
+
+  const applyDataset = useCallback((p: DatasetPayload) => {
+    datasetRef.current = p.profile.dataset.id
+    setPayload(p)
+    setExperiment(null)
+    setHistory([])
+    setVizTab('data')
+    setResTab('summary')
+    const ex = p.example
+    const columns = p.profile.columns
+    const t = ex?.target ?? p.hermes.suggested_target
+    const col = columns.find((c) => c.name === t)
+    setTarget(t)
+    setTask(ex && ex.task !== 'test' ? ex.task : col?.task ?? 'classification')
+    setFeatures(columns.filter((c) => c.name !== t && !c.id_like && c.name !== ex?.group).map((c) => c.name))
+    setGroup(ex?.group ?? null)
+    const a = allAlgos.find((x) => x.id === (ex?.algorithm ?? p.hermes.recommended_algorithm))
+    if (a) selectAlgo(a)
+    refreshHistory(p.profile.dataset.id)
+  }, [allAlgos, selectAlgo, refreshHistory])
+
+  const loadExample = (id: string) => {
+    setLoading(true)
+    api.loadExample(id).then(applyDataset).catch((e) => notify(e.message)).finally(() => setLoading(false))
+  }
+  const upload = (f: File) => {
+    setLoading(true)
+    api.upload(f).then(applyDataset).catch((e) => notify(`업로드 실패: ${e.message}`)).finally(() => setLoading(false))
+  }
+
+  const changeTarget = (t: string) => {
+    const old = target
+    const oldCol = cols.find((c) => c.name === old)
+    setTarget(t)
+    const col = cols.find((c) => c.name === t)
+    if (col) setTask(col.task)
+    setFeatures((fs) => {
+      const next = fs.filter((f) => f !== t)
+      return old && oldCol && !oldCol.id_like && !next.includes(old) ? [...next, old] : next
+    })
+  }
+
+  const availability = (a: Algorithm): string | null => {
+    if (!payload || !targetCol) return null
+    if (a.input_mode === 'group') return targetCol.kind === 'numeric' ? null : '수치형 타겟 필요'
+    if (!a.tasks.includes(task)) return `${TASK_LABEL[task]}에는 사용 불가`
+    if (a.binary_only && targetCol.unique !== 2) return '클래스 2개인 타겟 전용'
+    return null
+  }
+
+  // ---------------------------------------------------------- 스펙 & 코드 미리보기
+  const spec: ExperimentSpec | null = useMemo(() => {
+    if (!payload || !target || !algo) return null
+    return {
+      dataset_id: payload.profile.dataset.id, algorithm_id: algo.id, target, task: effectiveTask,
+      features: groupMode ? [] : features, group: groupMode ? group : null, hyperparams: hp, test_size: testSize, seed,
+    }
+  }, [payload, target, algo, effectiveTask, groupMode, features, group, hp, testSize, seed])
+  const specKey = spec ? JSON.stringify(spec) : ''
+  const stale = !!experiment && specKey !== expSpecKey
+
+  useEffect(() => {
+    if (!spec) { setPreview(null); setPreviewError(null); return }
+    const seq = ++previewSeq.current
+    const h = window.setTimeout(() => {
+      api.preview(spec)
+        .then((r) => { if (seq === previewSeq.current) { setPreview(r.code); setPreviewError(null); setWarnings(r.warnings) } })
+        .catch((e) => { if (seq === previewSeq.current) { setPreview(null); setPreviewError(e.message); setWarnings([]) } })
+    }, 250)
+    return () => window.clearTimeout(h)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [specKey])
+
+  // ---------------------------------------------------------- 실행
+  const run = useCallback(async () => {
+    if (!spec || running) return
+    setRunning(true)
+    try {
+      const exp = await api.run(spec)
+      if (datasetRef.current !== spec.dataset_id) return // 실행 중 데이터셋이 바뀜 → 결과는 기록에만 남김
+      setExperiment(exp)
+      setExpSpecKey(JSON.stringify(spec))
+      setResTab(exp.status === 'success' ? 'summary' : 'hermes')
+      if (exp.status === 'success') setVizTab('model')
+      else notify(`실행 실패: ${exp.error}`)
+      if (exp.saved_files && exp.status === 'success') {
+        const short = (p: string) => p.split(/[\\/]/).slice(-3).join('/')
+        notify(`소스 저장됨: ${short(exp.saved_files.python)} · ${short(exp.saved_files.r)}${exp.saved_files.data_python ? ' (데이터 CSV 포함)' : ''}`)
+      }
+      refreshHistory(spec.dataset_id)
+    } catch (e) {
+      notify((e as Error).message)
+    } finally {
+      setRunning(false)
+    }
+  }, [spec, running, refreshHistory])
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.ctrlKey && e.key === 'Enter') run() }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [run])
+
+  const pickExperiment = async (id: number) => {
+    try {
+      const exp = await api.experiment(id)
+      const a = allAlgos.find((x) => x.id === exp.algorithm_id)
+      if (a) { setAlgoId(a.id); setPartId(a.part) }
+      setHp(exp.hyperparams)
+      setTarget(exp.target)
+      if (exp.task !== 'test') setTask(exp.task)
+      setFeatures(exp.features)
+      setGroup(exp.group_col)
+      setTestSize(exp.test_size)
+      setSeed(exp.seed)
+      setExperiment(exp)
+      setExpSpecKey(JSON.stringify({
+        dataset_id: exp.dataset_id, algorithm_id: exp.algorithm_id, target: exp.target, task: exp.task,
+        features: exp.task === 'test' ? [] : exp.features, group: exp.task === 'test' ? exp.group_col : null,
+        hyperparams: exp.hyperparams, test_size: exp.test_size, seed: exp.seed,
+      }))
+      setVizTab('model')
+    } catch (e) {
+      notify((e as Error).message)
+    }
+  }
+
+  const algoName = (id: string) => allAlgos.find((a) => a.id === id)?.name ?? id
+
+  // ---------------------------------------------------------- 헤르메스 대화
+  const applyAction = (a: ChatAction) => {
+    if (a.type === 'set_features' && a.features) {
+      setFeatures(a.features)
+    } else if (a.algorithm_id) {
+      const target = allAlgos.find((x) => x.id === a.algorithm_id)
+      if (!target) return
+      if (target.id !== algoId || a.type === 'set_algorithm') {
+        setAlgoId(target.id)
+        setPartId(target.part)
+        setHp({ ...defaultsOf(target), ...(a.hyperparams ?? {}) })
+      } else {
+        setHp((h) => ({ ...h, ...(a.hyperparams ?? {}) }))
+      }
+    }
+    notify('헤르메스의 제안을 적용했습니다. ▶ 실행으로 결과를 확인하세요.')
+  }
+  const askReferences = () => {
+    setResTab('chat')
+    setChatRequest({
+      nonce: Date.now(),
+      text: `이 실험과 비슷한 문제를 다룬 레퍼런스를 찾아줘. Kaggle(대회·노트북·데이터셋), GitHub 저장소, 논문을 각각 2~3개씩. `
+        + `각 자료마다 링크, 이 실험과의 관련성, 바로 시도해 볼 만한 아이디어(피처 엔지니어링·알고리즘·하이퍼파라미터 범위)를 정리하고, `
+        + `적용할 만한 설정 변경이 있으면 제안해줘. 현재: ${algo?.name ?? ''}, 타겟 ${target}, ${TASK_LABEL[effectiveTask]}.`,
+    })
+  }
+  const canRun = !!spec && !previewError && !running
+
+  return (
+    <div className="app">
+      <header className="topbar">
+        <div className="brand">
+          <img src="/favicon.svg" alt="" />
+          <div>
+            <b>HERMES</b>
+            <span>AI 데이터과학자</span>
+          </div>
+        </div>
+        <div className="env">
+          {engineDown ? <span className="bad">● 엔진 연결 안 됨</span> : env && (
+            <>
+              <span className="ok">● Python {env.python}</span>
+              <span className={env.rscript ? 'ok' : 'warn'}>● R {env.rscript ? '감지됨' : '없음 (코드 생성만)'}</span>
+            </>
+          )}
+        </div>
+        <div className="history">
+          {history.length > 0 && (
+            <select value={experiment?.id ?? ''} onChange={(e) => e.target.value && pickExperiment(+e.target.value)}>
+              <option value="">실험 기록 ({history.length})</option>
+              {history.map((h) => (
+                <option key={h.id} value={h.id}>#{h.id} {algoName(h.algorithm_id)} · {h.target} {h.status === 'error' ? '· 실패' : ''}</option>
+              ))}
+            </select>
+          )}
+        </div>
+        {running ? (
+          <button className="run stop" onClick={() => api.cancelRun().catch(() => {})} title="실행 중인 실험을 중지합니다">
+            <span className="spinner light" /> 실험 중… ■ 중지
+          </button>
+        ) : (
+          <button className="run" disabled={!canRun} onClick={run} title={previewError ?? 'Ctrl+Enter'}>▶ 실행</button>
+        )}
+      </header>
+
+      {engineDown && (
+        <div className="banner">헤르메스 엔진에 연결할 수 없습니다. <code>start.bat</code>으로 실행했는지 확인하세요.</div>
+      )}
+
+      <main className="main">
+        <DataPanel
+          examples={examples} payload={payload} loading={loading} onUpload={upload} onExample={loadExample}
+          target={target} onTarget={changeTarget} task={task} onTask={setTask}
+          groupMode={groupMode} group={group} onGroup={setGroup}
+          features={features} onFeatures={setFeatures}
+          testSize={testSize} onTestSize={setTestSize} seed={seed} onSeed={setSeed}
+        />
+        <ModelPanel
+          parts={parts} partId={partId} onPart={setPartId} algoId={algoId} onAlgo={selectAlgo}
+          availability={availability} hp={hp} onHp={(k, v) => setHp((h) => ({ ...h, [k]: v }))}
+          onResetHp={() => algo && setHp(defaultsOf(algo))} task={effectiveTask}
+        />
+        <VizPanel
+          payload={payload} target={target} experiment={experiment} history={history} algoName={algoName}
+          tab={vizTab} onTab={setVizTab} onPick={pickExperiment}
+        />
+        <ResultPanel
+          experiment={experiment} stale={stale} preview={preview} previewError={previewError} warnings={warnings}
+          algo={algo} running={running} tab={resTab} onTab={setResTab}
+          datasetId={payload?.profile.dataset.id ?? null} chatCurrent={spec ?? {}} algoName={algoName}
+          onApply={applyAction} chatRequest={chatRequest} onAskReferences={askReferences}
+        />
+      </main>
+
+      {toast && <div className="toast" onClick={() => setToast(null)}>{toast}</div>}
+    </div>
+  )
+}
