@@ -354,3 +354,9 @@ select:focus, input:focus { outline: 2px solid var(--brand-soft); border-color: 
 .tbl.cmp .d-near { color: #4a5bd6; }
 .tbl.cmp .d-far { color: #b4451f; font-weight: 600; }
 .r-compare details summary { cursor: pointer; font-size: 12px; color: var(--muted); }
+
+/* ---- 교차검증 ---- */
+.cv-box { margin: 12px 0; }
+.cv-box h4 { margin: 0 0 6px; font-size: 12.5px; }
+.cv-box .tbl.cmp td:first-child { white-space: nowrap; }
+.field.split summary .muted { font-weight: 400; }

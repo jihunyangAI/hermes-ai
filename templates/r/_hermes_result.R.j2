@@ -33,10 +33,6 @@ local({
               feature_importance = lapply(seq_along(head(importance, 20)), function(i)
                 list(feature = names(importance)[i], value = as.numeric(importance[i]))))
 {% elif algo.id == "ols" %}
-  ev <- function(d) {
-    p <- predict(fit, d); t <- d[[TARGET]]
-    c(rmse = sqrt(mean((t - p)^2)), mae = mean(abs(t - p)), r2 = 1 - sum((t - p)^2) / sum((t - mean(t))^2))
-  }
   if (exists("coef_table")) {
     ct <- coef_table
     coefs <- coef_rows(ct[, "estimate"], ct[, "robust_se"], ct[, "p_value"], ct[, "ci_low"], ct[, "ci_high"])
@@ -44,23 +40,11 @@ local({
     s <- coef(summary(fit)); ci <- confint(fit)[rownames(s), , drop = FALSE]
     coefs <- coef_rows(setNames(s[, 1], rownames(s)), s[, 2], s[, 4], ci[, 1], ci[, 2])
   }
-  res <- list(metrics = num(ev(test)), train_metrics = num(ev(train)), n_train = nrow(train), n_test = nrow(test),
-              coefficients = coefs)
+  res <- list(metrics = num(evaluate(test)), train_metrics = num(evaluate(train)), n_train = nrow(train),
+              n_test = nrow(test), coefficients = coefs)
 {% elif algo.id == "logit" %}
-  ev <- function(d) {
-    pr <- predict(fit, d, type = "response"); pd <- as.integer(pr >= THRESHOLD); t <- d[[TARGET]]
-    f1 <- sapply(c(0L, 1L), function(k) {
-      tp <- sum(pd == k & t == k); fp <- sum(pd == k & t != k); fn <- sum(pd != k & t == k)
-      if (tp == 0) 0 else 2 * tp / (2 * tp + fp + fn)
-    })
-    out <- c(accuracy = mean(pd == t), f1_macro = mean(f1))
-    if (length(unique(t)) == 2) {
-      r <- rank(pr); out["roc_auc"] <- (sum(r[t == 1]) - sum(t) * (sum(t) + 1) / 2) / (sum(t) * sum(1 - t))
-    }
-    out
-  }
   s <- coef(summary(fit)); ci <- confint.default(fit)[rownames(s), , drop = FALSE]
-  res <- list(metrics = num(ev(test)), train_metrics = num(ev(train)), n_train = nrow(train), n_test = nrow(test),
+  res <- list(metrics = num(evaluate(test)), train_metrics = num(evaluate(train)), n_train = nrow(train), n_test = nrow(test),
               coefficients = coef_rows(setNames(s[, 1], rownames(s)), s[, 2], s[, 4], ci[, 1], ci[, 2]))
 {% else %}
   res <- list(metrics = list(t = unname(res$statistic), df = unname(res$parameter), p_value = res$p.value,
@@ -68,7 +52,11 @@ local({
               test = list(ci = as.numeric(res$conf.int), groups = groups,
                           group_stats = lapply(list(a, b), function(s) list(n = length(s), mean = mean(s), sd = sd(s)))))
 {% endif %}
-  pkg = {{ {"decision_tree": "rpart", "random_forest": "ranger", "xgboost": "xgboost"}.get(algo.id, "stats")|r }}
+  if (exists("cv_scores")) {
+    res$cv <- list(folds = CV_FOLDS, scores = lapply(seq_len(nrow(cv_scores)), function(i) num(cv_scores[i, ])),
+                   mean = num(colMeans(cv_scores)), std = num(apply(cv_scores, 2, sd)))
+  }
+  pkg ={{ {"decision_tree": "rpart", "random_forest": "ranger", "xgboost": "xgboost"}.get(algo.id, "stats")|r }}
   res$versions <- setNames(list(paste(R.version$major, R.version$minor, sep = "."), as.character(packageVersion(pkg))),
                            c("R", pkg))
   con <- file(Sys.getenv("HERMES_RESULT"), open = "w", encoding = "UTF-8")

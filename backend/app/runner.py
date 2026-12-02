@@ -138,8 +138,9 @@ def _r_error(stderr: str) -> str:
     return " ".join(lines[err:err + 2]) if err is not None else (lines[-1] if lines else "알 수 없는 오류")
 
 
-def run_r(code: str, workdir: Path, data_path: Path, data_name: str, test_rows: Path | None) -> RunResult:
-    """생성된 R 코드를 Rscript로 실행. test_rows가 있으면 Python과 같은 테스트 행을 쓴다."""
+def run_r(code: str, workdir: Path, data_path: Path, data_name: str, test_rows: Path | None,
+          cv_folds: Path | None = None) -> RunResult:
+    """생성된 R 코드를 Rscript로 실행. test_rows·cv_folds가 있으면 Python과 같은 테스트 행·교차검증 조각을 쓴다."""
     rscript = find_rscript()
     if not rscript:
         return RunResult(False, None, "", "", 0.0,
@@ -151,8 +152,11 @@ def run_r(code: str, workdir: Path, data_path: Path, data_name: str, test_rows: 
     result_path.unlink(missing_ok=True)
     env = {**os.environ, "HERMES_RESULT": str(result_path), "R_DEFAULT_DEVICE": "pdf"}
     env.pop("HERMES_TEST_ROWS", None)
+    env.pop("HERMES_CV_FOLDS", None)
     if test_rows and test_rows.exists():
         env["HERMES_TEST_ROWS"] = str(test_rows)
+    if cv_folds and cv_folds.exists():
+        env["HERMES_CV_FOLDS"] = str(cv_folds)
     run = _run([rscript, "experiment.R"], workdir, env, result_path)
     if not run.ok and not run.cancelled and run.stderr:
         run.error = _r_error(run.stderr)

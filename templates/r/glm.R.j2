@@ -31,7 +31,8 @@ test <- df[test_idx, ]
 formula <- reformulate(paste0("`", gsub("`", "\\`", FEATURES, fixed = TRUE), "`"), response = as.name(TARGET),
                        intercept = {{ hp.fit_intercept|r }})
 {% if algo.id == "ols" %}
-fit <- lm(formula, data = train)
+fit_model <- function(train) lm(formula, data = train)
+fit <- fit_model(train)
 print(summary(fit))
 {% if hp.cov_type != "nonrobust" %}
 # 강건 표준오차 ({{ hp.cov_type }})
@@ -45,16 +46,21 @@ print(round(cbind(coef(summary(fit)), confint(fit)), 4))
 {% endif %}
 
 # 5. 테스트 데이터 예측 성능
-pred <- predict(fit, test)
-truth <- test[[TARGET]]
-print(round(c(rmse = sqrt(mean((truth - pred)^2)),
-              mae = mean(abs(truth - pred)),
-              r2 = 1 - sum((truth - pred)^2) / sum((truth - mean(truth))^2)), 4))
+evaluate <- function(data, m = fit) {
+  pred <- predict(m, data)
+  truth <- data[[TARGET]]
+  c(rmse = sqrt(mean((truth - pred)^2)),
+    mae = mean(abs(truth - pred)),
+    r2 = 1 - sum((truth - pred)^2) / sum((truth - mean(truth))^2))
+}
+cat("[테스트 성능]\n"); print(round(evaluate(test), 4))
+{% include "r/_cv.j2" %}
 
 # 6. 진단 그림
 op <- par(mfrow = c(2, 2)); plot(fit); par(op)
 {% else %}
-fit <- glm(formula, data = train, family = binomial(link = {{ hp.link|r }}))
+fit_model <- function(train) glm(formula, data = train, family = binomial(link = {{ hp.link|r }}))
+fit <- fit_model(train)
 print(summary(fit))
 {% if hp.link == "logit" %}
 cat("[오즈비와 95% 신뢰구간]\n")
@@ -63,13 +69,24 @@ print(round(exp(cbind(odds_ratio = coef(fit), confint.default(fit))), 4))
 
 # 5. 테스트 데이터 예측 성능
 THRESHOLD <- {{ hp.threshold }}
-proba <- predict(fit, test, type = "response")
-pred <- as.integer(proba >= THRESHOLD)
-truth <- test[[TARGET]]
-r <- rank(proba)
-auc <- (sum(r[truth == 1]) - sum(truth) * (sum(truth) + 1) / 2) / (sum(truth) * sum(1 - truth))
-print(round(c(accuracy = mean(pred == truth), roc_auc = auc), 4))
-print(table(predicted = pred, actual = truth))
+evaluate <- function(data, m = fit) {
+  proba <- predict(m, data, type = "response")
+  pred <- as.integer(proba >= THRESHOLD)
+  truth <- data[[TARGET]]
+  f1 <- sapply(c(0L, 1L), function(k) {
+    tp <- sum(pred == k & truth == k); fp <- sum(pred == k & truth != k); fn <- sum(pred != k & truth == k)
+    if (tp == 0) 0 else 2 * tp / (2 * tp + fp + fn)
+  })
+  scores <- c(accuracy = mean(pred == truth), f1_macro = mean(f1))
+  if (length(unique(truth)) == 2) {
+    r <- rank(proba)  # Mann-Whitney 방식 AUC
+    scores["roc_auc"] <- (sum(r[truth == 1]) - sum(truth) * (sum(truth) + 1) / 2) / (sum(truth) * sum(1 - truth))
+  }
+  scores
+}
+cat("[테스트 성능]\n"); print(round(evaluate(test), 4))
+print(table(predicted = as.integer(predict(fit, test, type = "response") >= THRESHOLD), actual = test[[TARGET]]))
+{% include "r/_cv.j2" %}
 
 # 6. 계수 그림
 est <- coef(fit)[-1]; se <- sqrt(diag(vcov(fit)))[-1]

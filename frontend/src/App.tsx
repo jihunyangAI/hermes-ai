@@ -28,6 +28,7 @@ export default function App() {
   const [group, setGroup] = useState<string | null>(null)
   const [testSize, setTestSize] = useState(0.2)
   const [seed, setSeed] = useState(42)
+  const [cvFolds, setCvFolds] = useState(0)
 
   const [partId, setPartId] = useState('machine_learning')
   const [algoId, setAlgoId] = useState('random_forest')
@@ -144,9 +145,9 @@ export default function App() {
     if (!payload || !target || !algo) return null
     return {
       dataset_id: payload.profile.dataset.id, algorithm_id: algo.id, target, task: effectiveTask,
-      features: groupMode ? [] : features, group: groupMode ? group : null, hyperparams: hp, test_size: testSize, seed,
+      features: groupMode ? [] : features, group: groupMode ? group : null, hyperparams: hp, test_size: testSize, seed, cv_folds: cvFolds,
     }
-  }, [payload, target, algo, effectiveTask, groupMode, features, group, hp, testSize, seed])
+  }, [payload, target, algo, effectiveTask, groupMode, features, group, hp, testSize, seed, cvFolds])
   const specKey = spec ? JSON.stringify(spec) : ''
   const stale = !!experiment && specKey !== expSpecKey
 
@@ -204,11 +205,12 @@ export default function App() {
       setGroup(exp.group_col)
       setTestSize(exp.test_size)
       setSeed(exp.seed)
+      setCvFolds(exp.cv_folds ?? 0)
       setExperiment(exp)
       setExpSpecKey(JSON.stringify({
         dataset_id: exp.dataset_id, algorithm_id: exp.algorithm_id, target: exp.target, task: exp.task,
         features: exp.task === 'test' ? [] : exp.features, group: exp.task === 'test' ? exp.group_col : null,
-        hyperparams: exp.hyperparams, test_size: exp.test_size, seed: exp.seed,
+        hyperparams: exp.hyperparams, test_size: exp.test_size, seed: exp.seed, cv_folds: exp.cv_folds ?? 0,
       }))
       setVizTab('model')
     } catch (e) {
@@ -295,7 +297,7 @@ export default function App() {
           target={target} onTarget={changeTarget} task={task} onTask={setTask}
           groupMode={groupMode} group={group} onGroup={setGroup}
           features={features} onFeatures={setFeatures}
-          testSize={testSize} onTestSize={setTestSize} seed={seed} onSeed={setSeed}
+          testSize={testSize} onTestSize={setTestSize} seed={seed} onSeed={setSeed} cvFolds={cvFolds} onCvFolds={setCvFolds}
         />
         <ModelPanel
           parts={parts} partId={partId} onPart={setPartId} algoId={algoId} onAlgo={selectAlgo}

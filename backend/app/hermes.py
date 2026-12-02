@@ -121,6 +121,38 @@ def _ttest_points(r: dict) -> tuple[list[str], list[str]]:
     return points, sugg
 
 
+MAIN_METRIC = {"classification": ("roc_auc", "accuracy"), "regression": ("r2",)}
+
+
+def _cv_points(task: str, r: dict) -> tuple[list[str], list[str]]:
+    """교차검증: 평균 ± 표준편차로 성능의 흔들림을 보고, 한 번의 테스트 점수가 운이었는지 판단."""
+    cv = r.get("cv")
+    if not cv:
+        return [], []
+    key = next((k for k in MAIN_METRIC.get(task, ()) if cv["mean"].get(k) is not None), None)
+    if key is None:
+        return [], []
+    label = {"roc_auc": "ROC-AUC", "accuracy": "정확도", "r2": "R²"}[key]
+    mean, sd = cv["mean"][key], cv["std"].get(key) or 0.0
+    vals = [s[key] for s in cv["scores"] if s.get(key) is not None]
+    points = [f"{cv['folds']}겹 교차검증 {label}: 평균 {mean:.3f} ± {sd:.3f} (조각별 {min(vals):.3f} ~ {max(vals):.3f})"]
+    sugg = []
+    test = r["metrics"].get(key)
+    if test is not None and sd > 0:
+        z = (test - mean) / sd
+        if abs(z) <= 1.5:
+            points.append(f"한 번 나눈 테스트 {label} {test:.3f}는 교차검증 범위 안에 있어, 분할 운에 크게 좌우되지 않은 점수입니다.")
+        else:
+            side = "높게" if z > 0 else "낮게"
+            points.append(f"테스트 {label} {test:.3f}가 교차검증 평균보다 눈에 띄게 {side} 나왔습니다 → 이번 분할이 운이 "
+                          f"{'좋았을' if z > 0 else '나빴을'} 수 있습니다. 성능은 교차검증 평균({mean:.3f})으로 보고하는 것이 안전합니다.")
+    spread = max(vals) - min(vals)
+    if spread > 0.1 or (abs(mean) > 1e-9 and sd / abs(mean) > 0.1):
+        points.append(f"조각 사이 {label} 차이가 {spread:.3f}로 큽니다 → 데이터가 적거나 모델이 데이터 구성에 민감합니다.")
+        sugg.append("모델을 단순하게(깊이 제한·규제 강화) 하거나 데이터를 늘려 보세요. 조각 수를 늘려 다시 확인해도 좋습니다.")
+    return points, sugg
+
+
 def explain(spec, result: dict) -> dict:
     a = spec.algo["id"]
     if a == "ttest":
@@ -129,7 +161,10 @@ def explain(spec, result: dict) -> dict:
         points, sugg = _glm_points(a, result, spec.hyperparams)
     else:
         points, sugg = _ml_points(a, spec.task, result, spec.hyperparams)
-    return {"points": spec.warnings + points, "suggestions": sugg}
+    cp, cs = _cv_points(spec.task, result)
+    if not result.get("cv") and a != "ttest" and (result.get("n_train") or 0) + (result.get("n_test") or 0) < 2000:
+        cs = ["데이터가 많지 않아 테스트 점수가 분할 운에 흔들릴 수 있습니다. 교차검증(5겹)을 켜고 다시 실행해 확인해 보세요."]
+    return {"points": spec.warnings + points + cp, "suggestions": cs + sugg}
 
 
 def explain_error(error: str) -> dict:

@@ -65,8 +65,8 @@ coef["odds_ratio"] = np.exp(coef["coef"])
 
 # 6. 테스트 데이터 예측 성능
 {% if algo.id == "ols" %}
-def evaluate(y_true, X_part):
-    pred = model.predict(X_part)
+def evaluate(y_true, X_part, m=None):
+    pred = (model if m is None else m).predict(X_part)
     return {
         "rmse": metrics.root_mean_squared_error(y_true, pred),
         "mae": metrics.mean_absolute_error(y_true, pred),
@@ -86,8 +86,8 @@ model_stats = {
 THRESHOLD = {{ hp.threshold }}
 
 
-def evaluate(y_true, X_part):
-    proba = model.predict(X_part)
+def evaluate(y_true, X_part, m=None):
+    proba = (model if m is None else m).predict(X_part)
     pred = (proba >= THRESHOLD).astype(int)
     scores = {
         "accuracy": metrics.accuracy_score(y_true, pred),
@@ -109,6 +109,17 @@ model_stats = {
 print("[테스트 성능]")
 for k, v in test_scores.items():
     print(f"  {k:>9}: {v:.4f}")
+{% if cv_folds %}
+
+
+def fit_fold(X_tr, y_tr):
+{% if algo.id == "ols" %}
+    return sm.OLS(y_tr, X_tr).fit()
+{% else %}
+    return sm.GLM(y_tr, X_tr, family=family).fit()
+{% endif %}
+{% endif %}
+{% include "python/_cv.j2" %}
 
 # 7. 시각화 -- 헤르메스 밖에서 직접 실행할 때 그림을 띄웁니다.
 if not os.environ.get("HERMES_RESULT"):

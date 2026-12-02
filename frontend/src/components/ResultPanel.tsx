@@ -112,6 +112,8 @@ function Summary({ exp }: { exp: Experiment | null }) {
         {r.n_train !== undefined && <div className="metric alt"><div className="m-label">학습 / 테스트</div><div className="m-value small">{r.n_train} / {r.n_test}</div></div>}
       </div>
 
+      {r.cv && <CvTable cv={r.cv} test={r.metrics} />}
+
       {r.test && (
         <table className="tbl">
           <thead><tr><th>그룹</th><th>n</th><th>평균</th><th>표준편차</th></tr></thead>
@@ -136,6 +138,35 @@ function Summary({ exp }: { exp: Experiment | null }) {
         </table>
       )}
       {r.versions && <p className="muted versions">실행 환경: {Object.entries(r.versions).map(([k, v]) => `${k} ${v}`).join(' · ')}</p>}
+    </div>
+  )
+}
+
+function CvTable({ cv, test }: { cv: NonNullable<Experiment['result']>['cv'] & object; test: Record<string, number> }) {
+  const keys = Object.keys(cv.mean)
+  const folds = cv.scores.map((_, i) => i + 1)
+  return (
+    <div className="cv-box">
+      <h4>{cv.folds}겹 교차검증 <span className="muted">— 데이터를 {cv.folds}조각으로 나눠 한 조각씩 돌아가며 검증</span></h4>
+      <table className="tbl cmp">
+        <thead>
+          <tr><th>지표</th>{folds.map((k) => <th key={k}>조각 {k}</th>)}<th>평균 ± 표준편차</th><th>한 번 나눈 테스트</th></tr>
+        </thead>
+        <tbody>
+          {keys.map((m) => {
+            const mean = cv.mean[m], sd = cv.std[m], t = test[m]
+            const out = mean != null && sd != null && t != null && sd > 0 && Math.abs(t - mean) > 1.5 * sd
+            return (
+              <tr key={m}>
+                <td>{METRIC_LABEL[m] ?? m}</td>
+                {cv.scores.map((s, i) => <td key={i}>{s[m] == null ? '—' : fmt(s[m] as number)}</td>)}
+                <td><b>{mean == null ? '—' : fmt(mean)}</b>{sd != null && <span className="muted"> ± {fmt(sd)}</span>}</td>
+                <td className={out ? 'd-far' : ''} title={out ? '교차검증 평균에서 많이 벗어났습니다' : ''}>{t == null ? '—' : fmt(t)}</td>
+              </tr>
+            )
+          })}
+        </tbody>
+      </table>
     </div>
   )
 }
@@ -186,7 +217,7 @@ function HermesView({ exp }: { exp: Experiment | null }) {
           )}
         </div>
       </div>
-      <p className="muted">MVP의 해설은 규칙 기반입니다. 모든 수치는 실행 결과에서 가져옵니다. LLM 해설·대화는 Phase 2에서 추가됩니다.</p>
+      <p className="muted">이 해설은 규칙 기반이며 모든 수치는 실행 결과에서 가져옵니다. 더 깊은 질문은 [💬 헤르메스와 대화] 탭에서 할 수 있습니다.</p>
     </div>
   )
 }

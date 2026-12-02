@@ -64,6 +64,7 @@ class Spec:
     test_size: float
     seed: int
     warnings: list[str] = field(default_factory=list)
+    cv_folds: int = 0  # 0 = 교차검증 안 함
 
 
 def build_spec(payload: dict) -> Spec:
@@ -89,6 +90,12 @@ def build_spec(payload: dict) -> Spec:
         raise SpecError("테스트 비율은 0.1 ~ 0.5 사이여야 합니다.")
     if not 0 <= seed < 2**31:
         raise SpecError("랜덤 시드는 0 이상 2147483647 이하의 정수여야 합니다.")
+    try:
+        cv_folds = int(payload.get("cv_folds") or 0)
+    except (TypeError, ValueError):
+        raise SpecError("교차검증 조각 수는 숫자여야 합니다.") from None
+    if cv_folds and not 3 <= cv_folds <= 10:
+        raise SpecError("교차검증 조각 수는 3 ~ 10 사이여야 합니다 (끄려면 0).")
 
     group = None
     features: list[str] = []
@@ -129,8 +136,26 @@ def build_spec(payload: dict) -> Spec:
             if leaky:
                 warnings.append(f"타겟과 거의 같은 피처가 있습니다 (데이터 누수 의심): {', '.join(map(str, leaky))}")
 
+    if task == "test":
+        cv_folds = 0  # 가설검정은 학습/평가가 없어 교차검증 대상이 아님
+    elif cv_folds:
+        if algo["part"] == "statistics":
+            rows = df[features + [target]].dropna()
+        else:
+            rows = df[df[target].notna()]
+        if len(rows) < cv_folds * 2:
+            raise SpecError(f"행이 {len(rows)}개라 {cv_folds}겹 교차검증을 할 수 없습니다. 조각 수를 줄이세요.")
+        if task == "classification":
+            counts = rows[target].astype(str).value_counts()
+            if counts.min() < cv_folds:
+                raise SpecError(
+                    f"{cv_folds}겹 교차검증을 하려면 클래스마다 행이 {cv_folds}개 이상 필요합니다. "
+                    f"'{counts.idxmin()}' 클래스는 {counts.min()}개뿐입니다. 조각 수를 {max(3, int(counts.min()))} 이하로 줄이세요."
+                    if counts.min() >= 3 else
+                    f"'{counts.idxmin()}' 클래스의 행이 {counts.min()}개뿐이라 교차검증을 할 수 없습니다.")
+
     hp = resolve_hyperparams(algo, task, payload.get("hyperparams"))
-    return Spec(ds, algo, task, target, features, group, hp, test_size, seed, warnings)
+    return Spec(ds, algo, task, target, features, group, hp, test_size, seed, warnings, cv_folds)
 
 
 def _packages(spec: Spec) -> tuple[str, list[str]]:
@@ -163,6 +188,7 @@ def generate(spec: Spec, exp_no: int) -> dict[str, str]:
         "hp": spec.hyperparams,
         "test_size": spec.test_size,
         "seed": spec.seed,
+        "cv_folds": spec.cv_folds,
         "created": datetime.now().strftime("%Y-%m-%d %H:%M"),
         "pip_packages": pip_packages,
         "r_packages": r_packages,

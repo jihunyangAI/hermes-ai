@@ -98,9 +98,10 @@ model.fit(X_train, y_train)
 
 # 6. 평가
 {% if is_clf %}
-def evaluate(y_true, X_part):
-    pred = model.predict(X_part)
-    proba = model.predict_proba(X_part)
+def evaluate(y_true, X_part, m=None):
+    m = model if m is None else m
+    pred = m.predict(X_part)
+    proba = m.predict_proba(X_part)
     scores = {
         "accuracy": metrics.accuracy_score(y_true, pred),
         "f1_macro": metrics.f1_score(y_true, pred, average="macro"),
@@ -114,8 +115,9 @@ train_scores, _, _ = evaluate(y_train, X_train)
 test_scores, pred, proba = evaluate(y_test, X_test)
 baseline = {"accuracy": float((y_test == y_train.mode()[0]).mean())}  # 학습 데이터 최빈 클래스만 찍었을 때
 {% else %}
-def evaluate(y_true, X_part):
-    pred = model.predict(X_part)
+def evaluate(y_true, X_part, m=None):
+    m = model if m is None else m
+    pred = m.predict(X_part)
     scores = {
         "rmse": metrics.root_mean_squared_error(y_true, pred),
         "mae": metrics.mean_absolute_error(y_true, pred),
@@ -142,6 +144,15 @@ importance = pd.Series(model.named_steps["model"].feature_importances_, index=fe
 importance = importance.sort_values(ascending=False)
 print("[변수 중요도 상위 10]")
 print(importance.head(10).round(4).to_string())
+{% if cv_folds %}
+
+
+def fit_fold(X_tr, y_tr):
+    from sklearn.base import clone
+
+    return clone(model).fit(X_tr, y_tr)  # 같은 전처리 + 같은 하이퍼파라미터로 새로 학습
+{% endif %}
+{% include "python/_cv.j2" %}
 
 # 8. 시각화 -- 헤르메스 밖에서 직접 실행할 때 그림을 띄웁니다.
 if not os.environ.get("HERMES_RESULT"):

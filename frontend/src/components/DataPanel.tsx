@@ -21,6 +21,8 @@ interface Props {
   onTestSize: (v: number) => void
   seed: number
   onSeed: (v: number) => void
+  cvFolds: number
+  onCvFolds: (v: number) => void
 }
 
 const KIND_BADGE: Record<Column['kind'], string> = {
@@ -161,7 +163,7 @@ export function DataPanel(p: Props) {
 
           {!p.groupMode && (
             <details className="field split">
-              <summary>전처리 · 분할 설정</summary>
+              <summary>전처리 · 분할 설정 <span className="muted">— 테스트 {Math.round(p.testSize * 100)}% · {p.cvFolds ? `${p.cvFolds}겹 교차검증` : '교차검증 끔'}</span></summary>
               <label>
                 테스트 비율 <b>{Math.round(p.testSize * 100)}%</b>
                 <input type="range" min={0.1} max={0.5} step={0.05} value={p.testSize} onChange={(e) => p.onTestSize(+e.target.value)} />
@@ -170,6 +172,21 @@ export function DataPanel(p: Props) {
                 랜덤 시드
                 <input type="number" value={p.seed} onChange={(e) => p.onSeed(Math.trunc(+e.target.value))} />
               </label>
+              <label>
+                교차검증
+                <select value={p.cvFolds} onChange={(e) => p.onCvFolds(+e.target.value)}>
+                  <option value={0}>끔</option>
+                  <option value={3}>3겹</option>
+                  <option value={5}>5겹 (추천)</option>
+                  <option value={10}>10겹</option>
+                </select>
+              </label>
+              {p.cvFolds > 0 && (
+                <p className="muted">
+                  데이터를 {p.cvFolds}조각으로 나눠 한 조각씩 돌아가며 검증합니다. 점수의 평균 ± 표준편차로 성능이 분할 운에 얼마나 흔들리는지 봅니다.
+                  모델을 {p.cvFolds}번 더 학습하므로 실행 시간이 늘어납니다.
+                </p>
+              )}
               <p className="muted">결측치: 수치형은 중앙값, 범주형은 최빈값으로 대체 (머신러닝) / 해당 행 제외 (통계 모델). 범주형은 원-핫(더미) 인코딩.</p>
             </details>
           )}

@@ -108,7 +108,7 @@ def _result_summary(result: dict | None) -> dict | None:
     if not result:
         return None
     keep = {k: result.get(k) for k in ("task", "metrics", "train_metrics", "baseline", "model_stats", "classes",
-                                         "n_train", "n_test", "test") if result.get(k) is not None}
+                                         "n_train", "n_test", "test", "cv") if result.get(k) is not None}
     if result.get("feature_importance"):
         keep["feature_importance_top15"] = result["feature_importance"][:15]
     if result.get("coefficients"):
@@ -161,7 +161,7 @@ def build_context(dataset_id: str, current: dict | None, experiment_id: int | No
             ctx["shown_experiment"] = {
                 "id": exp["id"], "algorithm_id": exp["algorithm_id"], "task": exp["task"], "target": exp["target"],
                 "features": exp["features"], "group": exp["group_col"], "hyperparams": exp["hyperparams"],
-                "test_size": exp["test_size"], "seed": exp["seed"], "status": exp["status"], "error": exp["error"],
+                "test_size": exp["test_size"], "seed": exp["seed"], "cv_folds": exp.get("cv_folds") or 0, "status": exp["status"], "error": exp["error"],
                 "result": _result_summary(exp["result"]),
             }
     hist = store.list_experiments(dataset_id)[:15]

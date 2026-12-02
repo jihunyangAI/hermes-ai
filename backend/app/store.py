@@ -40,7 +40,8 @@ CREATE TABLE IF NOT EXISTS experiments (
     log TEXT,
     runtime_sec REAL,
     created_at TEXT NOT NULL,
-    r_run TEXT                     -- JSON: R로 실행해 비교한 결과
+    r_run TEXT,                    -- JSON: R로 실행해 비교한 결과
+    cv_folds INTEGER               -- 교차검증 조각 수 (0/NULL = 안 함)
 );
 CREATE TABLE IF NOT EXISTS chat_messages (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -75,8 +76,9 @@ def init_db() -> None:
     with connect() as con:
         con.executescript(SCHEMA)
         cols = {r[1] for r in con.execute("PRAGMA table_info(experiments)")}
-        if "r_run" not in cols:  # 이전 버전 DB
-            con.execute("ALTER TABLE experiments ADD COLUMN r_run TEXT")
+        for col, typ in (("r_run", "TEXT"), ("cv_folds", "INTEGER")):  # 이전 버전 DB
+            if col not in cols:
+                con.execute(f"ALTER TABLE experiments ADD COLUMN {col} {typ}")
 
 
 def now() -> str:

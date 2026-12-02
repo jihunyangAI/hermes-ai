@@ -1,0 +1,19 @@
+{% if cv_folds %}
+
+# 교차검증 ({{ cv_folds }}겹) -- 데이터를 {{ cv_folds }}조각으로 나눠 한 조각씩 돌아가며 검증합니다.
+#   한 번의 학습/테스트 분할이 운 좋게(또는 나쁘게) 나왔는지, 점수가 얼마나 흔들리는지(평균 ± 표준편차) 확인합니다.
+from sklearn.model_selection import {{ "StratifiedKFold" if is_clf else "KFold" }}
+
+CV_FOLDS = {{ cv_folds }}
+cv = {{ "StratifiedKFold" if is_clf else "KFold" }}(n_splits=CV_FOLDS, shuffle=True, random_state=SEED)
+cv_fold = pd.Series(0, index=X.index)  # 행마다 검증에 쓰인 조각 번호
+cv_scores = []
+for k, (tr, te) in enumerate(cv.split(X, y), 1):
+    cv_fold.iloc[te] = k
+    cv_scores.append(evaluate(y.iloc[te], X.iloc[te], fit_fold(X.iloc[tr], y.iloc[tr]))[0])
+cv_table = pd.DataFrame(cv_scores, index=pd.Index(range(1, CV_FOLDS + 1), name="fold"))
+print(f"[{CV_FOLDS}겹 교차검증]")
+print(cv_table.round(4).to_string())
+for k in cv_table:
+    print(f"  {k:>9}: 평균 {cv_table[k].mean():.4f} ± 표준편차 {cv_table[k].std():.4f}")
+{% endif %}

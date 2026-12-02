@@ -1,0 +1,31 @@
+{% if cv_folds %}
+
+# 교차검증 ({{ cv_folds }}겹) -- 데이터를 {{ cv_folds }}조각으로 나눠 한 조각씩 돌아가며 검증합니다 (점수의 평균 ± 표준편차).
+CV_FOLDS <- {{ cv_folds }}
+set.seed(SEED)
+{% if is_clf %}
+fold_id <- integer(nrow(df))  # 클래스 비율을 유지하며 조각 배정 (층화)
+for (cls in unique(as.character(df[[TARGET]]))) {
+  idx <- which(as.character(df[[TARGET]]) == cls)
+  fold_id[idx] <- sample(rep(seq_len(CV_FOLDS), length.out = length(idx)))
+}
+{% else %}
+fold_id <- sample(rep(seq_len(CV_FOLDS), length.out = nrow(df)))
+{% endif %}
+# 헤르메스 앱의 [R로 실행해 비교]에서는 Python과 같은 조각을 쓴다 (직접 실행 시 무시됨)
+if (nzchar(Sys.getenv("HERMES_CV_FOLDS"))) {
+  f <- read.table(Sys.getenv("HERMES_CV_FOLDS"))
+  fold_id <- f$V2[match(rownames(df), as.character(f$V1))]
+}
+cv_scores <- t(sapply(seq_len(CV_FOLDS), function(k) {
+{% if algo.template == "ml" %}
+  s <- prep(df[fold_id != k, ], df[fold_id == k, ])  # 결측 대체도 조각마다 학습 부분 기준으로
+{% else %}
+  s <- list(train = df[fold_id != k, ], test = df[fold_id == k, ])
+{% endif %}
+  evaluate(s$test, fit_model(s$train))
+}))
+rownames(cv_scores) <- paste0("fold", seq_len(CV_FOLDS))
+cat("[", CV_FOLDS, "겹 교차검증]\n", sep = ""); print(round(cv_scores, 4))
+print(round(rbind(mean = colMeans(cv_scores), sd = apply(cv_scores, 2, sd)), 4))
+{% endif %}

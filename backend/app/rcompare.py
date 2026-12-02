@@ -55,6 +55,12 @@ def compare(algo: dict, py: dict, r: dict, same_split: bool) -> dict:
         lo_r, hi_r = r["test"]["ci"]
         extra = [_row("ci_low", "신뢰구간 하한", lo_py, lo_r), _row("ci_high", "신뢰구간 상한", hi_py, hi_r)]
 
+    cv = []
+    if py.get("cv") and r.get("cv"):
+        k = py["cv"]["folds"]
+        cv = [_row(f"cv_{m}", f"{k}겹 CV 평균 · {LABEL.get(m, m)}", py["cv"]["mean"].get(m), r["cv"]["mean"].get(m))
+              for m in py["cv"]["mean"]]
+
     n_py, n_r = py.get("n_test"), r.get("n_test")
     if n_py is not None and n_py != n_r:
         same_split = False
@@ -62,11 +68,12 @@ def compare(algo: dict, py: dict, r: dict, same_split: bool) -> dict:
     return {
         "same_split": same_split,
         "metrics": metrics + extra,
+        "cv": cv,
         "train_metrics": train,
         "coefficients": coefs,
         "n": {"python": [py.get("n_train"), n_py], "r": [r.get("n_train"), n_r]},
         "feature_importance": r.get("feature_importance") or [],
-        "verdict": _verdict(algo, metrics + extra, coefs, same_split),
+        "verdict": _verdict(algo, metrics + extra + cv, coefs, same_split),
     }
 
 
@@ -105,11 +112,16 @@ def _verdict(algo: dict, metrics: list[dict], coefs: list[dict], same_split: boo
                                  "또한 Python은 범주형을 원-핫으로, R(ranger)은 범주 그대로 다룹니다.",
                 "xgboost": "XGBoost는 같은 라이브러리지만 행·열 샘플링 난수와 범주형 처리 방식(원-핫 vs 범주형 지원)이 달라 차이가 생깁니다.",
             }.get(algo["id"], "구현 라이브러리가 달라 약간의 차이가 생길 수 있습니다."))
+            cv_gaps = [abs(m["diff"]) for m in metrics if m["diff"] is not None
+                       and m["key"] in ("cv_accuracy", "cv_roc_auc", "cv_r2", "cv_f1_macro")]
             if gaps and max(gaps) < 0.02:
                 points.append(f"주요 지표 차이가 {max(gaps):.4f}로 작아, 결과가 구현에 따라 흔들리지 않는 **안정적인 모델**로 볼 수 있습니다.")
+            elif gaps and cv_gaps and max(cv_gaps) < max(gaps):
+                points.append(f"한 번 나눈 테스트에서는 차이가 {max(gaps):.4f}지만, **교차검증 평균으로 보면 {max(cv_gaps):.4f}로 줄어듭니다**. "
+                              "테스트 조각 하나의 차이는 일부 운이었고, 평균적인 성능은 두 구현이 비슷합니다.")
             elif gaps:
                 points.append(f"주요 지표 차이가 {max(gaps):.4f}입니다. 차이가 크면 데이터가 작거나 모델이 난수에 민감하다는 신호이니, "
-                              "시드를 바꿔 여러 번 실행해 보거나 교차검증으로 확인해 보세요.")
+                              + ("시드를 바꿔 여러 번 실행해 확인해 보세요." if cv_gaps else "교차검증을 켜고 다시 실행해 평균으로 확인해 보세요."))
     if missing:
         points.append(f"한쪽에만 있는 계수: {', '.join(missing[:6])} — 범주형 수준 이름이나 기준 범주 처리를 확인하세요.")
     return {"level": level, "points": points}

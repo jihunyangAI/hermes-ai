@@ -36,21 +36,27 @@ impute <- function(data, col, fill, levels = NULL) {
   data[[col]] <- if (is.null(levels)) x else factor(x, levels = levels)
   data
 }
-for (col in FEATURES) {
-  if (is.numeric(df[[col]]) || is.logical(df[[col]])) {
-    fill <- median(as.numeric(train[[col]]), na.rm = TRUE)
-    train <- impute(train, col, fill); test <- impute(test, col, fill)
-  } else {
-    fill <- names(which.max(table(as.character(train[[col]]))))
-    lv <- sort(unique(c(fill, na.omit(as.character(df[[col]])))), method = "radix")
-    train <- impute(train, col, fill, lv); test <- impute(test, col, fill, lv)
+prep <- function(train, test) {
+  for (col in FEATURES) {
+    if (is.numeric(df[[col]]) || is.logical(df[[col]])) {
+      fill <- median(as.numeric(train[[col]]), na.rm = TRUE)
+      train <- impute(train, col, fill); test <- impute(test, col, fill)
+    } else {
+      fill <- names(which.max(table(as.character(train[[col]]))))
+      lv <- sort(unique(c(fill, na.omit(as.character(df[[col]])))), method = "radix")
+      train <- impute(train, col, fill, lv); test <- impute(test, col, fill, lv)
+    }
   }
+  list(train = train, test = test)
 }
+s <- prep(train, test)
+train <- s$train
+test <- s$test
 
 # 4. 모델 학습 (헤르메스 제어판에서 선택한 하이퍼파라미터)
 {% if algo.id == "decision_tree" %}
 formula <- reformulate(paste0("`", gsub("`", "\\`", FEATURES, fixed = TRUE), "`"), response = as.name(TARGET))
-fit <- rpart(
+fit_model <- function(train) rpart(
   formula, data = train,
   method = {{ ("class" if is_clf else "anova")|r }},
 {% if is_clf %}
@@ -59,16 +65,17 @@ fit <- rpart(
   control = rpart.control(maxdepth = {{ hp.max_depth }}, minsplit = {{ hp.min_samples_split }},
                           minbucket = {{ hp.min_samples_leaf }}, cp = 0)
 )
+fit <- fit_model(train)
 {% if is_clf %}
-proba_of <- function(data) predict(fit, data, type = "prob")
-pred_of <- function(data) predict(fit, data, type = "class")
+proba_of <- function(data, m = fit) predict(m, data, type = "prob")
+pred_of <- function(data, m = fit) predict(m, data, type = "class")
 {% else %}
-pred_of <- function(data) predict(fit, data)
+pred_of <- function(data, m = fit) predict(m, data)
 {% endif %}
 importance <- sort(fit$variable.importance / sum(fit$variable.importance), decreasing = TRUE)
 {% elif algo.id == "random_forest" %}
 p <- length(FEATURES)
-fit <- ranger(
+fit_model <- function(train) ranger(
   dependent.variable.name = TARGET, data = train,
   num.trees = {{ hp.n_estimators }},
   max.depth = {{ hp.max_depth }},  # 0 = 제한 없음
@@ -80,15 +87,16 @@ fit <- ranger(
 {% endif %}
   seed = SEED
 )
+fit <- fit_model(train)
 {% if is_clf %}
-proba_of <- function(data) predict(fit, data)$predictions
-pred_of <- function(data) factor(classes[max.col(proba_of(data), ties.method = "first")], levels = classes)
+proba_of <- function(data, m = fit) predict(m, data)$predictions
+pred_of <- function(data, m = fit) factor(classes[max.col(proba_of(data, m), ties.method = "first")], levels = classes)
 {% else %}
-pred_of <- function(data) predict(fit, data)$predictions
+pred_of <- function(data, m = fit) predict(m, data)$predictions
 {% endif %}
 importance <- sort(fit$variable.importance / sum(fit$variable.importance), decreasing = TRUE)
 {% elif algo.id == "xgboost" %}
-fit <- xgboost(
+fit_model <- function(train) xgboost(
   x = train[FEATURES], y = train[[TARGET]],
   nrounds = {{ hp.n_estimators }},
   learning_rate = {{ hp.learning_rate }},
@@ -99,14 +107,15 @@ fit <- xgboost(
   nthreads = parallel::detectCores(),
   seed = SEED
 )
+fit <- fit_model(train)
 {% if is_clf %}
-proba_of <- function(data) {
-  pr <- predict(fit, data[FEATURES])
+proba_of <- function(data, m = fit) {
+  pr <- predict(m, data[FEATURES])
   if (is.matrix(pr)) pr else cbind(1 - pr, pr)  # 이진 분류는 양성 확률만 반환됨
 }
-pred_of <- function(data) factor(classes[max.col(proba_of(data), ties.method = "first")], levels = classes)
+pred_of <- function(data, m = fit) factor(classes[max.col(proba_of(data, m), ties.method = "first")], levels = classes)
 {% else %}
-pred_of <- function(data) predict(fit, data[FEATURES])
+pred_of <- function(data, m = fit) predict(m, data[FEATURES])
 {% endif %}
 imp <- xgb.importance(model = fit)
 importance <- setNames(imp$Gain, imp$Feature)
@@ -114,8 +123,8 @@ importance <- setNames(imp$Gain, imp$Feature)
 
 # 5. 평가
 {% if is_clf %}
-evaluate <- function(data) {
-  pred <- pred_of(data)
+evaluate <- function(data, m = fit) {
+  pred <- pred_of(data, m)
   truth <- data[[TARGET]]
   f1 <- sapply(classes, function(k) {
     tp <- sum(pred == k & truth == k); fp <- sum(pred == k & truth != k); fn <- sum(pred != k & truth == k)
@@ -123,7 +132,7 @@ evaluate <- function(data) {
   })
   scores <- c(accuracy = mean(pred == truth), f1_macro = mean(f1))
   if (length(classes) == 2) {
-    pos <- proba_of(data)[, 2]
+    pos <- proba_of(data, m)[, 2]
     y <- as.integer(truth == classes[2])
     r <- rank(pos)  # Mann-Whitney 방식 AUC
     scores["roc_auc"] <- (sum(r[y == 1]) - sum(y) * (sum(y) + 1) / 2) / (sum(y) * sum(1 - y))
@@ -131,8 +140,8 @@ evaluate <- function(data) {
   scores
 }
 {% else %}
-evaluate <- function(data) {
-  pred <- pred_of(data)
+evaluate <- function(data, m = fit) {
+  pred <- pred_of(data, m)
   truth <- data[[TARGET]]
   c(rmse = sqrt(mean((truth - pred)^2)),
     mae = mean(abs(truth - pred)),
@@ -142,6 +151,7 @@ evaluate <- function(data) {
 cat("[테스트 성능]\n"); print(round(evaluate(test), 4))
 cat("[학습 성능]\n"); print(round(evaluate(train), 4))
 cat("[변수 중요도 상위 10]\n"); print(round(head(importance, 10), 4))
+{% include "r/_cv.j2" %}
 
 # 6. 시각화
 op <- par(mfrow = c(1, 2), mar = c(4, 9, 3, 1))

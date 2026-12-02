@@ -127,6 +127,12 @@ export interface ExperimentResult {
     groups?: Record<string, number[]>
   }
   versions?: Record<string, string>
+  cv?: {
+    folds: number
+    scores: Record<string, number | null>[]
+    mean: Record<string, number | null>
+    std: Record<string, number | null>
+  }
 }
 
 export interface Experiment {
@@ -141,6 +147,7 @@ export interface Experiment {
   hyperparams: Record<string, number | string | boolean>
   test_size: number
   seed: number
+  cv_folds?: number | null
   status: 'success' | 'error'
   error: string | null
   result: ExperimentResult | null
@@ -172,6 +179,7 @@ export interface RRun {
   comparison: {
     same_split: boolean
     metrics: CompareRow[]
+    cv: CompareRow[]
     train_metrics: CompareRow[]
     coefficients: CompareRow[]
     n: { python: (number | null)[]; r: (number | null)[] }
@@ -205,6 +213,7 @@ export interface ExperimentSpec {
   hyperparams: Record<string, number | string | boolean>
   test_size: number
   seed: number
+  cv_folds: number
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {

@@ -111,6 +111,8 @@ export function RCompareView({ exp, stale, running, busy, onRun }: Props) {
       <h4>테스트 성능{c.metrics.some((m) => m.key.startsWith('ci_')) ? ' · 검정 결과' : ''}</h4>
       <Table rows={c.metrics} head="지표" />
 
+      {c.cv?.length > 0 && (<><h4>교차검증 평균 (같은 조각)</h4><Table rows={c.cv} head="지표" /></>)}
+
       {c.coefficients.length > 0 && (<><h4>계수</h4><Table rows={c.coefficients} head="항" /></>)}
 
       {c.train_metrics.length > 0 && (

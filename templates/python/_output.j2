@@ -1,3 +1,11 @@
+{% if cv_folds %}
+result["cv"] = {
+    "folds": CV_FOLDS,
+    "scores": cv_table.to_dict("records"),
+    "mean": cv_table.mean().to_dict(),
+    "std": cv_table.std().to_dict(),
+}
+{% endif %}
 
 # 헤르메스 결과 저장 -- 헤르메스 앱에서 실행할 때만 동작합니다 (직접 실행 시 무시됨).
 if os.environ.get("HERMES_RESULT"):
@@ -7,4 +15,8 @@ if os.environ.get("HERMES_RESULT"):
     # R 버전을 같은 학습/테스트 분할로 실행해 비교할 수 있도록 테스트 행 번호(CSV 데이터 행, 1부터)를 남김
     with open(os.path.join(os.path.dirname(os.environ["HERMES_RESULT"]), "test_rows.txt"), "w") as f:
         f.write("\n".join(str(i + 1) for i in X_test.index))
+{% if cv_folds %}
+    with open(os.path.join(os.path.dirname(os.environ["HERMES_RESULT"]), "cv_folds.txt"), "w") as f:
+        f.write("\n".join(f"{i + 1} {k}" for i, k in cv_fold.items()))  # 행 번호, 검증 조각 번호
+{% endif %}
 {% endif %}

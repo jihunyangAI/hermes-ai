@@ -120,7 +120,7 @@ def run_experiment(payload: dict):
     exp_id = store.insert_experiment(
         dataset_id=spec.dataset["id"], algorithm_id=spec.algo["id"], part=spec.algo["part"], task=spec.task,
         target=spec.target, features=spec.features, group_col=spec.group, hyperparams=spec.hyperparams,
-        test_size=spec.test_size, seed=spec.seed, status="success" if run.ok else "error", error=run.error,
+        test_size=spec.test_size, seed=spec.seed, cv_folds=spec.cv_folds, status="success" if run.ok else "error", error=run.error,
         result=run.result, code_python=code["python"], code_r=code["r"], hermes=commentary,
         log=run.stdout + ("\n--- stderr ---\n" + run.stderr if run.stderr.strip() else ""),
         runtime_sec=round(run.runtime_sec, 2),
@@ -146,7 +146,7 @@ def run_r_compare(exp_id: int):
     exp_dir = EXPERIMENTS_DIR / f"exp_{exp_id:05d}"
     test_rows = exp_dir / "test_rows.txt"
     code = exp["code_r"] + codegen.r_result_footer(exp["algorithm_id"], exp["task"])
-    run = runner.run_r(code, exp_dir / "r", Path(ds["path"]), ds["file_name"], test_rows)
+    run = runner.run_r(code, exp_dir / "r", Path(ds["path"]), ds["file_name"], test_rows, exp_dir / "cv_folds.txt")
     if run.cancelled:
         raise HTTPException(409, "실행을 중지했습니다.")
     r_run = {

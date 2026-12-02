@@ -426,3 +426,63 @@ def test_r_compare_errors_and_old_experiment(monkeypatch):
     # 실험이 실패한 경우
     bad = client.post("/api/experiments/999999/r")
     assert bad.status_code == 404
+
+
+CV_CASES = [
+    ("titanic", "decision_tree", "survived", TITANIC, {"max_depth": 4}),
+    ("titanic", "random_forest", "survived", TITANIC, FAST),
+    ("titanic", "xgboost", "survived", TITANIC, FAST),
+    ("titanic", "logit", "survived", TITANIC, {}),
+    ("iris", "xgboost", "species", IRIS, FAST),
+    ("california_housing", "ols", "median_house_value", HOUSING, {}),
+    ("california_housing", "decision_tree", "median_house_value", HOUSING, {"max_depth": 6}),
+]
+
+
+@pytest.mark.parametrize("example,algo,target,features,hp", CV_CASES, ids=[f"{c[0]}-{c[1]}" for c in CV_CASES])
+def test_cross_validation_python_and_r(example, algo, target, features, hp):
+    ds = _load(example)
+    exp = client.post("/api/experiments", json={"dataset_id": ds, "algorithm_id": algo, "target": target,
+                                                "features": features, "hyperparams": hp, "cv_folds": 5}).json()
+    assert exp["status"] == "success", exp["error"] + "\n" + exp["log"][-3000:]
+    assert exp["cv_folds"] == 5
+    cv = exp["result"]["cv"]
+    assert cv["folds"] == 5 and len(cv["scores"]) == 5
+    assert set(cv["mean"]) == set(exp["result"]["metrics"])
+    assert any("교차검증" in p for p in exp["hermes"]["points"])
+    assert "교차검증" in exp["code_python"] and "교차검증" in exp["code_r"]
+
+    if RSCRIPT is None:
+        pytest.skip("Rscript 없음")
+    workdir = EXPERIMENTS_DIR / f"exp_{exp['id']:05d}"  # 저장된 R 코드는 혼자서도 실행되어야 한다
+    proc = subprocess.run([RSCRIPT, "experiment.R"], cwd=workdir, capture_output=True, text=True,
+                          encoding="utf-8", errors="replace", timeout=300)
+    assert proc.returncode == 0, proc.stderr[-3000:]
+    r = client.post(f"/api/experiments/{exp['id']}/r").json()
+    assert r["status"] == "success", f"{r['error']}\n{r['log'][-3000:]}"
+    rows = r["comparison"]["cv"]
+    assert len(rows) == len(cv["mean"]) and all(x["r"] is not None for x in rows)
+    if exp["part"] == "statistics":  # 같은 조각이면 통계 모델 CV 평균도 같아야 한다
+        assert r["comparison"]["verdict"]["level"] == "match", rows
+
+
+def test_cross_validation_validation():
+    ds = _load("iris")
+    base = {"dataset_id": ds, "algorithm_id": "decision_tree", "target": "species", "features": IRIS}
+    assert client.post("/api/experiments/preview", json={**base, "cv_folds": 2}).status_code == 400
+    assert client.post("/api/experiments/preview", json={**base, "cv_folds": 11}).status_code == 400
+    code = client.post("/api/experiments/preview", json={**base, "cv_folds": 0}).json()["code"]
+    assert "교차검증" not in code["python"] and "교차검증" not in code["r"]
+    # 가설검정은 교차검증 대상이 아님 (조용히 끔)
+    mt = _load("mtcars")
+    code = client.post("/api/experiments/preview", json={"dataset_id": mt, "algorithm_id": "ttest", "target": "mpg",
+                                                         "group": "am", "cv_folds": 5}).json()["code"]
+    assert "교차검증" not in code["python"]
+
+
+def test_cross_validation_rare_class(tmp_path):
+    rows = "x,y\n" + "\n".join(f"{i},{'a' if i < 20 else 'b' if i < 37 else 'c'}" for i in range(40))
+    ds = _upload(tmp_path, "rare.csv", rows)["profile"]["dataset"]["id"]
+    r = client.post("/api/experiments/preview", json={"dataset_id": ds, "algorithm_id": "decision_tree", "target": "y",
+                                                       "task": "classification", "features": ["x"], "cv_folds": 5})
+    assert r.status_code == 400 and "'c' 클래스는 3개" in r.json()["detail"]
