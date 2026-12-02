@@ -360,3 +360,20 @@ def test_settings_source_dir(tmp_path):
     finally:
         back = client.put("/api/settings", json={"source_dir": "", "save_csv": True}).json()
         assert back["source_dir"] is None
+
+
+def test_pick_folder(monkeypatch, tmp_path):
+    """폴더 선택 창 — 실제 창 대신 고른 경로를 출력하는 스크립트로 바꿔 끼운다."""
+    from app import settings
+
+    chosen = tmp_path / "고른 폴더"
+    monkeypatch.setattr(settings, "_PICKER", f"import sys; sys.stdout.write({str(chosen.as_posix())!r})")
+    r = client.post("/api/settings/pick-folder", json={"initial": str(tmp_path)})
+    assert r.status_code == 200 and r.json()["path"] == str(chosen)
+
+    monkeypatch.setattr(settings, "_PICKER", "pass")  # 취소
+    assert client.post("/api/settings/pick-folder", json={}).json()["path"] is None
+
+    monkeypatch.setattr(settings, "_PICKER", "raise SystemExit(3)")  # 창을 못 띄움
+    r = client.post("/api/settings/pick-folder", json={})
+    assert r.status_code == 400 and "직접 입력" in r.json()["detail"]

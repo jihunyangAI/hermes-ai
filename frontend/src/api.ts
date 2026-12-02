@@ -219,6 +219,8 @@ export const api = {
   saveSettings: (s: { source_dir: string | null; save_csv: boolean }) =>
     request<Settings>('/settings', { ...json(s), method: 'PUT' }),
   openSourceFolder: () => request<{ opened: string }>('/settings/open-folder', { method: 'POST' }),
+  pickFolder: (initial: string | null) =>
+    request<{ path: string | null }>('/settings/pick-folder', { ...json({ initial }), method: 'POST' }),
   cancelRun: () => request<{ cancelled: boolean }>('/experiments/cancel', { method: 'POST' }),
   chatHistory: (datasetId: string) =>
     request<{ session_id: string | null; messages: ChatRecord[] }>(`/assistant/history?dataset_id=${encodeURIComponent(datasetId)}`),

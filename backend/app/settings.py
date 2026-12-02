@@ -2,6 +2,8 @@
 
 import json
 import os
+import subprocess
+import sys
 import uuid
 from pathlib import Path
 
@@ -39,6 +41,40 @@ def _check_writable(folder: Path) -> None:
         probe.unlink()
     except OSError as e:
         raise SpecError(f"이 폴더에 저장할 수 없습니다: {folder} ({e.strerror or e})") from None
+
+
+_PICKER = r"""
+import sys, tkinter
+from tkinter import filedialog
+root = tkinter.Tk()
+root.withdraw()
+root.attributes("-topmost", True)  # 앱 창 뒤에 숨지 않도록
+root.update()
+path = filedialog.askdirectory(parent=root, initialdir=sys.argv[1] or None,
+                               title="실행 소스를 저장할 폴더를 고르세요", mustexist=False)
+root.destroy()
+sys.stdout.write(path or "")
+"""
+
+
+def pick_folder(initial: str | None = None) -> str | None:
+    """Windows 폴더 선택 창을 띄워 고른 경로를 돌려준다 (취소하면 None).
+    Tk는 스레드에 민감하므로 엔진과 분리된 별도 프로세스에서 연다."""
+    start = initial or str(source_root())
+    if not Path(start).is_dir():
+        start = str(Path.home())
+    try:
+        out = subprocess.run(
+            [sys.executable, "-c", _PICKER, start],
+            capture_output=True, text=True, encoding="utf-8", timeout=600,
+            env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+        )
+    except subprocess.TimeoutExpired:
+        return None
+    if out.returncode != 0:
+        raise SpecError("폴더 선택 창을 열 수 없습니다. 경로를 직접 입력하세요.")
+    path = out.stdout.strip()
+    return str(Path(path)) if path else None
 
 
 def update(payload: dict) -> dict:

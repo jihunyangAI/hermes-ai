@@ -233,6 +233,12 @@ def open_source_folder():
     return {"opened": str(folder)}
 
 
+@app.post("/api/settings/pick-folder")
+def pick_source_folder(payload: dict | None = None):
+    """폴더 선택 창 — 사용자가 고를 때까지 기다린다 (취소 시 path=null)."""
+    return {"path": settings.pick_folder((payload or {}).get("initial"))}
+
+
 # ------------------------------------------------------------------ UI (빌드된 정적 파일)
 if FRONTEND_DIST.exists():
     app.mount("/assets", StaticFiles(directory=FRONTEND_DIST / "assets"), name="assets")

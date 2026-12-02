@@ -13,6 +13,20 @@ export function SettingsDialog({ onClose, onSaved }: Props) {
   const [saveCsv, setSaveCsv] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
+  const [picking, setPicking] = useState(false)
+
+  const browse = async () => {
+    setPicking(true)
+    setError(null)
+    try {
+      const r = await api.pickFolder(dir.trim() || s?.effective_source_dir || null)
+      if (r.path) setDir(r.path)
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setPicking(false)
+    }
+  }
 
   useEffect(() => {
     api.settings()
@@ -60,10 +74,15 @@ export function SettingsDialog({ onClose, onSaved }: Props) {
               onChange={(e) => setDir(e.target.value)}
               spellCheck={false}
             />
-            <button className="ghost" onClick={() => setDir('')} disabled={!dir}>기본값으로</button>
+            <button className="primary" onClick={browse} disabled={!s || picking}>
+              {picking ? '고르는 중…' : '📁 찾아보기…'}
+            </button>
+            <button className="ghost" onClick={() => setDir('')} disabled={!dir || picking}>기본값으로</button>
           </div>
           <p className="muted">
-            탐색기 주소창의 경로를 복사해 붙여 넣으세요 (예: <code>D:\분석\Hermes</code>). 폴더가 없으면 만들어 줍니다.
+            {picking
+              ? '폴더 선택 창에서 폴더를 고르세요. 창이 보이지 않으면 작업 표시줄을 확인하세요.'
+              : <>[찾아보기]로 고르거나 경로를 직접 입력하세요 (예: <code>D:\분석\Hermes</code>). 폴더가 없으면 만들어 줍니다.</>}
           </p>
           <pre className="tree">{`${preview}
 ├─ python\\${today}\\random_forest_titanic.py
