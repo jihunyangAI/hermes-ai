@@ -24,6 +24,7 @@ a = d.loc[d[GROUP] == groups[0], VALUE].astype(float)
 b = d.loc[d[GROUP] == groups[1], VALUE].astype(float)
 
 # 2. {{ "Student" if hp.equal_var else "Welch" }} t-검정 (대립가설: {{ hp.alternative }})
+print("[진행 50%] t-검정", flush=True)
 res = stats.ttest_ind(a, b, equal_var={{ hp.equal_var }}, alternative={{ hp.alternative|py }})
 ci = res.confidence_interval(confidence_level=1 - ALPHA)
 
@@ -47,6 +48,7 @@ if not os.environ.get("HERMES_RESULT"):
     plt.title(f"{VALUE} by {GROUP}  (p = {res.pvalue:.4g})")
     plt.show()
 
+print("[진행 95%] 결과 정리", flush=True)
 # 5. 결과 정리
 result = {
     "task": "test",

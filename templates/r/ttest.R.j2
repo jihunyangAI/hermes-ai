@@ -16,6 +16,7 @@ a <- d[[VALUE]][as.character(d[[GROUP]]) == groups[1]]
 b <- d[[VALUE]][as.character(d[[GROUP]]) == groups[2]]
 
 # 2. {{ "Student" if hp.equal_var else "Welch" }} t-검정 (대립가설: {{ hp.alternative }})
+cat("[진행 50%] t-검정\n"); flush.console()
 res <- t.test(a, b, var.equal = {{ hp.equal_var|r }},
               alternative = {{ {"two-sided": "two.sided", "less": "less", "greater": "greater"}[hp.alternative]|r }},
               conf.level = 1 - ALPHA)

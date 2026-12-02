@@ -42,6 +42,7 @@ X_train, X_test, y_train, y_test = train_test_split(
 )
 
 # 4. 모델 적합
+print("[진행 {{ progress.fit }}%] 모델 적합", flush=True)
 {% if algo.id == "ols" %}
 model = sm.OLS(y_train, X_train).fit(cov_type={{ hp.cov_type|py }})
 {% else %}
@@ -64,6 +65,7 @@ coef["odds_ratio"] = np.exp(coef["coef"])
 {% endif %}
 
 # 6. 테스트 데이터 예측 성능
+print("[진행 {{ progress.eval }}%] 테스트 평가", flush=True)
 {% if algo.id == "ols" %}
 def evaluate(y_true, X_part, m=None):
     pred = (model if m is None else m).predict(X_part)
@@ -141,6 +143,7 @@ if not os.environ.get("HERMES_RESULT"):
     plt.tight_layout()
     plt.show()
 
+print("[진행 95%] 결과 정리", flush=True)
 # 8. 결과 정리
 rng = np.random.default_rng(SEED)
 result = {

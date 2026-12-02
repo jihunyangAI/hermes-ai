@@ -486,3 +486,41 @@ def test_cross_validation_rare_class(tmp_path):
     r = client.post("/api/experiments/preview", json={"dataset_id": ds, "algorithm_id": "decision_tree", "target": "y",
                                                        "task": "classification", "features": ["x"], "cv_folds": 5})
     assert r.status_code == 400 and "'c' 클래스는 3개" in r.json()["detail"]
+
+
+def test_run_progress_python_and_r():
+    import threading
+    import time
+
+    ds = _load("california_housing")
+    body = {"dataset_id": ds, "algorithm_id": "random_forest", "target": "median_house_value", "features": HOUSING,
+            "hyperparams": {"n_estimators": 60}, "cv_folds": 3}
+    box = {}
+
+    def watch(key, stop):
+        seen = []
+        while not stop.is_set():
+            p = client.get("/api/run/progress").json()
+            if p["running"] and (not seen or seen[-1] != (p["pct"], p["step"])):
+                seen.append((p["pct"], p["step"]))
+            time.sleep(0.05)
+        box[key] = seen
+
+    for key, call in (("python", lambda: client.post("/api/experiments", json=body).json()),
+                      ("r", lambda: client.post(f"/api/experiments/{box['exp']['id']}/r").json())):
+        if key == "r" and RSCRIPT is None:
+            break
+        stop = threading.Event()
+        t = threading.Thread(target=watch, args=(key, stop))
+        t.start()
+        res = call()
+        stop.set()
+        t.join()
+        assert res["status"] == "success", res.get("error")
+        if key == "python":
+            box["exp"] = res
+        steps = [s for _, s in box[key]]
+        pcts = [p for p, _ in box[key]]
+        assert any("교차검증" in s for s in steps), box[key]
+        assert pcts == sorted(pcts), box[key]  # 진행률은 뒤로 가지 않는다
+    assert client.get("/api/run/progress").json() == {"running": False}

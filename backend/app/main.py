@@ -164,6 +164,12 @@ def run_r_compare(exp_id: int):
     return r_run
 
 
+@app.get("/api/run/progress")
+def run_progress():
+    """실행 중인 실험(Python 또는 R)의 진행률·현재 단계."""
+    return runner.progress()
+
+
 @app.post("/api/experiments/cancel")
 def cancel_experiment():
     return {"cancelled": runner.cancel()}

@@ -161,6 +161,10 @@ export interface Experiment {
   r_run?: RRun | null
 }
 
+export type RunProgress =
+  | { running: false }
+  | { running: true; kind: 'python' | 'r'; pct: number; step: string; elapsed_sec: number }
+
 export interface CompareRow {
   key: string
   label: string
@@ -260,6 +264,7 @@ export const api = {
   openSourceFolder: () => request<{ opened: string }>('/settings/open-folder', { method: 'POST' }),
   pickFolder: (initial: string | null) =>
     request<{ path: string | null }>('/settings/pick-folder', { ...json({ initial }), method: 'POST' }),
+  runProgress: () => request<RunProgress>('/run/progress'),
   runR: (id: number) => request<RRun>(`/experiments/${id}/r`, { method: 'POST' }),
   cancelRun: () => request<{ cancelled: boolean }>('/experiments/cancel', { method: 'POST' }),
   chatHistory: (datasetId: string) =>

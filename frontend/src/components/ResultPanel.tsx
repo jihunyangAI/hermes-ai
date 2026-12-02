@@ -4,6 +4,7 @@ import { METRIC_LABEL, api, fmt } from '../api'
 import { highlight } from '../highlight'
 import { ChatPanel } from './ChatPanel'
 import { RCompareView } from './RCompareView'
+import { RunProgress } from './RunProgress'
 
 type Tab = 'summary' | 'python' | 'r' | 'compare' | 'hermes' | 'chat' | 'refs' | 'log'
 
@@ -66,7 +67,7 @@ export function ResultPanel(p: Props) {
           key={p.datasetId ?? 'none'} datasetId={p.datasetId} experimentId={exp?.id ?? null}
           current={p.chatCurrent} algoName={p.algoName} onApply={p.onApply} request={p.chatRequest} hidden={p.tab !== 'chat'}
         />
-        {p.running && p.tab !== 'chat' && <div className="running"><span className="spinner" /> 헤르메스가 실험 중입니다… 전처리 → 학습 → 평가 → 코드 생성</div>}
+        {p.running && p.tab !== 'chat' && <RunProgress label="헤르메스가 실험 중입니다" />}
         {!p.running && p.tab === 'summary' && <Summary exp={exp} />}
         {!p.running && (p.tab === 'python' || p.tab === 'r') && (
           <CodeView lang={p.tab} code={code?.[p.tab] ?? null} expId={showPreview ? undefined : exp?.id} error={showPreview ? p.previewError : null} isPreview={showPreview} />

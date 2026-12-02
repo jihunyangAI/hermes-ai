@@ -9,6 +9,7 @@ cv = {{ "StratifiedKFold" if is_clf else "KFold" }}(n_splits=CV_FOLDS, shuffle=T
 cv_fold = pd.Series(0, index=X.index)  # 행마다 검증에 쓰인 조각 번호
 cv_scores = []
 for k, (tr, te) in enumerate(cv.split(X, y), 1):
+    print(f"[진행 {30 + 60 * (k - 1) // CV_FOLDS}%] 교차검증 {k}/{CV_FOLDS}", flush=True)
     cv_fold.iloc[te] = k
     cv_scores.append(evaluate(y.iloc[te], X.iloc[te], fit_fold(X.iloc[tr], y.iloc[tr]))[0])
 cv_table = pd.DataFrame(cv_scores, index=pd.Index(range(1, CV_FOLDS + 1), name="fold"))

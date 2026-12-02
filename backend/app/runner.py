@@ -1,6 +1,6 @@
 """생성 코드 실행기. 실험마다 별도 폴더 + 자식 프로세스로 격리해 실행한다.
 
-MVP 범위: 제한 시간 + 낮은 CPU 우선순위 + 창 숨김.
+범위: 제한 시간 + 낮은 CPU 우선순위 + 창 숨김 + 진행 표시(생성 코드의 "[진행 NN%] 단계" 줄을 실시간으로 읽음).
 (Job Object 메모리 상한은 기획서 11.6에 따라 다음 단계에서 추가)
 """
 
@@ -88,26 +88,69 @@ def _clean_error(stderr: str) -> str:
     return lines[-1] if lines else "알 수 없는 오류"
 
 
+PROGRESS_RE = re.compile(r"^\[진행 (\d{1,3})%\]\s*(.+)$")
+
+
+def progress() -> dict:
+    """실행 중인 실험의 진행 상태 (생성 코드가 출력하는 '[진행 NN%] 단계' 줄 기준)."""
+    with _lock:
+        proc, p = _current["proc"], _current.get("progress")
+        if proc is None or proc.poll() is not None or not p:
+            return {"running": False}
+        return {"running": True, "kind": p["kind"], "pct": p["pct"], "step": p["step"],
+                "elapsed_sec": round(time.perf_counter() - p["t0"], 1)}
+
+
+def _pump(stream, sink: list[str], on_line=None) -> None:
+    for line in iter(stream.readline, ""):
+        sink.append(line)
+        if on_line:
+            on_line(line)
+    stream.close()
+
+
+def _on_line(line: str) -> None:
+    m = PROGRESS_RE.match(line.strip())
+    if m:
+        with _lock:
+            if _current.get("progress"):
+                _current["progress"].update(pct=min(int(m.group(1)), 99), step=m.group(2).strip())
+
+
 def _run(cmd: list[str], workdir: Path, env: dict, result_path: Path) -> RunResult:
-    """자식 프로세스로 실행하고 result.json을 읽는다. 실행 중지(cancel)·제한 시간을 공통 처리."""
+    """자식 프로세스로 실행하고 result.json을 읽는다. 실행 중지(cancel)·제한 시간·진행 표시를 공통 처리."""
     t0 = time.perf_counter()
     proc = subprocess.Popen(
         cmd, cwd=workdir, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         text=True, encoding="utf-8", errors="replace", creationflags=_WIN_FLAGS,
     )
+    kind = "r" if cmd[-1].endswith(".R") else "python"
     with _lock:
-        _current.update(proc=proc, cancelled=False)
+        _current.update(proc=proc, cancelled=False,
+                        progress={"kind": kind, "pct": 2, "step": "라이브러리 불러오는 중", "t0": t0})
+    out: list[str] = []
+    err: list[str] = []
+    readers = [threading.Thread(target=_pump, args=(proc.stdout, out, _on_line), daemon=True),
+               threading.Thread(target=_pump, args=(proc.stderr, err), daemon=True)]
+    for t in readers:
+        t.start()
+    timed_out = False
     try:
-        stdout, stderr = proc.communicate(timeout=RUN_TIMEOUT_SEC)
+        proc.wait(timeout=RUN_TIMEOUT_SEC)
     except subprocess.TimeoutExpired:
         proc.kill()
-        stdout, stderr = proc.communicate()
-        return RunResult(False, None, stdout or "", stderr or "", time.perf_counter() - t0,
-                         f"제한 시간({RUN_TIMEOUT_SEC}초)을 넘어 실행을 중지했습니다.")
+        proc.wait()
+        timed_out = True
     finally:
+        for t in readers:
+            t.join(timeout=5)
         with _lock:
             cancelled = _current["cancelled"]
-            _current.update(proc=None, cancelled=False)
+            _current.update(proc=None, cancelled=False, progress=None)
+    stdout, stderr = "".join(out), "".join(err)
+    if timed_out and not cancelled:
+        return RunResult(False, None, stdout, stderr, time.perf_counter() - t0,
+                         f"제한 시간({RUN_TIMEOUT_SEC}초)을 넘어 실행을 중지했습니다.")
     dt = time.perf_counter() - t0
     if cancelled:
         return RunResult(False, None, stdout, stderr, dt, "사용자가 실행을 중지했습니다.", cancelled=True)

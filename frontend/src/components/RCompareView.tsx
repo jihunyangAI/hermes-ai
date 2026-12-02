@@ -1,5 +1,6 @@
 import type { CompareRow, Experiment } from '../api'
-import { METRIC_LABEL, api, fmt } from '../api'
+import { METRIC_LABEL, fmt } from '../api'
+import { RunProgress } from './RunProgress'
 
 interface Props {
   exp: Experiment | null
@@ -55,10 +56,7 @@ export function RCompareView({ exp, stale, running, busy, onRun }: Props) {
   const runBar = (
     <div className="cmp-bar">
       {running ? (
-        <>
-          <span className="spinner" /> <span>R로 실행 중… (Rscript)</span>
-          <button className="ghost" onClick={() => api.cancelRun().catch(() => {})}>■ 중지</button>
-        </>
+        <RunProgress label="R로 실행 중 (Rscript)" />
       ) : (
         <>
           <button className="primary" onClick={onRun} disabled={busy}>

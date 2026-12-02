@@ -18,6 +18,7 @@ if (nzchar(Sys.getenv("HERMES_CV_FOLDS"))) {
   fold_id <- f$V2[match(rownames(df), as.character(f$V1))]
 }
 cv_scores <- t(sapply(seq_len(CV_FOLDS), function(k) {
+  cat("[진행 ", 30 + (60 * (k - 1)) %/% CV_FOLDS, "%] 교차검증 ", k, "/", CV_FOLDS, "\n", sep = ""); flush.console()
 {% if algo.template == "ml" %}
   s <- prep(df[fold_id != k, ], df[fold_id == k, ])  # 결측 대체도 조각마다 학습 부분 기준으로
 {% else %}

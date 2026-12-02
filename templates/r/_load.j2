@@ -5,3 +5,4 @@ names(df) <- enc2utf8(names(df))
 df[] <- lapply(df, function(x) if (is.character(x)) enc2utf8(x) else x)  # 한글 문자열을 UTF-8로 통일
 TARGET <- {{ target|r }}
 FEATURES <- {{ features|r }}
+cat("[진행 10%] 데이터", nrow(df), "행을 불러왔습니다\n"); flush.console()

@@ -28,6 +28,7 @@ train <- df[-test_idx, ]
 test <- df[test_idx, ]
 
 # 4. 모델 적합
+cat("[진행 {{ progress.fit }}%] 모델 적합\n"); flush.console()
 formula <- reformulate(paste0("`", gsub("`", "\\`", FEATURES, fixed = TRUE), "`"), response = as.name(TARGET),
                        intercept = {{ hp.fit_intercept|r }})
 {% if algo.id == "ols" %}

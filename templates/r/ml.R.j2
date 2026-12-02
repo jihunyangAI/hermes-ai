@@ -54,6 +54,7 @@ train <- s$train
 test <- s$test
 
 # 4. 모델 학습 (헤르메스 제어판에서 선택한 하이퍼파라미터)
+cat("[진행 {{ progress.fit }}%] 모델 학습\n"); flush.console()
 {% if algo.id == "decision_tree" %}
 formula <- reformulate(paste0("`", gsub("`", "\\`", FEATURES, fixed = TRUE), "`"), response = as.name(TARGET))
 fit_model <- function(train) rpart(
@@ -122,6 +123,7 @@ importance <- setNames(imp$Gain, imp$Feature)
 {% endif %}
 
 # 5. 평가
+cat("[진행 {{ progress.eval }}%] 테스트 평가\n"); flush.console()
 {% if is_clf %}
 evaluate <- function(data, m = fit) {
   pred <- pred_of(data, m)

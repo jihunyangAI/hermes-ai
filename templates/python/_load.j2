@@ -2,3 +2,4 @@
 df = pd.read_csv({{ dataset_file|py }}, encoding={{ encoding|py }}, sep={{ sep|py }})
 TARGET = {{ target|py }}
 FEATURES = {{ features|py }}
+print(f"[진행 10%] 데이터 {len(df):,}행을 불러왔습니다", flush=True)

@@ -189,6 +189,7 @@ def generate(spec: Spec, exp_no: int) -> dict[str, str]:
         "test_size": spec.test_size,
         "seed": spec.seed,
         "cv_folds": spec.cv_folds,
+        "progress": {"fit": 15 if spec.cv_folds else 20, "eval": 30 if spec.cv_folds else 70},
         "created": datetime.now().strftime("%Y-%m-%d %H:%M"),
         "pip_packages": pip_packages,
         "r_packages": r_packages,

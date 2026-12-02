@@ -360,3 +360,21 @@ select:focus, input:focus { outline: 2px solid var(--brand-soft); border-color: 
 .cv-box h4 { margin: 0 0 6px; font-size: 12.5px; }
 .cv-box .tbl.cmp td:first-child { white-space: nowrap; }
 .field.split summary .muted { font-weight: 400; }
+
+/* ---- 실행 진행 표시 ---- */
+.run-progress { padding: 18px 16px; display: flex; flex-direction: column; gap: 10px; flex: 1; }
+.r-compare .run-progress { padding: 4px 0; }
+.rp-head { display: flex; align-items: center; gap: 10px; font-size: 13px; }
+.rp-step { color: var(--brand); font-weight: 600; }
+.rp-time { margin-left: auto; font-variant-numeric: tabular-nums; }
+.rp-bar { height: 6px; background: var(--brand-soft); border-radius: 999px; overflow: hidden; }
+.rp-bar > div { height: 100%; background: var(--brand); border-radius: 999px; transition: width .4s ease; }
+
+/* 결과 패널 안의 일반 버튼 */
+.r-compare button.primary, .run-progress button, .cv-box button {
+  border: 0; border-radius: 8px; padding: 6px 12px; cursor: pointer; font-size: 12px;
+}
+.r-compare button.primary { background: var(--brand); color: #fff; font-weight: 600; }
+.r-compare button.primary:disabled { opacity: .45; cursor: default; }
+.run-progress button.ghost { background: #fff; border: 1px solid var(--line); color: var(--ink-2); }
+.run-progress button.ghost:hover { border-color: var(--bad); color: var(--bad); }
