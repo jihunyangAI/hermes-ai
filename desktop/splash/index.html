@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <title>Hermes · AI 데이터과학자</title>
+  <style>
+    html, body { margin: 0; height: 100%; }
+    body {
+      display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 18px;
+      background: radial-gradient(circle at 50% 35%, #2b2f55, #14172b 70%); color: #e9ebf5;
+      font-family: Pretendard, 'Malgun Gothic', system-ui, sans-serif; user-select: none;
+    }
+    img { width: 84px; height: 84px; filter: drop-shadow(0 6px 18px rgba(232, 180, 76, .35)); animation: float 2.4s ease-in-out infinite; }
+    h1 { margin: 0; letter-spacing: .35em; font-size: 26px; color: #e8b44c; }
+    .sub { margin-top: -10px; font-size: 13px; color: #9aa0bf; }
+    #status { font-size: 13.5px; min-height: 20px; }
+    #detail { font-size: 12px; color: #9aa0bf; max-width: 640px; text-align: center; white-space: pre-wrap; line-height: 1.6; }
+    .bar { width: 260px; height: 3px; background: #2c3050; border-radius: 3px; overflow: hidden; }
+    .bar i { display: block; width: 40%; height: 100%; background: #e8b44c; animation: slide 1.3s ease-in-out infinite; }
+    .error .bar { display: none; }
+    .error #status { color: #ff8a98; }
+    button { display: none; border: 0; border-radius: 8px; padding: 8px 18px; background: #e8b44c; color: #14172b; font-weight: 700; cursor: pointer; }
+    .error button { display: inline-block; }
+    @keyframes slide { 0% { transform: translateX(-100%); } 100% { transform: translateX(260%); } }
+    @keyframes float { 50% { transform: translateY(-6px); } }
+  </style>
+</head>
+<body>
+  <img src="favicon.svg" alt="" />
+  <h1>HERMES</h1>
+  <div class="sub">AI 데이터과학자</div>
+  <div class="bar"><i></i></div>
+  <div id="status">헤르메스를 깨우는 중…</div>
+  <div id="detail"></div>
+  <button id="retry">다시 시도</button>
+  <script>
+    const { invoke } = window.__TAURI__.core
+    const $ = (id) => document.getElementById(id)
+    async function poll() {
+      try {
+        const s = await invoke('engine_status')
+        $('status').textContent = s.message
+        $('detail').textContent = s.detail || ''
+        document.body.classList.toggle('error', s.error)
+      } catch (e) {
+        $('detail').textContent = String(e)
+      }
+      setTimeout(poll, 400)
+    }
+    $('retry').onclick = () => invoke('retry_engine')
+    poll()
+  </script>
+</body>
+</html>

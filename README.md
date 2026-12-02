@@ -15,6 +15,19 @@ start.bat
 
 개발 모드(자동 재시작 + Vite HMR): `dev.bat` → http://127.0.0.1:5173
 
+### 데스크톱 앱 (Tauri)
+
+```bat
+cd desktop
+npm install
+npm run dev      :: 개발 실행 — 저장소의 backend\.venv 사용, 소스는 프로젝트 python\, R\ 에 저장
+npm run build    :: 설치 파일 → desktop\src-tauri\target\release\bundle\nsis\Hermes AI_0.1.0_x64-setup.exe
+```
+
+설치본 동작: 스플래시 → (처음 한 번) `%LOCALAPPDATA%\Hermes\venv`에 분석 패키지 설치 → 빈 포트에 엔진 실행 → 앱 창에 화면 표시.
+창을 닫으면 엔진·실행 중인 실험까지 함께 종료됩니다. 설치본의 실행 소스는 `문서\Hermes\python`, `문서\Hermes\R`에 저장되고, 엔진 로그는 `%LOCALAPPDATA%\Hermes\logs\engine.log`입니다.
+빌드에는 Rust(MSVC)와 Visual Studio C++ Build Tools가 필요합니다. 설치 파일에는 uv가 포함되어, 받는 PC에는 uv가 없어도 됩니다 (Python 3.12가 없으면 uv가 내려받음).
+
 ## MVP 기능
 
 | 영역 | 내용 |
