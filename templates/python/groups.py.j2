@@ -1,0 +1,118 @@
+{% include "python/_header.j2" %}
+import json
+import os
+import sys
+from itertools import combinations
+
+import numpy as np
+import pandas as pd
+import scipy
+from scipy import stats
+{% if algo.id == "anova" %}
+import statsmodels
+from statsmodels.stats.multicomp import pairwise_tukeyhsd
+from statsmodels.stats.oneway import anova_oneway
+{% endif %}
+
+ALPHA = {{ hp.alpha }}
+
+# 1. 데이터 로드
+df = pd.read_csv({{ dataset_file|py }}, encoding={{ encoding|py }}, sep={{ sep|py }})
+VALUE = {{ target|py }}  # 비교할 수치형 변수
+GROUP = {{ group|py }}  # 그룹 변수
+
+d = df[[VALUE, GROUP]].dropna()
+d[GROUP] = d[GROUP].astype(str)
+d[VALUE] = d[VALUE].astype(float)
+groups = sorted(d[GROUP].unique())
+samples = [d.loc[d[GROUP] == g, VALUE] for g in groups]
+{% if algo.id == "anova" %}
+if len(groups) < 2:
+    raise ValueError(f"그룹이 2개 이상이어야 합니다. 현재: {groups}")
+{% else %}
+if len(groups) != 2:
+    raise ValueError(f"그룹 변수의 수준은 정확히 2개여야 합니다. 현재: {groups}")
+a, b = samples
+{% endif %}
+for g, s in zip(groups, samples):
+    print(f"그룹 {g}: n={len(s)}, 평균={s.mean():.4f}, 중앙값={s.median():.4f}, 표준편차={s.std():.4f}")
+
+{% if algo.id == "anova" %}
+# 2. {{ "일원분산분석 (F 검정)" if hp.equal_var else "Welch 일원분산분석 (등분산 가정 없음)" }}
+print("[진행 40%] 분산분석", flush=True)
+res = anova_oneway([s.to_numpy() for s in samples], use_var={{ ("equal" if hp.equal_var else "unequal")|py }}, welch_correction=True)
+F, p_value = float(res.statistic), float(res.pvalue)
+df_num, df_denom = float(res.df_num), float(res.df_denom)
+
+# 3. 효과크기 eta² = 그룹 간 제곱합 / 전체 제곱합 (그룹이 설명하는 변동 비율)
+grand = d[VALUE].mean()
+eta_squared = sum(len(s) * (s.mean() - grand) ** 2 for s in samples) / ((d[VALUE] - grand) ** 2).sum()
+print(f"F({df_num:.0f}, {df_denom:.2f}) = {F:.4f}, p-value = {p_value:.4g}, eta² = {eta_squared:.4f}")
+print("결론:", "귀무가설 기각 (적어도 한 그룹의 평균이 다름)" if p_value < ALPHA else "귀무가설 기각 못함")
+
+# 4. Tukey HSD 사후검정: 어느 그룹끼리 평균이 다른지 (여러 번 비교해도 전체 유의수준 유지)
+print("[진행 70%] Tukey 사후검정", flush=True)
+tukey = pairwise_tukeyhsd(d[VALUE], d[GROUP], alpha=ALPHA)
+posthoc = [
+    {"pair": f"{tukey.groupsunique[j]}-{tukey.groupsunique[i]}", "diff": float(tukey.meandiffs[k]),
+     "p_adj": float(tukey.pvalues[k]), "lower": float(tukey.confint[k][0]), "upper": float(tukey.confint[k][1]),
+     "reject": bool(tukey.reject[k])}
+    for k, (i, j) in enumerate(combinations(range(len(tukey.groupsunique)), 2))
+]
+print(pd.DataFrame(posthoc).round(4).to_string(index=False))
+{% if not hp.equal_var %}
+print("참고: Tukey HSD는 등분산을 가정합니다. 분산 차이가 크면 결과를 조심해서 해석하세요.")
+{% endif %}
+metrics = {"F": F, "df_num": df_num, "df_denom": df_denom, "p_value": p_value, "eta_squared": float(eta_squared)}
+{% else %}
+# 2. Mann-Whitney U 검정 (대립가설: {{ hp.alternative }}) -- 정규성 가정 없이 순위로 비교
+print("[진행 50%] Mann-Whitney U 검정", flush=True)
+res = stats.mannwhitneyu(a, b, alternative={{ hp.alternative|py }}, use_continuity=True, method="asymptotic")
+U, p_value = float(res.statistic), float(res.pvalue)
+
+# 3. 효과크기: 순위이연 상관 r = 2U/(n1·n2) - 1  (-1 ~ 1, 양수면 첫 그룹 값이 더 큰 쪽)
+rank_biserial = 2 * U / (len(a) * len(b)) - 1
+print(f"U = {U:.1f}, p-value = {p_value:.4g}, 순위이연 상관 = {rank_biserial:.4f}")
+print("결론:", "귀무가설 기각 (두 그룹 분포 위치가 다름)" if p_value < ALPHA else "귀무가설 기각 못함")
+posthoc = []
+metrics = {"U": U, "p_value": p_value, "rank_biserial": float(rank_biserial)}
+{% endif %}
+
+# 5. 시각화 -- 헤르메스 밖에서 직접 실행할 때 그림을 띄웁니다.
+if not os.environ.get("HERMES_RESULT"):
+    import matplotlib.pyplot as plt
+
+    plt.boxplot(samples, tick_labels=groups)
+    plt.ylabel(VALUE)
+    plt.title(f"{VALUE} by {GROUP}  (p = {p_value:.4g})")
+    plt.show()
+
+print("[진행 95%] 결과 정리", flush=True)
+# 6. 결과 정리
+result = {
+    "task": "test",
+    "metrics": metrics,
+    "test": {
+        "alpha": ALPHA,
+        "method": {{ ("anova" if algo.id == "anova" else "mannwhitney")|py }},
+{% if algo.id == "anova" %}
+        "equal_var": {{ hp.equal_var }},
+{% else %}
+        "alternative": {{ hp.alternative|py }},
+{% endif %}
+        "groups": groups,
+        "reject": bool(p_value < ALPHA),
+        "group_stats": [
+            {"group": g, "n": int(len(s)), "mean": float(s.mean()), "median": float(s.median()), "sd": float(s.std())}
+            for g, s in zip(groups, samples)
+        ],
+        "posthoc": posthoc,
+    },
+    "plots": {"groups": {g: s.head(2000).tolist() for g, s in zip(groups, samples)}},
+    "versions": {"python": sys.version.split()[0], "scipy": scipy.__version__,
+{% if algo.id == "anova" %}
+                 "statsmodels": statsmodels.__version__,
+{% endif %}
+                 },
+}
+{% include "python/_output.j2" %}

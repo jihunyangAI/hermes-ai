@@ -1,0 +1,65 @@
+{% include "r/_header.j2" %}
+ALPHA <- {{ hp.alpha }}
+
+# 1. 데이터 로드
+df <- read.csv({{ dataset_file|r }}, fileEncoding = {{ r_encoding|r }}, sep = {{ sep|r }},
+               check.names = FALSE, stringsAsFactors = FALSE, na.strings = c("", "#N/A", "#N/A N/A", "#NA", "-1.#IND", "-1.#QNAN", "-NaN", "-nan", "1.#IND", "1.#QNAN", "<NA>", "N/A", "NA", "NULL", "NaN", "None", "n/a", "nan", "null"))  # pandas와 같은 결측 토큰
+names(df) <- enc2utf8(names(df))
+df[] <- lapply(df, function(x) if (is.character(x)) enc2utf8(x) else x)  # 한글 문자열을 UTF-8로 통일
+VALUE <- {{ target|r }}  # 비교할 수치형 변수
+GROUP <- {{ group|r }}  # 그룹 변수
+
+d <- df[!is.na(df[[VALUE]]) & !is.na(df[[GROUP]]), c(VALUE, GROUP)]
+groups <- sort(unique(as.character(d[[GROUP]])), method = "radix")
+d[[GROUP]] <- factor(as.character(d[[GROUP]]), levels = groups)
+d[[VALUE]] <- as.numeric(d[[VALUE]])
+samples <- split(d[[VALUE]], d[[GROUP]])
+{% if algo.id == "anova" %}
+stopifnot("그룹이 2개 이상이어야 합니다" = length(groups) >= 2)
+{% else %}
+stopifnot("그룹 변수의 수준은 정확히 2개여야 합니다" = length(groups) == 2)
+a <- samples[[1]]
+b <- samples[[2]]
+{% endif %}
+print(data.frame(n = sapply(samples, length), mean = sapply(samples, mean), median = sapply(samples, median),
+                 sd = sapply(samples, sd)))
+
+{% if algo.id == "anova" %}
+# 2. {{ "일원분산분석 (F 검정)" if hp.equal_var else "Welch 일원분산분석 (등분산 가정 없음)" }}
+cat("[진행 40%] 분산분석\n"); flush.console()
+formula <- reformulate(paste0("`", GROUP, "`"), response = as.name(VALUE))
+res <- oneway.test(formula, data = d, var.equal = {{ hp.equal_var|r }})
+print(res)
+
+# 3. 효과크기 eta² = 그룹 간 제곱합 / 전체 제곱합
+fit <- aov(formula, data = d)
+ss <- summary(fit)[[1]][["Sum Sq"]]
+eta_squared <- ss[1] / sum(ss)
+cat("eta² =", round(eta_squared, 4), "\n")
+cat("결론:", if (res$p.value < ALPHA) "귀무가설 기각 (적어도 한 그룹의 평균이 다름)" else "귀무가설 기각 못함", "\n")
+
+# 4. Tukey HSD 사후검정: 어느 그룹끼리 평균이 다른지
+cat("[진행 70%] Tukey 사후검정\n"); flush.console()
+tukey <- TukeyHSD(fit, conf.level = 1 - ALPHA)[[1]]
+print(round(tukey, 4))
+{% if not hp.equal_var %}
+cat("참고: Tukey HSD는 등분산을 가정합니다. 분산 차이가 크면 결과를 조심해서 해석하세요.\n")
+{% endif %}
+p_value <- res$p.value
+{% else %}
+# 2. Mann-Whitney U 검정 (R에서는 wilcox.test, 대립가설: {{ hp.alternative }})
+cat("[진행 50%] Mann-Whitney U 검정\n"); flush.console()
+res <- wilcox.test(a, b, alternative = {{ {"two-sided": "two.sided", "less": "less", "greater": "greater"}[hp.alternative]|r }},
+                   exact = FALSE, correct = TRUE)  # 정규 근사 + 연속성 보정 (Python과 같은 방식)
+print(res)
+
+# 3. 효과크기: 순위이연 상관 r = 2U/(n1·n2) - 1
+U <- unname(res$statistic)
+rank_biserial <- 2 * U / (length(a) * length(b)) - 1
+cat("U =", U, " 순위이연 상관 =", round(rank_biserial, 4), "\n")
+cat("결론:", if (res$p.value < ALPHA) "귀무가설 기각 (두 그룹 분포 위치가 다름)" else "귀무가설 기각 못함", "\n")
+p_value <- res$p.value
+{% endif %}
+
+# 5. 시각화
+boxplot(samples, ylab = VALUE, main = sprintf("%s by %s (p = %.4g)", VALUE, GROUP, p_value))

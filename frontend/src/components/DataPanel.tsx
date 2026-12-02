@@ -23,6 +23,7 @@ interface Props {
   onSeed: (v: number) => void
   cvFolds: number
   onCvFolds: (v: number) => void
+  groupLevels: [number, number]
 }
 
 const KIND_BADGE: Record<Column['kind'], string> = {
@@ -114,11 +115,11 @@ export function DataPanel(p: Props) {
 
           {p.groupMode ? (
             <label className="field">
-              <span>그룹 변수 (수준 2개)</span>
+              <span>그룹 변수 ({p.groupLevels[0] === p.groupLevels[1] ? `수준 ${p.groupLevels[0]}개` : `수준 ${p.groupLevels[0]}~${p.groupLevels[1]}개`})</span>
               <select value={p.group ?? ''} onChange={(e) => p.onGroup(e.target.value)}>
                 <option value="">— 선택 —</option>
-                {cols.filter((c) => c.unique === 2 && c.name !== p.target).map((c) => (
-                  <option key={c.name} value={c.name}>{c.name}</option>
+                {cols.filter((c) => c.unique >= p.groupLevels[0] && c.unique <= p.groupLevels[1] && c.name !== p.target).map((c) => (
+                  <option key={c.name} value={c.name}>{c.name}{p.groupLevels[1] > 2 ? ` · ${c.unique}개 그룹` : ''}</option>
                 ))}
               </select>
             </label>

@@ -40,6 +40,21 @@ CASES = [
     ("mtcars", "ttest", "mpg", [], "am", {"equal_var": False}, "p_value"),
     ("mtcars", "ttest", "mpg", [], "am", {"equal_var": True, "alternative": "less"}, "p_value"),
     ("mtcars", "ols", "mpg", ["wt", "hp", "cyl"], None, {}, "r2"),
+    ("titanic", "lightgbm", "survived", TITANIC, None, FAST, "roc_auc"),
+    ("titanic", "svm", "survived", TITANIC, None, {}, "roc_auc"),
+    ("titanic", "knn", "survived", TITANIC, None, {"n_neighbors": 7}, "roc_auc"),
+    ("iris", "lightgbm", "species", IRIS, None, {**FAST, "min_child_samples": 5}, "accuracy"),
+    ("iris", "svm", "species", IRIS, None, {"kernel": "linear"}, "accuracy"),
+    ("iris", "knn", "species", IRIS, None, {"weights": "distance", "p": 1}, "accuracy"),
+    ("california_housing", "lightgbm", "median_house_value", HOUSING, None, FAST, "r2"),
+    ("california_housing", "knn", "median_house_value", HOUSING, None, {"n_neighbors": 10}, "r2"),
+    ("mtcars", "svm", "mpg", ["wt", "hp", "cyl"], None, {"C": 10.0}, "rmse"),
+    ("mtcars", "lightgbm", "mpg", ["wt", "hp", "cyl"], None, {**FAST, "min_child_samples": 3}, "r2"),
+    ("mtcars", "anova", "mpg", [], "cyl", {}, "eta_squared"),
+    ("mtcars", "anova", "mpg", [], "cyl", {"equal_var": False}, "F"),
+    ("iris", "anova", "sepal_width", [], "species", {"alpha": 0.01}, "p_value"),
+    ("mtcars", "mannwhitney", "mpg", [], "am", {}, "U"),
+    ("mtcars", "mannwhitney", "hp", [], "vs", {"alternative": "greater"}, "rank_biserial"),
 ]
 
 
@@ -53,7 +68,7 @@ def test_health_and_registry():
     assert client.get("/api/health").json()["status"] == "ok"
     parts = client.get("/api/registry").json()["parts"]
     assert {p["id"] for p in parts} == {"statistics", "machine_learning"}
-    assert sum(len(p["algorithms"]) for p in parts) == 6
+    assert sum(len(p["algorithms"]) for p in parts) == 11
 
 
 def test_profile_titanic():
@@ -97,7 +112,7 @@ def test_experiment_python_and_r(example, algo, target, features, group, hp, met
     assert all(m["r"] is not None or m["python"] is None for m in cmp_["metrics"]), cmp_["metrics"]  # 단측 CI의 -inf는 양쪽 다 None
     if exp["part"] == "statistics":  # 통계 모델은 같은 데이터면 결과가 같아야 한다
         assert cmp_["verdict"]["level"] == "match", cmp_
-        if algo != "ttest":
+        if algo in ("ols", "logit"):
             assert cmp_["coefficients"] and all(c["r"] is not None for c in cmp_["coefficients"])
     assert client.get(f"/api/experiments/{exp['id']}").json()["r_run"]["status"] == "success"
 
@@ -129,6 +144,19 @@ def test_ttest_group_must_have_two_levels():
     r = client.post("/api/experiments", json={"dataset_id": ds, "algorithm_id": "ttest", "target": "mpg",
                                               "group": "cyl"})
     assert r.status_code == 400 and "2개" in r.json()["detail"]
+    r = client.post("/api/experiments", json={"dataset_id": ds, "algorithm_id": "mannwhitney", "target": "mpg", "group": "gear"})
+    assert r.status_code == 400 and "정확히 2개" in r.json()["detail"]
+    r = client.post("/api/experiments", json={"dataset_id": ds, "algorithm_id": "anova", "target": "mpg", "group": "carb"})
+    assert r.status_code == 400 and "2개 이상 필요" in r.json()["detail"]  # carb=6, 8은 1대씩
+
+
+def test_anova_posthoc_and_hermes():
+    ds = _load("mtcars")
+    exp = client.post("/api/experiments", json={"dataset_id": ds, "algorithm_id": "anova", "target": "mpg", "group": "cyl"}).json()
+    t = exp["result"]["test"]
+    assert exp["status"] == "success" and t["reject"] and len(t["posthoc"]) == 3
+    assert any("Tukey" in p for p in exp["hermes"]["points"])
+    assert exp["result"]["metrics"]["eta_squared"] > 0.7
 
 
 def test_upload_cp949_semicolon(tmp_path):
@@ -187,13 +215,12 @@ def test_inf_column_profile(tmp_path):
     assert col["stats"]["max"] == 29  # inf 제외
 
 
-def test_nan_metrics_do_not_crash(tmp_path):
-    # 그룹 하나에 1행뿐 -> 분산 NaN -> Cohen's d NaN. 해설 실패해도 실험은 저장되어야 한다
+def test_singleton_group_rejected(tmp_path):
+    # 그룹 하나에 1행뿐이면 분산을 구할 수 없으므로 실행 전에 막는다
     rows = ["v,g"] + [f"{i},A" for i in range(20)] + ["5,B"]
     ds = _upload(tmp_path, "nan.csv", "\n".join(rows))["profile"]["dataset"]
     r = client.post("/api/experiments", json={"dataset_id": ds["id"], "algorithm_id": "ttest", "target": "v", "group": "g"})
-    assert r.status_code == 200, r.text
-    assert r.json()["hermes"]["points"]
+    assert r.status_code == 400 and "'B'의 값이 1개뿐" in r.json()["detail"], r.text
 
 
 def test_singleton_class_rejected(tmp_path):

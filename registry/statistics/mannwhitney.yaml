@@ -1,0 +1,27 @@
+id: mannwhitney
+part: statistics
+name: Mann-Whitney U 검정
+order: 5
+tasks: [test]
+input_mode: group      # 타겟(수치형) + 2수준 그룹 변수
+description: 정규분포를 가정하지 않고 두 그룹의 값 크기(순위)가 다른지 검정합니다. 표본이 작거나 이상치가 많을 때 t-검정 대신 씁니다.
+template: groups
+hyperparameters:
+  - key: alternative
+    label: 대립가설
+    type: enum
+    options: [two-sided, less, greater]
+    default: two-sided
+    help: "less/greater: 첫 번째 그룹 값이 두 번째보다 작은/큰 쪽으로 치우침"
+  - key: alpha
+    label: 유의수준
+    type: float
+    widget: slider
+    default: 0.05
+    min: 0.01
+    max: 0.1
+    step: 0.01
+references:
+  - { type: paper, title: "On a Test of Whether one of Two Random Variables is Stochastically Larger than the Other", authors: "H. B. Mann, D. R. Whitney", year: 1947, doi: "10.1214/aoms/1177730491" }
+  - { type: doc, title: "scipy.stats.mannwhitneyu", url: "https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats.mannwhitneyu.html" }
+  - { type: doc, title: "R wilcox.test", url: "https://stat.ethz.ch/R-manual/R-devel/library/stats/html/wilcox.test.html" }

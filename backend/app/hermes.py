@@ -58,17 +58,27 @@ def _ml_points(algo_id: str, task: str, r: dict, hp: dict) -> tuple[list[str], l
         gap = tm.get("r2", r2) - r2
     if gap > 0.1:
         points.append(f"학습 성능이 테스트보다 {gap * 100:.0f}%p 높습니다 → 과적합 신호입니다.")
+        if algo_id == "lightgbm":
+            sugg.append(f"잎 수를 {max(4, int(hp.get('num_leaves', 31)) // 2)} 정도로 줄이거나 잎 최소 샘플 수를 늘려 보세요.")
+        if algo_id == "svm":
+            sugg.append("규제 강도 C를 낮추거나(예: 0.1~1) gamma를 줄여 경계를 부드럽게 해 보세요.")
+        if algo_id == "knn":
+            sugg.append(f"이웃 수 k를 {int(hp.get('n_neighbors', 5)) * 2} 정도로 늘려 보세요.")
         if algo_id in ("decision_tree", "xgboost"):
             sugg.append(f"최대 깊이를 {max(2, int(hp.get('max_depth', 6)) - 2)} 정도로 낮춰 보세요.")
         if algo_id == "random_forest":
             sugg.append("리프 최소 샘플 수를 5~10으로 늘리거나 최대 깊이를 제한해 보세요.")
         if algo_id == "xgboost":
             sugg.append("학습률을 낮추고(예: 0.05) 행·열 샘플링 비율을 0.8로 줄여 보세요.")
+    if algo_id == "lightgbm" and (r.get("n_train") or 0) < 4 * int(hp.get("min_child_samples", 20)):
+        points.append(f"학습 행이 {r.get('n_train')}개뿐이라 잎 최소 샘플 수({hp.get('min_child_samples')}) 때문에 트리가 거의 자라지 못합니다.")
+        sugg.insert(0, "잎 최소 샘플 수를 3~5로 낮추거나, 작은 데이터에는 랜덤포레스트·선형 모델을 써 보세요.")
     fi = r.get("feature_importance") or []
     if fi:
         top = ", ".join(f"`{f['feature']}`" for f in fi[:3])
         points.append(f"예측에 가장 크게 기여한 변수: {top}")
-    nxt = {"decision_tree": "랜덤포레스트", "random_forest": "XGBoost", "xgboost": "랜덤포레스트"}[algo_id]
+    nxt = {"decision_tree": "랜덤포레스트", "random_forest": "XGBoost", "xgboost": "LightGBM", "lightgbm": "XGBoost",
+           "svm": "랜덤포레스트", "knn": "SVM"}.get(algo_id, "랜덤포레스트")
     sugg.append(f"같은 설정으로 {nxt}와(과) 비교해 보세요. 실험 비교 탭에서 나란히 볼 수 있습니다.")
     return points, sugg
 
@@ -121,7 +131,49 @@ def _ttest_points(r: dict) -> tuple[list[str], list[str]]:
     return points, sugg
 
 
-MAIN_METRIC = {"classification": ("roc_auc", "accuracy"), "regression": ("r2",)}
+def _anova_points(r: dict, hp: dict) -> tuple[list[str], list[str]]:
+    t, m = r["test"], r["metrics"]
+    stats = sorted(t["group_stats"], key=lambda g: -g["mean"])
+    eta = m["eta_squared"]
+    size = "큰" if eta >= 0.14 else "중간" if eta >= 0.06 else "작은" if eta >= 0.01 else "매우 작은"
+    name = "F 검정" if hp.get("equal_var", True) else "Welch ANOVA"
+    points = [
+        f"그룹 {len(stats)}개 평균: " + ", ".join(f"`{g['group']}` {g['mean']:.4g} (n={g['n']})" for g in stats[:6]),
+        f"{name}: F({m['df_num']:.0f}, {m['df_denom']:.1f}) = {m['F']:.3f}, p = {m['p_value']:.4g} → "
+        + ("적어도 한 그룹의 평균이 다르다고 볼 수 있습니다." if t["reject"] else "그룹 평균이 다르다고 말할 근거가 부족합니다."),
+        f"효과크기 eta² = {eta:.3f} ({size} 효과): 그룹이 `{r.get('value_name', '값')}` 변동의 {_pct(eta)}를 설명합니다."
+        if r.get("value_name") else f"효과크기 eta² = {eta:.3f} ({size} 효과): 그룹이 전체 변동의 {_pct(eta)}를 설명합니다.",
+    ]
+    sig = [p for p in t.get("posthoc") or [] if p["p_adj"] < t["alpha"]]
+    if t["reject"] and sig:
+        points.append("Tukey 사후검정에서 차이가 유의한 쌍: " + ", ".join(f"`{p['pair']}` (차이 {p['diff']:+.4g}, " + ("p < 1e-12)" if p['p_adj'] < 1e-12 else f"p={p['p_adj']:.3g})") for p in sig[:5]))
+    elif t["reject"]:
+        points.append("전체 검정은 유의하지만 Tukey 사후검정에서 유의한 쌍은 없습니다 (차이가 여러 그룹에 고르게 퍼져 있음).")
+    sugg = []
+    sds = [g["sd"] for g in stats if g["sd"]]
+    if hp.get("equal_var", True) and sds and max(sds) / min(sds) > 2:
+        sugg.append("그룹 표준편차가 2배 넘게 차이 납니다. 등분산 가정을 끄고 Welch ANOVA로 다시 확인해 보세요.")
+    if min(g["n"] for g in stats) < 15:
+        sugg.append("작은 그룹이 있습니다. 정규성이 의심되면 순위 기반 검정(Kruskal-Wallis)도 고려하세요.")
+    return points, sugg
+
+
+def _mwu_points(r: dict) -> tuple[list[str], list[str]]:
+    t, m = r["test"], r["metrics"]
+    g1, g2 = t["group_stats"]
+    rb = m["rank_biserial"]
+    size = "큰" if abs(rb) >= 0.5 else "중간" if abs(rb) >= 0.3 else "작은" if abs(rb) >= 0.1 else "매우 작은"
+    points = [
+        f"`{g1['group']}` 중앙값 {g1['median']:.4g} (n={g1['n']}) vs `{g2['group']}` 중앙값 {g2['median']:.4g} (n={g2['n']})",
+        f"U = {m['U']:.1f}, p = {m['p_value']:.4g} → "
+        + ("두 그룹 값의 크기(순위)가 다르다고 볼 수 있습니다." if t["reject"] else "두 그룹 값의 크기가 다르다고 말할 근거가 부족합니다."),
+        f"효과크기 순위이연 상관 = {rb:+.3f} ({size} 효과). "
+        + (f"`{g1['group']}` 쪽 값이 더 큰 경향입니다." if rb > 0 else f"`{g2['group']}` 쪽 값이 더 큰 경향입니다." if rb < 0 else ""),
+    ]
+    return points, ["정규분포에 가깝다면 평균을 비교하는 t-검정과 결과를 나란히 비교해 보세요."]
+
+
+MAIN_METRIC ={"classification": ("roc_auc", "accuracy"), "regression": ("r2",)}
 
 
 def _cv_points(task: str, r: dict) -> tuple[list[str], list[str]]:
@@ -157,12 +209,16 @@ def explain(spec, result: dict) -> dict:
     a = spec.algo["id"]
     if a == "ttest":
         points, sugg = _ttest_points(result)
+    elif a == "anova":
+        points, sugg = _anova_points({**result, "value_name": spec.target}, spec.hyperparams)
+    elif a == "mannwhitney":
+        points, sugg = _mwu_points(result)
     elif a in ("ols", "logit"):
         points, sugg = _glm_points(a, result, spec.hyperparams)
     else:
         points, sugg = _ml_points(a, spec.task, result, spec.hyperparams)
     cp, cs = _cv_points(spec.task, result)
-    if not result.get("cv") and a != "ttest" and (result.get("n_train") or 0) + (result.get("n_test") or 0) < 2000:
+    if not result.get("cv") and spec.task != "test" and (result.get("n_train") or 0) + (result.get("n_test") or 0) < 2000:
         cs = ["데이터가 많지 않아 테스트 점수가 분할 운에 흔들릴 수 있습니다. 교차검증(5겹)을 켜고 다시 실행해 확인해 보세요."]
     return {"points": spec.warnings + points + cp, "suggestions": cs + sugg}
 

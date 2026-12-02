@@ -1,0 +1,37 @@
+id: knn
+part: machine_learning
+name: K-최근접 이웃 (KNN)
+order: 6
+tasks: [regression, classification]
+description: 가장 가까운 k개 이웃의 다수결(분류)·평균(회귀)으로 예측합니다. 수치형 피처는 표준화해서 거리를 잽니다.
+template: ml
+hyperparameters:
+  - key: n_neighbors
+    label: 이웃 수 k
+    type: int
+    widget: slider
+    default: 5
+    min: 1
+    max: 100
+    step: 1
+    help: 작으면 잡음에 민감(과적합), 크면 경계가 뭉툭해집니다.
+    map: { python: n_neighbors, r: k }
+  - key: weights
+    label: 이웃 가중치
+    type: enum
+    options: [uniform, distance]
+    default: uniform
+    help: "distance: 가까운 이웃일수록 더 큰 표를 줍니다."
+    map: { python: weights, r: kernel }
+  - key: p
+    label: 거리 (1 = 맨해튼, 2 = 유클리드)
+    type: int
+    widget: number
+    default: 2
+    min: 1
+    max: 2
+    map: { python: p, r: distance }
+references:
+  - { type: paper, title: "Nearest neighbor pattern classification", authors: "T. Cover, P. Hart", year: 1967, doi: "10.1109/TIT.1967.1053964" }
+  - { type: doc, title: "scikit-learn Nearest Neighbors", url: "https://scikit-learn.org/stable/modules/neighbors.html" }
+  - { type: doc, title: "kknn (R)", url: "https://cran.r-project.org/package=kknn" }

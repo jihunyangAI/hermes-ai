@@ -1,0 +1,83 @@
+id: lightgbm
+part: machine_learning
+name: LightGBM
+order: 4
+tasks: [regression, classification]
+description: 잎 단위로 트리를 키우는 빠른 그래디언트 부스팅. 큰 데이터에서 XGBoost보다 빠른 경우가 많습니다.
+template: ml
+hyperparameters:
+  - key: n_estimators
+    label: 부스팅 라운드 수
+    type: int
+    widget: slider
+    default: 300
+    min: 10
+    max: 2000
+    step: 10
+    map: { python: n_estimators, r: nrounds }
+  - key: learning_rate
+    label: 학습률
+    type: float
+    widget: slider
+    default: 0.05
+    min: 0.005
+    max: 0.5
+    step: 0.005
+    help: 작을수록 천천히 안정적으로 학습합니다 (라운드 수를 늘려야 함).
+    map: { python: learning_rate, r: learning_rate }
+  - key: num_leaves
+    label: 트리당 최대 잎 수
+    type: int
+    widget: slider
+    default: 31
+    min: 2
+    max: 256
+    step: 1
+    help: LightGBM의 핵심 복잡도 조절값입니다. 크면 과적합 위험이 커집니다.
+    map: { python: num_leaves, r: num_leaves }
+  - key: max_depth
+    label: 최대 깊이 (0 = 제한 없음)
+    type: int
+    widget: slider
+    default: 0
+    min: 0
+    max: 30
+    step: 1
+    map: { python: max_depth, r: max_depth }
+  - key: min_child_samples
+    label: 잎 최소 샘플 수
+    type: int
+    widget: number
+    default: 20
+    min: 1
+    max: 500
+    map: { python: min_child_samples, r: min_data_in_leaf }
+  - key: subsample
+    label: 행 샘플링 비율
+    type: float
+    widget: slider
+    default: 1.0
+    min: 0.3
+    max: 1.0
+    step: 0.05
+    map: { python: subsample, r: bagging_fraction }
+  - key: colsample_bytree
+    label: 열 샘플링 비율
+    type: float
+    widget: slider
+    default: 1.0
+    min: 0.3
+    max: 1.0
+    step: 0.05
+    map: { python: colsample_bytree, r: feature_fraction }
+  - key: reg_lambda
+    label: L2 규제 (lambda)
+    type: float
+    widget: number
+    default: 0.0
+    min: 0.0
+    max: 100.0
+    map: { python: reg_lambda, r: lambda_l2 }
+references:
+  - { type: paper, title: "LightGBM: A Highly Efficient Gradient Boosting Decision Tree", authors: "G. Ke et al.", year: 2017, url: "https://papers.nips.cc/paper/6907-lightgbm-a-highly-efficient-gradient-boosting-decision-tree" }
+  - { type: doc, title: "LightGBM 문서", url: "https://lightgbm.readthedocs.io/" }

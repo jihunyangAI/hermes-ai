@@ -297,7 +297,7 @@ export default function App() {
           target={target} onTarget={changeTarget} task={task} onTask={setTask}
           groupMode={groupMode} group={group} onGroup={setGroup}
           features={features} onFeatures={setFeatures}
-          testSize={testSize} onTestSize={setTestSize} seed={seed} onSeed={setSeed} cvFolds={cvFolds} onCvFolds={setCvFolds}
+          testSize={testSize} onTestSize={setTestSize} seed={seed} onSeed={setSeed} cvFolds={cvFolds} onCvFolds={setCvFolds} groupLevels={algo?.group_levels ?? [2, 2]}
         />
         <ModelPanel
           parts={parts} partId={partId} onPart={setPartId} algoId={algoId} onAlgo={selectAlgo}

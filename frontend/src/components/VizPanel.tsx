@@ -211,7 +211,7 @@ function ModelViz({ exp }: { exp: Experiment }) {
           type: 'box', y: v, name: `${exp.group_col} = ${g}`, boxpoints: 'all', jitter: 0.4, pointpos: 0,
           marker: { color: PALETTE[i], size: 5, opacity: 0.6 }, boxmean: true,
         }))} layout={{ yaxis: { title: { text: exp.target } }, showlegend: false }} />
-        <p className="muted">상자 안 점선 = 평균. {t.reject ? '두 그룹의 평균 차이가 유의합니다.' : '유의한 차이가 없습니다.'}</p>
+        <p className="muted">상자 안 점선 = 평균. {t.reject ? (t.method === 'mannwhitney' ? '두 그룹 값의 크기(순위) 차이가 유의합니다.' : t.groups.length > 2 ? '그룹 평균 사이에 유의한 차이가 있습니다.' : '두 그룹의 평균 차이가 유의합니다.') : '유의한 차이가 없습니다.'}</p>
       </div>,
     )
   }

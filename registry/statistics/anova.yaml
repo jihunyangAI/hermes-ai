@@ -1,0 +1,27 @@
+id: anova
+part: statistics
+name: 일원분산분석 (ANOVA)
+order: 4
+tasks: [test]
+input_mode: group      # 타겟(수치형) + 2수준 이상 그룹 변수
+group_levels: [2, 20]
+description: 세 그룹 이상의 평균이 모두 같은지 검정합니다. 차이가 있으면 Tukey 사후검정으로 어느 그룹끼리 다른지 봅니다.
+template: groups
+hyperparameters:
+  - key: equal_var
+    label: 등분산 가정
+    type: bool
+    default: true
+    help: 켜면 고전적 ANOVA(F 검정), 끄면 Welch ANOVA(분산이 달라도 됨)입니다.
+  - key: alpha
+    label: 유의수준
+    type: float
+    widget: slider
+    default: 0.05
+    min: 0.01
+    max: 0.1
+    step: 0.01
+references:
+  - { type: doc, title: "statsmodels anova_oneway", url: "https://www.statsmodels.org/stable/generated/statsmodels.stats.oneway.anova_oneway.html" }
+  - { type: doc, title: "R oneway.test / TukeyHSD", url: "https://stat.ethz.ch/R-manual/R-devel/library/stats/html/oneway.test.html" }
+  - { type: paper, title: "Comparing Individual Means in the Analysis of Variance", authors: "J. W. Tukey", year: 1949, doi: "10.2307/3001913" }

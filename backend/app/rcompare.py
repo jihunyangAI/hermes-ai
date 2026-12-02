@@ -4,7 +4,9 @@ import math
 import re
 
 LABEL = {"accuracy": "정확도", "f1_macro": "F1 (macro)", "roc_auc": "ROC AUC", "rmse": "RMSE", "mae": "MAE",
-         "r2": "R²", "t": "t 통계량", "df": "자유도", "p_value": "p-value", "cohens_d": "Cohen's d"}
+         "r2": "R²", "t": "t 통계량", "df": "자유도", "p_value": "p-value", "cohens_d": "Cohen's d",
+         "F": "F 통계량", "df_num": "자유도 (분자)", "df_denom": "자유도 (분모)", "eta_squared": "eta²",
+         "U": "U 통계량", "rank_biserial": "순위이연 상관"}
 
 
 def _num(v) -> float | None:
@@ -50,10 +52,13 @@ def compare(algo: dict, py: dict, r: dict, same_split: bool) -> dict:
             coefs.append(row)
 
     extra = []
-    if py.get("test") and r.get("test"):
-        lo_py, hi_py = py["test"]["ci"]
-        lo_r, hi_r = r["test"]["ci"]
-        extra = [_row("ci_low", "신뢰구간 하한", lo_py, lo_r), _row("ci_high", "신뢰구간 상한", hi_py, hi_r)]
+    pt, rt = py.get("test") or {}, r.get("test") or {}
+    if pt.get("ci") and rt.get("ci"):
+        extra = [_row("ci_low", "신뢰구간 하한", pt["ci"][0], rt["ci"][0]), _row("ci_high", "신뢰구간 상한", pt["ci"][1], rt["ci"][1])]
+    r_post = {x["pair"]: x for x in rt.get("posthoc") or []}
+    for x in pt.get("posthoc") or []:  # Tukey 사후검정: 같은 쌍끼리
+        if x["pair"] in r_post:
+            extra.append(_row(f"tukey_{x['pair']}", f"Tukey p ({x['pair']})", x["p_adj"], r_post[x["pair"]]["p_adj"]))
 
     cv = []
     if py.get("cv") and r.get("cv"):
@@ -97,8 +102,8 @@ def _verdict(algo: dict, metrics: list[dict], coefs: list[dict], same_split: boo
     if not same_split:
         points.append("이 실험은 Python의 테스트 행 정보가 없어 R이 자체 난수로 데이터를 나눴습니다. "
                       "다시 실행한 실험에서 비교하면 같은 테스트 행으로 비교됩니다.")
-    elif algo["id"] == "ttest":
-        points.append("t-검정은 전체 데이터를 그대로 쓰므로 두 결과가 같아야 정상입니다.")
+    elif algo["input_mode"] == "group":
+        points.append("가설검정은 전체 데이터를 그대로 쓰므로 두 결과가 같아야 정상입니다.")
     else:
         points.append("두 언어 모두 **같은 학습/테스트 행**으로 실행했습니다.")
     if not exact and same_split:
@@ -111,6 +116,9 @@ def _verdict(algo: dict, metrics: list[dict], coefs: list[dict], same_split: boo
                 "random_forest": "랜덤포레스트는 난수 생성기가 언어마다 달라 같은 시드라도 다른 숲이 만들어집니다. "
                                  "또한 Python은 범주형을 원-핫으로, R(ranger)은 범주 그대로 다룹니다.",
                 "xgboost": "XGBoost는 같은 라이브러리지만 행·열 샘플링 난수와 범주형 처리 방식(원-핫 vs 범주형 지원)이 달라 차이가 생깁니다.",
+                "lightgbm": "LightGBM은 같은 라이브러리지만 Python은 범주형을 모든 수준으로, R은 첫 수준을 뺀 원-핫으로 넣어 분할이 조금 달라질 수 있습니다.",
+                "svm": "SVM은 같은 libsvm 엔진이지만 R(e1071)은 원-핫 변수까지 표준화하고, 확률은 내부 교차검증으로 보정해 AUC가 조금 다를 수 있습니다.",
+                "knn": "KNN은 R(kknn)이 원-핫 변수까지 표준화하고 거리가 같은 이웃을 다르게 처리해, 범주형 피처가 있으면 이웃이 조금 달라집니다.",
             }.get(algo["id"], "구현 라이브러리가 달라 약간의 차이가 생길 수 있습니다."))
             cv_gaps = [abs(m["diff"]) for m in metrics if m["diff"] is not None
                        and m["key"] in ("cv_accuracy", "cv_roc_auc", "cv_r2", "cv_f1_macro")]

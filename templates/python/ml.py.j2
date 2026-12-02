@@ -11,7 +11,7 @@ from sklearn.compose import ColumnTransformer
 from sklearn.impute import SimpleImputer
 from sklearn.model_selection import train_test_split
 from sklearn.pipeline import Pipeline
-from sklearn.preprocessing import OneHotEncoder
+from sklearn.preprocessing import OneHotEncoder{{ ", StandardScaler" if scaled }}
 {% if algo.id == "decision_tree" %}
 from sklearn.tree import {{ "DecisionTreeClassifier" if is_clf else "DecisionTreeRegressor" }}
 {% elif algo.id == "random_forest" %}
@@ -19,6 +19,18 @@ from sklearn.ensemble import {{ "RandomForestClassifier" if is_clf else "RandomF
 {% elif algo.id == "xgboost" %}
 import xgboost
 from xgboost import {{ "XGBClassifier" if is_clf else "XGBRegressor" }}
+{% elif algo.id == "lightgbm" %}
+import lightgbm
+from lightgbm import {{ "LGBMClassifier" if is_clf else "LGBMRegressor" }}
+{% elif algo.id == "svm" %}
+{% if not is_clf %}
+from sklearn.compose import TransformedTargetRegressor
+{% endif %}
+from sklearn.inspection import permutation_importance
+from sklearn.svm import {{ "SVC" if is_clf else "SVR" }}
+{% elif algo.id == "knn" %}
+from sklearn.inspection import permutation_importance
+from sklearn.neighbors import {{ "KNeighborsClassifier" if is_clf else "KNeighborsRegressor" }}
 {% endif %}
 
 SEED = {{ seed }}
@@ -35,13 +47,17 @@ y = df[TARGET].astype(str).map({c: i for i, c in enumerate(classes)})
 y = df[TARGET].astype(float)
 {% endif %}
 
-# 2. 전처리: 수치형 = 중앙값으로 결측 대체 / 범주형 = 최빈값 대체 + 원-핫 인코딩
+# 2. 전처리: 수치형 = 중앙값으로 결측 대체{{ " + 표준화(평균 0, 표준편차 1 -- 거리·여백 기반 모델에 필요)" if scaled }} / 범주형 = 최빈값 대체 + 원-핫 인코딩
 num_cols = X.select_dtypes(include=["number", "bool"]).columns.tolist()
 cat_cols = [c for c in FEATURES if c not in num_cols]
 X = X.astype({c: float for c in num_cols} | {c: object for c in cat_cols})
 preprocess = ColumnTransformer(
     [
+{% if scaled %}
+        ("num", Pipeline([("impute", SimpleImputer(strategy="median")), ("scale", StandardScaler())]), num_cols),
+{% else %}
         ("num", SimpleImputer(strategy="median"), num_cols),
+{% endif %}
         ("cat", Pipeline([
             ("impute", SimpleImputer(strategy="most_frequent")),
             ("onehot", OneHotEncoder(handle_unknown="ignore")),
@@ -89,6 +105,50 @@ estimator = {{ "XGBClassifier" if is_clf else "XGBRegressor" }}(
     tree_method="hist",
     n_jobs=-1,
     random_state=SEED,
+)
+{% elif algo.id == "lightgbm" %}
+estimator = {{ "LGBMClassifier" if is_clf else "LGBMRegressor" }}(
+    n_estimators={{ hp.n_estimators }},
+    learning_rate={{ hp.learning_rate }},
+    num_leaves={{ hp.num_leaves }},
+    max_depth={{ -1 if hp.max_depth == 0 else hp.max_depth }},  # -1 = 제한 없음
+    min_child_samples={{ hp.min_child_samples }},
+    subsample={{ hp.subsample }},
+    subsample_freq={{ 1 if hp.subsample < 1 else 0 }},  # 행 샘플링을 매 라운드 적용
+    colsample_bytree={{ hp.colsample_bytree }},
+    reg_lambda={{ hp.reg_lambda }},
+    importance_type="gain",
+    n_jobs=-1,
+    random_state=SEED,
+    verbose=-1,
+)
+{% elif algo.id == "svm" %}
+{% if is_clf %}
+estimator = SVC(
+    C={{ hp.C }},
+    kernel={{ hp.kernel|py }},
+    gamma={{ '"auto"' if hp.gamma == 0 else hp.gamma }},  # "auto" = 1 / 피처 수
+    probability=True,  # ROC-AUC 계산용 확률 (내부 교차검증으로 보정)
+    random_state=SEED,
+)
+{% else %}
+# 타겟도 표준화해 학습하고 예측은 원래 단위로 되돌린다 (epsilon은 타겟 표준편차 단위)
+estimator = TransformedTargetRegressor(
+    regressor=SVR(
+        C={{ hp.C }},
+        kernel={{ hp.kernel|py }},
+        gamma={{ '"auto"' if hp.gamma == 0 else hp.gamma }},  # "auto" = 1 / 피처 수
+        epsilon={{ hp.epsilon }},
+    ),
+    transformer=StandardScaler(),
+)
+{% endif %}
+{% elif algo.id == "knn" %}
+estimator = {{ "KNeighborsClassifier" if is_clf else "KNeighborsRegressor" }}(
+    n_neighbors={{ hp.n_neighbors }},
+    weights={{ hp.weights|py }},
+    p={{ hp.p }},  # 1 = 맨해튼, 2 = 유클리드 거리
+    n_jobs=-1,
 )
 {% endif %}
 model = Pipeline([("preprocess", preprocess), ("model", estimator)])
@@ -140,10 +200,19 @@ print("[학습 성능]")
 for k, v in train_scores.items():
     print(f"  {k:>9}: {v:.4f}")
 
+{% if permutation %}
+# 7. 변수 중요도 (순열 중요도: 테스트 데이터에서 변수 하나를 섞었을 때 점수가 얼마나 떨어지는지)
+#    {{ algo.name }}은(는) 모델 자체의 중요도가 없어 이 방법을 씁니다.
+pi = permutation_importance(model, X_test, y_test, n_repeats=5, random_state=SEED, n_jobs=-1)
+importance = pd.Series(pi.importances_mean, index=FEATURES).sort_values(ascending=False)
+{% else %}
 # 7. 변수 중요도
 feature_names = model.named_steps["preprocess"].get_feature_names_out()
 importance = pd.Series(model.named_steps["model"].feature_importances_, index=feature_names)
+if importance.sum() > 0:
+    importance = importance / importance.sum()  # 합이 1이 되도록
 importance = importance.sort_values(ascending=False)
+{% endif %}
 print("[변수 중요도 상위 10]")
 print(importance.head(10).round(4).to_string())
 {% if cv_folds %}
@@ -161,7 +230,8 @@ if not os.environ.get("HERMES_RESULT"):
     import matplotlib.pyplot as plt
 
     fig, axes = plt.subplots(1, 2, figsize=(12, 5))
-    importance.head(15)[::-1].plot.barh(ax=axes[0], title="Feature importance")
+    if importance.abs().sum() > 0:
+        importance.head(15)[::-1].plot.barh(ax=axes[0], title="Feature importance")
 {% if is_clf %}
     metrics.ConfusionMatrixDisplay.from_predictions(
         y_test, pred, display_labels=classes, ax=axes[1], colorbar=False)
@@ -195,6 +265,8 @@ result = {
         "pandas": pd.__version__,
 {% if algo.id == "xgboost" %}
         "xgboost": xgboost.__version__,
+{% elif algo.id == "lightgbm" %}
+        "lightgbm": lightgbm.__version__,
 {% endif %}
     },
 }

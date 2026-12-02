@@ -33,8 +33,8 @@ npm run build    :: 설치 파일 → desktop\src-tauri\target\release\bundle\ns
 | 영역 | 내용 |
 |---|---|
 | 데이터 | CSV 업로드(UTF-8/CP949, `,` `;` 탭 자동 감지), 예제 4종(Titanic, Iris, California Housing, mtcars), 타겟·피처 선택, 회귀/분류 자동 판별 |
-| 통계 파트 | 선형회귀(OLS, 강건 표준오차), 로지스틱 회귀(logit/probit), 독립표본 t-검정(Welch/Student) |
-| 머신러닝 파트 | 의사결정나무, 랜덤포레스트, XGBoost (회귀·분류) |
+| 통계 파트 | 선형회귀(OLS, 강건 표준오차), 로지스틱 회귀(logit/probit), 독립표본 t-검정(Welch/Student), 일원분산분석(F/Welch + Tukey 사후검정), Mann-Whitney U |
+| 머신러닝 파트 | 의사결정나무, 랜덤포레스트, XGBoost, LightGBM, SVM, KNN (회귀·분류) |
 | 제어판 | `registry/*.yaml` 정의에서 하이퍼파라미터 위젯 자동 생성, 범위 검증 |
 | 코드 | 실행 전 미리보기, 실행된 Python 코드 + 대응 R 코드(rpart/ranger/xgboost/lm/glm/t.test), 복사·다운로드 |
 | 교차검증 | 3·5·10겹 (분류는 층화) — 조각별 점수, 평균 ± 표준편차, 한 번 나눈 테스트 점수가 운이었는지 판정. Python·R 코드 모두 생성 |
@@ -70,4 +70,4 @@ uv run pytest -q
 
 ## 다음 단계 (plan.md 13장)
 - 환경 점검 화면(R·Claude Code 안내), 실행 자원 제한·진행 표시, 코드 서명·자동 업데이트
-- 알고리즘 확대, 레퍼런스를 실험에 저장
+- 하이퍼파라미터 자동 탐색, 레퍼런스를 실험에 저장, 나머지 알고리즘

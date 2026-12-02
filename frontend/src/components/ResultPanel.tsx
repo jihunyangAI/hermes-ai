@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import type { Algorithm, ChatAction, ChatRequest, Experiment, RRun } from '../api'
+import type { Algorithm, ChatAction, ChatRequest, Experiment, ExperimentResult, RRun } from '../api'
 import { METRIC_LABEL, api, fmt } from '../api'
 import { highlight } from '../highlight'
 import { ChatPanel } from './ChatPanel'
@@ -115,13 +115,7 @@ function Summary({ exp }: { exp: Experiment | null }) {
 
       {r.cv && <CvTable cv={r.cv} test={r.metrics} />}
 
-      {r.test && (
-        <table className="tbl">
-          <thead><tr><th>그룹</th><th>n</th><th>평균</th><th>표준편차</th></tr></thead>
-          <tbody>{r.test.group_stats.map((g) => <tr key={g.group}><td>{g.group}</td><td>{g.n}</td><td>{fmt(g.mean)}</td><td>{fmt(g.sd)}</td></tr>)}</tbody>
-          <tfoot><tr><td colSpan={4}>평균 차이 {Math.round((1 - r.test.alpha) * 100)}% 신뢰구간 [{fmt(r.test.ci[0])}, {fmt(r.test.ci[1])}] · {r.test.equal_var ? 'Student' : 'Welch'} · 대립가설 {r.test.alternative} · <b>{r.test.reject ? '귀무가설 기각' : '귀무가설 기각 못함'}</b></td></tr></tfoot>
-        </table>
-      )}
+      {r.test && <GroupTest t={r.test} />}
 
       {r.coefficients && (
         <table className="tbl coef">
@@ -140,6 +134,38 @@ function Summary({ exp }: { exp: Experiment | null }) {
       )}
       {r.versions && <p className="muted versions">실행 환경: {Object.entries(r.versions).map(([k, v]) => `${k} ${v}`).join(' · ')}</p>}
     </div>
+  )
+}
+
+function GroupTest({ t }: { t: NonNullable<ExperimentResult['test']> }) {
+  const hasMedian = t.group_stats.some((g) => g.median != null)
+  const verdict = <b>{t.reject ? '귀무가설 기각' : '귀무가설 기각 못함'}</b>
+  const cols = hasMedian ? 5 : 4
+  return (
+    <>
+      <table className="tbl">
+        <thead><tr><th>그룹</th><th>n</th><th>평균</th>{hasMedian && <th>중앙값</th>}<th>표준편차</th></tr></thead>
+        <tbody>{t.group_stats.map((g) => (
+          <tr key={g.group}><td>{g.group}</td><td>{g.n}</td><td>{fmt(g.mean)}</td>{hasMedian && <td>{g.median == null ? '—' : fmt(g.median)}</td>}<td>{fmt(g.sd)}</td></tr>
+        ))}</tbody>
+        <tfoot><tr><td colSpan={cols}>
+          {t.method === 'anova' ? <>{t.equal_var ? '일원분산분석 (F 검정)' : 'Welch 일원분산분석'} · 유의수준 {t.alpha} · {verdict}</>
+            : t.method === 'mannwhitney' ? <>Mann-Whitney U · 대립가설 {t.alternative} · 유의수준 {t.alpha} · {verdict}</>
+            : <>평균 차이 {Math.round((1 - t.alpha) * 100)}% 신뢰구간 [{fmt(t.ci?.[0] ?? null)}, {fmt(t.ci?.[1] ?? null)}] · {t.equal_var ? 'Student' : 'Welch'} · 대립가설 {t.alternative} · {verdict}</>}
+        </td></tr></tfoot>
+      </table>
+      {t.posthoc && t.posthoc.length > 0 && (
+        <table className="tbl cmp">
+          <thead><tr><th>Tukey 사후검정 (쌍)</th><th>평균 차이</th><th>{Math.round((1 - t.alpha) * 100)}% 신뢰구간</th><th>조정 p-value</th></tr></thead>
+          <tbody>{t.posthoc.map((x) => (
+            <tr key={x.pair} className={x.reject ? 'sig' : ''}>
+              <td>{x.pair}</td><td>{fmt(x.diff)}</td><td>[{fmt(x.lower)}, {fmt(x.upper)}]</td>
+              <td>{x.p_adj < 1e-12 ? '< 1e-12' : fmt(x.p_adj)}{x.reject ? ' *' : ''}</td>
+            </tr>
+          ))}</tbody>
+        </table>
+      )}
+    </>
   )
 }
 

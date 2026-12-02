@@ -47,6 +47,19 @@ local({
   s <- coef(summary(fit)); ci <- confint.default(fit)[rownames(s), , drop = FALSE]
   res <- list(metrics = num(evaluate(test)), train_metrics = num(evaluate(train)), n_train = nrow(train), n_test = nrow(test),
               coefficients = coef_rows(setNames(s[, 1], rownames(s)), s[, 2], s[, 4], ci[, 1], ci[, 2]))
+{% elif algo.id == "anova" %}
+  pairs <- rownames(tukey)
+  res <- list(metrics = list(F = unname(res$statistic), df_num = unname(res$parameter[1]),
+                             df_denom = unname(res$parameter[2]), p_value = res$p.value, eta_squared = eta_squared),
+              test = list(groups = groups,
+                          group_stats = lapply(samples, function(s) list(n = length(s), mean = mean(s), median = median(s), sd = sd(s))),
+                          posthoc = lapply(seq_along(pairs), function(i) list(pair = pairs[i], diff = tukey[i, "diff"],
+                                                                              p_adj = tukey[i, "p adj"], lower = tukey[i, "lwr"],
+                                                                              upper = tukey[i, "upr"]))))
+{% elif algo.id == "mannwhitney" %}
+  res <- list(metrics = list(U = U, p_value = res$p.value, rank_biserial = rank_biserial),
+              test = list(groups = groups,
+                          group_stats = lapply(samples, function(s) list(n = length(s), mean = mean(s), median = median(s), sd = sd(s)))))
 {% else %}
   res <- list(metrics = list(t = unname(res$statistic), df = unname(res$parameter), p_value = res$p.value,
                              cohens_d = (mean(a) - mean(b)) / pooled_sd),
@@ -57,7 +70,7 @@ local({
     res$cv <- list(folds = CV_FOLDS, scores = lapply(seq_len(nrow(cv_scores)), function(i) num(cv_scores[i, ])),
                    mean = num(colMeans(cv_scores)), std = num(apply(cv_scores, 2, sd)))
   }
-  pkg ={{ {"decision_tree": "rpart", "random_forest": "ranger", "xgboost": "xgboost"}.get(algo.id, "stats")|r }}
+  pkg ={{ {"decision_tree": "rpart", "random_forest": "ranger", "xgboost": "xgboost", "lightgbm": "lightgbm", "svm": "e1071", "knn": "kknn"}.get(algo.id, "stats")|r }}
   res$versions <- setNames(list(paste(R.version$major, R.version$minor, sep = "."), as.character(packageVersion(pkg))),
                            c("R", pkg))
   con <- file(Sys.getenv("HERMES_RESULT"), open = "w", encoding = "UTF-8")

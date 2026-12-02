@@ -107,8 +107,13 @@ def build_spec(payload: dict) -> Spec:
         if group not in cols or group == target:
             raise SpecError("두 그룹을 나누는 그룹 변수를 선택해 주세요.")
         levels = df[group].dropna().astype(str).nunique()
-        if levels != 2:
-            raise SpecError(f"그룹 변수 '{group}'의 수준이 {levels}개입니다. 정확히 2개여야 합니다.")
+        lo, hi = algo.get("group_levels", [2, 2])
+        if not lo <= levels <= hi:
+            need = f"정확히 {lo}개" if lo == hi else f"{lo}~{hi}개"
+            raise SpecError(f"그룹 변수 '{group}'의 수준이 {levels}개입니다. {algo['name']}은(는) {need}여야 합니다.")
+        small = df[[target, group]].dropna().groupby(df[group].astype(str))[target].count()
+        if small.min() < 2:
+            raise SpecError(f"그룹 '{small.idxmin()}'의 값이 {small.min()}개뿐입니다. 그룹마다 2개 이상 필요합니다.")
     else:
         task = payload.get("task") or datasets.infer_task(y)
         if task not in algo["tasks"]:
@@ -158,6 +163,9 @@ def build_spec(payload: dict) -> Spec:
     return Spec(ds, algo, task, target, features, group, hp, test_size, seed, warnings, cv_folds)
 
 
+SCALED = {"svm", "knn"}  # 표준화가 필요하고 자체 변수 중요도가 없는 모델
+
+
 def _packages(spec: Spec) -> tuple[str, list[str]]:
     a = spec.algo["id"]
     if a == "ttest":
@@ -165,8 +173,11 @@ def _packages(spec: Spec) -> tuple[str, list[str]]:
     if a in ("ols", "logit"):
         r = ["sandwich"] if spec.hyperparams.get("cov_type", "nonrobust") != "nonrobust" else []
         return "pandas numpy scikit-learn statsmodels matplotlib", r
-    py = "pandas numpy scikit-learn matplotlib" + (" xgboost" if a == "xgboost" else "")
-    r = {"decision_tree": ["rpart"], "random_forest": ["ranger"], "xgboost": ["xgboost"]}[a]
+    if a in ("anova", "mannwhitney"):
+        return "pandas numpy scipy statsmodels matplotlib", []
+    py = "pandas numpy scikit-learn matplotlib" + {"xgboost": " xgboost", "lightgbm": " lightgbm"}.get(a, "")
+    r = {"decision_tree": ["rpart"], "random_forest": ["ranger"], "xgboost": ["xgboost"], "lightgbm": ["lightgbm"],
+         "svm": ["e1071"], "knn": ["kknn"]}[a]
     return py, r
 
 
@@ -189,6 +200,8 @@ def generate(spec: Spec, exp_no: int) -> dict[str, str]:
         "test_size": spec.test_size,
         "seed": spec.seed,
         "cv_folds": spec.cv_folds,
+        "scaled": spec.algo["id"] in SCALED,
+        "permutation": spec.algo["id"] in SCALED,
         "progress": {"fit": 15 if spec.cv_folds else 20, "eval": 30 if spec.cv_folds else 70},
         "created": datetime.now().strftime("%Y-%m-%d %H:%M"),
         "pip_packages": pip_packages,

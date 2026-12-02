@@ -6,6 +6,12 @@ suppressPackageStartupMessages({
   library(ranger)
 {% elif algo.id == "xgboost" %}
   library(xgboost)
+{% elif algo.id == "lightgbm" %}
+  library(lightgbm)
+{% elif algo.id == "svm" %}
+  library(e1071)
+{% elif algo.id == "knn" %}
+  library(kknn)
 {% endif %}
 })
 
@@ -120,6 +126,80 @@ pred_of <- function(data, m = fit) predict(m, data[FEATURES])
 {% endif %}
 imp <- xgb.importance(model = fit)
 importance <- setNames(imp$Gain, imp$Feature)
+{% elif algo.id == "lightgbm" %}
+# LightGBM은 수치 행렬을 받으므로 범주형은 원-핫(첫 수준 제외)으로 바꾼다
+X_of <- function(data) model.matrix(reformulate(paste0("`", gsub("`", "\\`", FEATURES, fixed = TRUE), "`")), data = data)[, -1, drop = FALSE]
+params <- list(
+{% if is_clf %}
+  objective = if (length(classes) > 2) "multiclass" else "binary",
+{% else %}
+  objective = "regression",
+{% endif %}
+  learning_rate = {{ hp.learning_rate }},
+  num_leaves = {{ hp.num_leaves }},
+  max_depth = {{ -1 if hp.max_depth == 0 else hp.max_depth }},  # -1 = 제한 없음
+  min_data_in_leaf = {{ hp.min_child_samples }},
+  bagging_fraction = {{ hp.subsample }}, bagging_freq = {{ 1 if hp.subsample < 1 else 0 }},
+  feature_fraction = {{ hp.colsample_bytree }},
+  lambda_l2 = {{ hp.reg_lambda }},
+  seed = SEED, num_threads = parallel::detectCores(), verbose = -1
+)
+{% if is_clf %}
+if (length(classes) > 2) params$num_class <- length(classes)
+{% endif %}
+fit_model <- function(train) lgb.train(
+  params = params,
+  data = lgb.Dataset(X_of(train), label = {{ "as.integer(train[[TARGET]]) - 1L" if is_clf else "train[[TARGET]]" }}),
+  nrounds = {{ hp.n_estimators }}, verbose = -1
+)
+fit <- fit_model(train)
+{% if is_clf %}
+proba_of <- function(data, m = fit) {
+  pr <- predict(m, X_of(data))
+  if (is.matrix(pr)) pr else cbind(1 - pr, pr)  # 이진 분류는 양성 확률만 반환됨
+}
+pred_of <- function(data, m = fit) factor(classes[max.col(proba_of(data, m), ties.method = "first")], levels = classes)
+{% else %}
+pred_of <- function(data, m = fit) predict(m, X_of(data))
+{% endif %}
+imp <- lgb.importance(fit)
+importance <- setNames(imp$Gain, imp$Feature)
+{% elif algo.id == "svm" %}
+formula <- reformulate(paste0("`", gsub("`", "\\`", FEATURES, fixed = TRUE), "`"), response = as.name(TARGET))
+fit_model <- function(train) svm(
+  formula, data = train,
+  type = {{ ("C-classification" if is_clf else "eps-regression")|r }},
+  kernel = {{ {"rbf": "radial", "linear": "linear", "poly": "polynomial"}[hp.kernel]|r }},
+  cost = {{ hp.C }},
+{% if hp.gamma > 0 %}
+  gamma = {{ hp.gamma }},
+{% endif %}
+{% if is_clf %}
+  probability = TRUE,  # ROC-AUC 계산용 확률
+{% else %}
+  epsilon = {{ hp.epsilon }},  # e1071은 타겟도 표준화하므로 표준편차 단위
+{% endif %}
+  scale = TRUE  # 피처를 표준화 (평균 0, 표준편차 1)
+)
+fit <- fit_model(train)
+{% if is_clf %}
+proba_of <- function(data, m = fit) attr(predict(m, data, probability = TRUE), "probabilities")[, classes, drop = FALSE]
+pred_of <- function(data, m = fit) factor(as.character(predict(m, data)), levels = classes)
+{% else %}
+pred_of <- function(data, m = fit) as.numeric(predict(m, data))
+{% endif %}
+{% elif algo.id == "knn" %}
+formula <- reformulate(paste0("`", gsub("`", "\\`", FEATURES, fixed = TRUE), "`"), response = as.name(TARGET))
+fit_model <- function(train) train  # KNN은 학습 단계가 없다: 예측할 때 학습 데이터에서 가까운 이웃을 찾는다
+knn_of <- function(data, m) kknn(formula, train = m, test = data, k = {{ hp.n_neighbors }},
+                                 distance = {{ hp.p }}, kernel = {{ ("rectangular" if hp.weights == "uniform" else "inv")|r }}, scale = TRUE)
+fit <- fit_model(train)
+{% if is_clf %}
+proba_of <- function(data, m = fit) knn_of(data, m)$prob[, classes, drop = FALSE]
+pred_of <- function(data, m = fit) factor(classes[max.col(proba_of(data, m), ties.method = "first")], levels = classes)
+{% else %}
+pred_of <- function(data, m = fit) fitted(knn_of(data, m))
+{% endif %}
 {% endif %}
 
 # 5. 평가
@@ -150,6 +230,18 @@ evaluate <- function(data, m = fit) {
     r2 = 1 - sum((truth - pred)^2) / sum((truth - mean(truth))^2))
 }
 {% endif %}
+{% if permutation %}
+# 변수 중요도 (순열 중요도: 테스트 데이터에서 변수 하나를 섞었을 때 점수가 얼마나 떨어지는지)
+perm_importance <- function(data, n_repeats = 5) {
+  key <- {{ ("accuracy" if is_clf else "r2")|r }}
+  base <- evaluate(data)[[key]]
+  imp <- sapply(FEATURES, function(f) mean(replicate(n_repeats, {
+    d <- data; d[[f]] <- sample(d[[f]]); base - evaluate(d)[[key]]
+  })))
+  sort(imp, decreasing = TRUE)
+}
+importance <- perm_importance(test)
+{% endif %}
 cat("[테스트 성능]\n"); print(round(evaluate(test), 4))
 cat("[학습 성능]\n"); print(round(evaluate(train), 4))
 cat("[변수 중요도 상위 10]\n"); print(round(head(importance, 10), 4))
@@ -157,7 +249,7 @@ cat("[변수 중요도 상위 10]\n"); print(round(head(importance, 10), 4))
 
 # 6. 시각화
 op <- par(mfrow = c(1, 2), mar = c(4, 9, 3, 1))
-barplot(rev(head(importance, 15)), horiz = TRUE, las = 1, main = "Feature importance")
+if (length(importance) > 0 && any(importance != 0)) barplot(rev(head(importance, 15)), horiz = TRUE, las = 1, main = "Feature importance") else plot.new()  # 분할이 없으면 중요도도 없음
 par(mar = c(4, 4, 3, 1))
 {% if is_clf %}
 print(table(predicted = pred_of(test), actual = test[[TARGET]]))

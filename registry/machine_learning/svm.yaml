@@ -1,0 +1,46 @@
+id: svm
+part: machine_learning
+name: 서포트 벡터 머신 (SVM)
+order: 5
+tasks: [regression, classification]
+description: 클래스 사이의 여백을 최대화하는 경계를 찾습니다. 수치형 피처는 표준화해서 씁니다. 행이 수만 개를 넘으면 느려집니다.
+template: ml
+hyperparameters:
+  - key: C
+    label: 규제 강도 C
+    type: float
+    widget: number
+    default: 1.0
+    min: 0.001
+    max: 1000.0
+    help: 클수록 학습 데이터에 더 맞추고(과적합 위험), 작을수록 경계를 부드럽게 합니다.
+    map: { python: C, r: cost }
+  - key: kernel
+    label: 커널
+    type: enum
+    options: [rbf, linear, poly]
+    default: rbf
+    map: { python: kernel, r: kernel }
+  - key: gamma
+    label: gamma (0 = 1/피처 수)
+    type: float
+    widget: number
+    default: 0.0
+    min: 0.0
+    max: 100.0
+    help: rbf·poly 커널의 영향 범위입니다. 클수록 경계가 구불구불해집니다.
+    map: { python: gamma, r: gamma }
+  - key: epsilon
+    label: epsilon (회귀)
+    type: float
+    widget: number
+    default: 0.1
+    min: 0.0
+    max: 10.0
+    tasks: [regression]
+    help: 이 오차 안의 점은 손실로 치지 않습니다. 타겟을 표준화해 학습하므로 타겟 표준편차 단위입니다 (0.1 = 표준편차의 10%).
+    map: { python: epsilon, r: epsilon }
+references:
+  - { type: paper, title: "Support-Vector Networks", authors: "C. Cortes, V. Vapnik", year: 1995, doi: "10.1007/BF00994018" }
+  - { type: doc, title: "scikit-learn SVM", url: "https://scikit-learn.org/stable/modules/svm.html" }
+  - { type: doc, title: "e1071::svm (R)", url: "https://cran.r-project.org/package=e1071" }

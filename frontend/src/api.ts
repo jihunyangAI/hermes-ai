@@ -31,6 +31,7 @@ export interface Algorithm {
   name: string
   tasks: Task[]
   input_mode: 'features' | 'group'
+  group_levels?: [number, number]
   binary_only: boolean
   description: string
   hyperparameters: HyperParam[]
@@ -112,12 +113,14 @@ export interface ExperimentResult {
   n_test?: number
   test?: {
     alpha: number
-    alternative: string
-    equal_var: boolean
+    method?: 'anova' | 'mannwhitney'
+    alternative?: string
+    equal_var?: boolean
     groups: string[]
-    ci: (number | null)[]
+    ci?: (number | null)[]
     reject: boolean
-    group_stats: { group: string; n: number; mean: number; sd: number }[]
+    group_stats: { group: string; n: number; mean: number; median?: number; sd: number }[]
+    posthoc?: { pair: string; diff: number; p_adj: number; lower: number; upper: number; reject: boolean }[]
   }
   plots: {
     confusion_matrix?: { labels: string[]; matrix: number[][] }
@@ -362,6 +365,12 @@ export const METRIC_LABEL: Record<string, string> = {
   df: '자유도',
   p_value: 'p-value',
   cohens_d: "Cohen's d",
+  F: 'F 통계량',
+  df_num: '자유도 (분자)',
+  df_denom: '자유도 (분모)',
+  eta_squared: 'eta²',
+  U: 'U 통계량',
+  rank_biserial: '순위이연 상관',
 }
 
 export const PRIMARY_METRIC: Record<Task, string> = {

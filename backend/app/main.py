@@ -153,9 +153,9 @@ def run_r_compare(exp_id: int):
         "status": "success" if run.ok else "error",
         "error": run.error,
         "result": run.result,
-        # t-검정은 데이터를 나누지 않으므로 항상 같은 데이터로 비교
+        # 가설검정은 데이터를 나누지 않으므로 항상 같은 데이터로 비교
         "comparison": rcompare.compare(algo, exp["result"], run.result,
-                                       test_rows.exists() or algo["template"] == "ttest") if run.ok else None,
+                                       test_rows.exists() or algo["input_mode"] == "group") if run.ok else None,
         "log": run.stdout + ("\n--- stderr ---\n" + run.stderr if run.stderr.strip() else ""),
         "runtime_sec": round(run.runtime_sec, 2),
         "created_at": store.now(),
