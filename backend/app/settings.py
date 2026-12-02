@@ -1,0 +1,59 @@
+"""사용자 설정 (%LOCALAPPDATA%\\Hermes\\settings.json). 설치본·start.bat이 같은 파일을 쓴다."""
+
+import json
+import os
+import uuid
+from pathlib import Path
+
+from .config import DATA_DIR, SOURCE_ROOT
+from .registry import SpecError
+
+SETTINGS_PATH = DATA_DIR / "settings.json"
+DEFAULTS = {"source_dir": None, "save_csv": True}
+
+
+def load() -> dict:
+    try:
+        data = json.loads(SETTINGS_PATH.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        data = {}
+    return {**DEFAULTS, **{k: v for k, v in data.items() if k in DEFAULTS}}
+
+
+def source_root() -> Path:
+    """실행 소스를 저장할 최상위 폴더. 그 아래에 python\\날짜, R\\날짜가 생긴다."""
+    custom = load()["source_dir"]
+    return Path(custom) if custom else SOURCE_ROOT
+
+
+def describe() -> dict:
+    s = load()
+    return {**s, "default_source_dir": str(SOURCE_ROOT), "effective_source_dir": str(source_root())}
+
+
+def _check_writable(folder: Path) -> None:
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        probe = folder / f".hermes_write_test_{uuid.uuid4().hex[:8]}"
+        probe.write_text("ok", encoding="utf-8")
+        probe.unlink()
+    except OSError as e:
+        raise SpecError(f"이 폴더에 저장할 수 없습니다: {folder} ({e.strerror or e})") from None
+
+
+def update(payload: dict) -> dict:
+    s = load()
+    if "source_dir" in payload:
+        raw = (payload.get("source_dir") or "").strip().strip('"')
+        if not raw:
+            s["source_dir"] = None  # 기본 위치로
+        else:
+            folder = Path(os.path.expandvars(os.path.expanduser(raw)))
+            if not folder.is_absolute():
+                raise SpecError("전체 경로를 입력하세요. 예: D:\\분석\\Hermes")
+            _check_writable(folder)
+            s["source_dir"] = str(folder)
+    if "save_csv" in payload:
+        s["save_csv"] = bool(payload["save_csv"])
+    SETTINGS_PATH.write_text(json.dumps(s, ensure_ascii=False, indent=2), encoding="utf-8")
+    return describe()

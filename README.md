@@ -44,6 +44,8 @@ npm run build    :: 설치 파일 → desktop\src-tauri\target\release\bundle\ns
 
 실행한 소스 자동 저장: `python\날짜\알고리즘_데이터.py`, `R\날짜\알고리즘_데이터.R` (같은 날 재실행 시 `_2`, `_3`…, 위치는 환경 변수 `HERMES_SOURCE_DIR`로 변경)
 
+저장 폴더는 상단 **⚙ 설정**에서 바꿀 수 있고(CSV 함께 저장 켜기/끄기 포함), 설정은 `%LOCALAPPDATA%Hermessettings.json`에 저장됩니다.
+
 데이터·실험 저장 위치: `%LOCALAPPDATA%\Hermes` (환경 변수 `HERMES_DATA_DIR`로 변경)
 
 ## 구조

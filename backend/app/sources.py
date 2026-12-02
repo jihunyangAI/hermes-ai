@@ -12,7 +12,7 @@ import shutil
 from datetime import date
 from pathlib import Path
 
-from .config import PY_SOURCE_DIR, R_SOURCE_DIR
+from . import settings
 
 _ILLEGAL = re.compile(r'[<>:"/\\|?*\x00-\x1f\s]+')
 
@@ -43,7 +43,8 @@ def _place_data(folder: Path, file_name: str, data_path: Path) -> str:
 
 def save(algo_id: str, dataset: dict, code: dict, data_path: Path | None = None) -> dict:
     day = date.today().isoformat()
-    py_dir, r_dir = PY_SOURCE_DIR / day, R_SOURCE_DIR / day
+    root = settings.source_root()  # 설정 화면에서 바꾼 폴더 (기본: 프로젝트 폴더 또는 문서\Hermes)
+    py_dir, r_dir = root / "python" / day, root / "R" / day
     py_dir.mkdir(parents=True, exist_ok=True)
     r_dir.mkdir(parents=True, exist_ok=True)
     base = f"{algo_id}_{data_name(dataset)}"
@@ -54,7 +55,7 @@ def save(algo_id: str, dataset: dict, code: dict, data_path: Path | None = None)
     py_path, r_path = py_dir / f"{stem}.py", r_dir / f"{stem}.R"
     py_code, r_code = code["python"], code["r"]
     out = {"python": str(py_path), "r": str(r_path)}
-    if data_path and data_path.exists():
+    if data_path and data_path.exists() and settings.load()["save_csv"]:
         orig = dataset["file_name"]
         py_name = _place_data(py_dir, orig, data_path)
         r_name = _place_data(r_dir, orig, data_path)

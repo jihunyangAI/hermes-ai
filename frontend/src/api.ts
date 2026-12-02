@@ -215,11 +215,22 @@ export const api = {
   experiments: (datasetId: string) => request<ExperimentSummary[]>(`/experiments?dataset_id=${encodeURIComponent(datasetId)}`),
   experiment: (id: number) => request<Experiment>(`/experiments/${id}`),
   codeUrl: (id: number, lang: 'python' | 'r') => `/api/experiments/${id}/code/${lang}`,
+  settings: () => request<Settings>('/settings'),
+  saveSettings: (s: { source_dir: string | null; save_csv: boolean }) =>
+    request<Settings>('/settings', { ...json(s), method: 'PUT' }),
+  openSourceFolder: () => request<{ opened: string }>('/settings/open-folder', { method: 'POST' }),
   cancelRun: () => request<{ cancelled: boolean }>('/experiments/cancel', { method: 'POST' }),
   chatHistory: (datasetId: string) =>
     request<{ session_id: string | null; messages: ChatRecord[] }>(`/assistant/history?dataset_id=${encodeURIComponent(datasetId)}`),
   chatApplied: (messageId: number, index: number) => request<{ ok: boolean }>('/assistant/applied', json({ message_id: messageId, index })),
   assistantStatus: (refresh = false) => request<AssistantStatus>(`/assistant/status${refresh ? '?refresh=true' : ''}`),
+}
+
+export interface Settings {
+  source_dir: string | null
+  save_csv: boolean
+  default_source_dir: string
+  effective_source_dir: string
 }
 
 // ---------------------------------------------------------------- 헤르메스 대화 (Claude Code)

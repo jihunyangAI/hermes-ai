@@ -340,3 +340,23 @@ def test_sources_include_csv(tmp_path):
     p = _sp.run([_sys.executable, Path(fb["python"]).name], cwd=Path(fb["python"]).parent, capture_output=True,
                 text=True, encoding="utf-8", errors="replace", timeout=120, env={**os.environ, "MPLBACKEND": "Agg"})
     assert p.returncode == 0, p.stderr[-1500:]
+
+
+def test_settings_source_dir(tmp_path):
+    from pathlib import Path
+
+    s = client.get("/api/settings").json()
+    assert s["save_csv"] is True and s["effective_source_dir"] == s["default_source_dir"]
+    target = tmp_path / "내 분석" / "Hermes"
+    r = client.put("/api/settings", json={"source_dir": str(target), "save_csv": False})
+    assert r.status_code == 200 and r.json()["effective_source_dir"] == str(target)
+    assert client.put("/api/settings", json={"source_dir": "relative\path"}).status_code == 400
+    try:
+        ds = _load("iris")
+        e = client.post("/api/experiments", json={"dataset_id": ds, "algorithm_id": "decision_tree", "target": "species",
+                                                  "features": IRIS}).json()
+        assert Path(e["saved_files"]["python"]).is_relative_to(target / "python")
+        assert "data_python" not in e["saved_files"]  # CSV 저장 끔
+    finally:
+        back = client.put("/api/settings", json={"source_dir": "", "save_csv": True}).json()
+        assert back["source_dir"] is None

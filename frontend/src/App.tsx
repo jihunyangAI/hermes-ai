@@ -4,6 +4,7 @@ import { TASK_LABEL, api } from './api'
 import { DataPanel } from './components/DataPanel'
 import { ModelPanel } from './components/ModelPanel'
 import { ResultPanel } from './components/ResultPanel'
+import { SettingsDialog } from './components/SettingsDialog'
 import { VizPanel } from './components/VizPanel'
 import './index.css'
 
@@ -42,6 +43,7 @@ export default function App() {
   const [toast, setToast] = useState<string | null>(null)
   const [vizTab, setVizTab] = useState<VizTab>('data')
   const [resTab, setResTab] = useState<ResTab>('summary')
+  const [showSettings, setShowSettings] = useState(false)
   const [chatRequest, setChatRequest] = useState<{ text: string; nonce: number } | null>(null)
 
   const datasetRef = useRef<string | null>(null) // 현재 데이터셋 (늦게 도착한 응답 무시용)
@@ -210,6 +212,7 @@ export default function App() {
     }
   }
 
+  const closeSettings = useCallback(() => setShowSettings(false), [])
   const algoName = (id: string) => allAlgos.find((a) => a.id === id)?.name ?? id
 
   // ---------------------------------------------------------- 헤르메스 대화
@@ -268,6 +271,7 @@ export default function App() {
             </select>
           )}
         </div>
+        <button className="icon-btn" onClick={() => setShowSettings(true)} title="설정 (저장 폴더 등)">⚙</button>
         {running ? (
           <button className="run stop" onClick={() => api.cancelRun().catch(() => {})} title="실행 중인 실험을 중지합니다">
             <span className="spinner light" /> 실험 중… ■ 중지
@@ -306,6 +310,7 @@ export default function App() {
         />
       </main>
 
+      {showSettings && <SettingsDialog onClose={closeSettings} onSaved={notify} />}
       {toast && <div className="toast" onClick={() => setToast(null)}>{toast}</div>}
     </div>
   )

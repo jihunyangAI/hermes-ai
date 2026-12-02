@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import os
 import shutil
 import tempfile
 import threading
@@ -11,7 +12,7 @@ from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import assistant, codegen, datasets, hermes, runner, sources, store
+from . import assistant, codegen, datasets, hermes, runner, settings, sources, store
 from .config import EXPERIMENTS_DIR, FRONTEND_DIST, MAX_UPLOAD_MB
 from .registry import SpecError, load_registry
 
@@ -210,6 +211,26 @@ def assistant_history(dataset_id: str):
 def assistant_applied(payload: dict):
     store.set_chat_applied(int(payload["message_id"]), int(payload["index"]))
     return {"ok": True}
+
+
+# ------------------------------------------------------------------ 설정
+@app.get("/api/settings")
+def get_settings():
+    return settings.describe()
+
+
+@app.put("/api/settings")
+def put_settings(payload: dict):
+    return settings.update(payload)
+
+
+@app.post("/api/settings/open-folder")
+def open_source_folder():
+    folder = settings.source_root()
+    folder.mkdir(parents=True, exist_ok=True)
+    if hasattr(os, "startfile"):
+        os.startfile(folder)  # 탐색기로 열기 (Windows)
+    return {"opened": str(folder)}
 
 
 # ------------------------------------------------------------------ UI (빌드된 정적 파일)
