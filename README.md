@@ -42,9 +42,9 @@ npm run build    :: 설치 파일 → desktop\src-tauri\target\release\bundle\ns
 | 헤르메스와 대화 | PC에 로그인된 **Claude Code**(`claude -p`)로 답변 — API 키 불필요. 결과 해설·질문, 웹 검색 레퍼런스(Kaggle·GitHub·논문), 설정 변경안 [적용]. 원본 행은 보내지 않음 |
 | 기록 | 실험마다 설정·결과·코드를 로컬 SQLite에 저장, 다시 불러오기 |
 
-실행한 소스 자동 저장: `python\날짜\알고리즘_데이터.py`, `R\날짜\알고리즘_데이터.R` (같은 날 재실행 시 `_2`, `_3`…, 위치는 환경 변수 `HERMES_SOURCE_DIR`로 변경)
+실행한 소스 자동 저장: `python\날짜\알고리즘_데이터.py`, `R\날짜\알고리즘_데이터.R` (같은 날 재실행 시 `_2`, `_3`…). 기본 위치: `start.bat`은 프로젝트 폴더, 설치본은 `문서\Hermes`
 
-저장 폴더는 상단 **⚙ 설정**에서 바꿀 수 있고(CSV 함께 저장 켜기/끄기 포함), 설정은 `%LOCALAPPDATA%Hermessettings.json`에 저장됩니다.
+저장 폴더는 상단 **⚙ 설정**에서 바꿀 수 있고(CSV 함께 저장 켜기/끄기 포함), 설정은 `%LOCALAPPDATA%\Hermes\settings.json`에 저장됩니다.
 
 데이터·실험 저장 위치: `%LOCALAPPDATA%\Hermes` (환경 변수 `HERMES_DATA_DIR`로 변경)
 
