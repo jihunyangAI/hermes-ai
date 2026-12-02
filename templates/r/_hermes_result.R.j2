@@ -1,0 +1,77 @@
+
+# ---- 헤르메스 결과 저장: 앱에서 [R로 실행해 비교]할 때만 덧붙는 코드 (저장된 .R 파일에는 없음) ----
+local({
+  esc <- function(s) {
+    s <- enc2utf8(as.character(s))
+    s <- gsub("\\", "\\\\", s, fixed = TRUE); s <- gsub("\"", "\\\"", s, fixed = TRUE)
+    s <- gsub("\n", "\\n", s, fixed = TRUE); s <- gsub("\r", "\\r", s, fixed = TRUE); s <- gsub("\t", "\\t", s, fixed = TRUE)
+    paste0("\"", s, "\"")
+  }
+  to_json <- function(x) {
+    if (is.null(x)) return("null")
+    if (is.factor(x)) x <- as.character(x)
+    if (!is.null(names(x)) && length(x) > 0) {
+      vals <- vapply(seq_along(x), function(i) to_json(x[[i]]), "")
+      return(paste0("{", paste0(esc(names(x)), ":", vals, collapse = ","), "}"))
+    }
+    if (is.list(x) || length(x) != 1) {
+      return(paste0("[", paste0(vapply(seq_along(x), function(i) to_json(x[[i]]), ""), collapse = ","), "]"))
+    }
+    if (is.na(x)) return("null")
+    if (is.logical(x)) return(if (x) "true" else "false")
+    if (is.numeric(x)) return(if (is.finite(x)) format(x, digits = 15, scientific = NA) else "null")
+    esc(x)
+  }
+  num <- function(v) as.list(setNames(as.numeric(v), names(v)))
+  coef_rows <- function(est, se, p, lo, hi) {
+    lapply(seq_along(est), function(i) list(term = gsub("`", "", names(est)[i]), coef = est[[i]], std_err = se[[i]],
+                                            p_value = p[[i]], ci_low = lo[[i]], ci_high = hi[[i]]))
+  }
+{% if algo.template == "ml" %}
+  res <- list(metrics = num(evaluate(test)), train_metrics = num(evaluate(train)),
+              n_train = nrow(train), n_test = nrow(test),
+              feature_importance = lapply(seq_along(head(importance, 20)), function(i)
+                list(feature = names(importance)[i], value = as.numeric(importance[i]))))
+{% elif algo.id == "ols" %}
+  ev <- function(d) {
+    p <- predict(fit, d); t <- d[[TARGET]]
+    c(rmse = sqrt(mean((t - p)^2)), mae = mean(abs(t - p)), r2 = 1 - sum((t - p)^2) / sum((t - mean(t))^2))
+  }
+  if (exists("coef_table")) {
+    ct <- coef_table
+    coefs <- coef_rows(ct[, "estimate"], ct[, "robust_se"], ct[, "p_value"], ct[, "ci_low"], ct[, "ci_high"])
+  } else {
+    s <- coef(summary(fit)); ci <- confint(fit)[rownames(s), , drop = FALSE]
+    coefs <- coef_rows(setNames(s[, 1], rownames(s)), s[, 2], s[, 4], ci[, 1], ci[, 2])
+  }
+  res <- list(metrics = num(ev(test)), train_metrics = num(ev(train)), n_train = nrow(train), n_test = nrow(test),
+              coefficients = coefs)
+{% elif algo.id == "logit" %}
+  ev <- function(d) {
+    pr <- predict(fit, d, type = "response"); pd <- as.integer(pr >= THRESHOLD); t <- d[[TARGET]]
+    f1 <- sapply(c(0L, 1L), function(k) {
+      tp <- sum(pd == k & t == k); fp <- sum(pd == k & t != k); fn <- sum(pd != k & t == k)
+      if (tp == 0) 0 else 2 * tp / (2 * tp + fp + fn)
+    })
+    out <- c(accuracy = mean(pd == t), f1_macro = mean(f1))
+    if (length(unique(t)) == 2) {
+      r <- rank(pr); out["roc_auc"] <- (sum(r[t == 1]) - sum(t) * (sum(t) + 1) / 2) / (sum(t) * sum(1 - t))
+    }
+    out
+  }
+  s <- coef(summary(fit)); ci <- confint.default(fit)[rownames(s), , drop = FALSE]
+  res <- list(metrics = num(ev(test)), train_metrics = num(ev(train)), n_train = nrow(train), n_test = nrow(test),
+              coefficients = coef_rows(setNames(s[, 1], rownames(s)), s[, 2], s[, 4], ci[, 1], ci[, 2]))
+{% else %}
+  res <- list(metrics = list(t = unname(res$statistic), df = unname(res$parameter), p_value = res$p.value,
+                             cohens_d = (mean(a) - mean(b)) / pooled_sd),
+              test = list(ci = as.numeric(res$conf.int), groups = groups,
+                          group_stats = lapply(list(a, b), function(s) list(n = length(s), mean = mean(s), sd = sd(s)))))
+{% endif %}
+  pkg = {{ {"decision_tree": "rpart", "random_forest": "ranger", "xgboost": "xgboost"}.get(algo.id, "stats")|r }}
+  res$versions <- setNames(list(paste(R.version$major, R.version$minor, sep = "."), as.character(packageVersion(pkg))),
+                           c("R", pkg))
+  con <- file(Sys.getenv("HERMES_RESULT"), open = "w", encoding = "UTF-8")
+  writeLines(to_json(res), con)
+  close(con)
+})

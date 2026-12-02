@@ -1,10 +1,11 @@
 import { useState } from 'react'
-import type { Algorithm, ChatAction, ChatRequest, Experiment } from '../api'
+import type { Algorithm, ChatAction, ChatRequest, Experiment, RRun } from '../api'
 import { METRIC_LABEL, api, fmt } from '../api'
 import { highlight } from '../highlight'
 import { ChatPanel } from './ChatPanel'
+import { RCompareView } from './RCompareView'
 
-type Tab = 'summary' | 'python' | 'r' | 'hermes' | 'chat' | 'refs' | 'log'
+type Tab = 'summary' | 'python' | 'r' | 'compare' | 'hermes' | 'chat' | 'refs' | 'log'
 
 interface Props {
   experiment: Experiment | null
@@ -22,14 +23,29 @@ interface Props {
   onApply: (a: ChatAction) => void
   chatRequest: { text: string; nonce: number } | null
   onAskReferences: () => void
+  onRRun: (expId: number, r: RRun) => void
+  onNotify: (msg: string) => void
 }
 
 export function ResultPanel(p: Props) {
   const exp = p.experiment
   const showPreview = !exp || p.stale
+  const [rRunning, setRRunning] = useState<number | null>(null)
+  const runR = async () => {
+    if (!exp || rRunning) return
+    const id = exp.id
+    setRRunning(id)
+    try {
+      p.onRRun(id, await api.runR(id))
+    } catch (e) {
+      p.onNotify((e as Error).message)
+    } finally {
+      setRRunning(null)
+    }
+  }
   const code = showPreview ? p.preview : { python: exp.code_python, r: exp.code_r }
   const tabs: [Tab, string][] = [
-    ['summary', '결과 요약'], ['python', 'Python'], ['r', 'R'], ['hermes', '헤르메스 해설'], ['chat', '💬 헤르메스와 대화'], ['refs', '📚 레퍼런스'], ['log', '로그'],
+    ['summary', '결과 요약'], ['python', 'Python'], ['r', 'R'], ['compare', '⇄ Python vs R'], ['hermes', '헤르메스 해설'], ['chat', '💬 헤르메스와 대화'], ['refs', '📚 레퍼런스'], ['log', '로그'],
   ]
   return (
     <section className="panel result-panel">
@@ -54,6 +70,9 @@ export function ResultPanel(p: Props) {
         {!p.running && p.tab === 'summary' && <Summary exp={exp} />}
         {!p.running && (p.tab === 'python' || p.tab === 'r') && (
           <CodeView lang={p.tab} code={code?.[p.tab] ?? null} expId={showPreview ? undefined : exp?.id} error={showPreview ? p.previewError : null} isPreview={showPreview} />
+        )}
+        {!p.running && p.tab === 'compare' && (
+          <RCompareView exp={exp} stale={p.stale} running={rRunning === exp?.id} busy={rRunning !== null} onRun={runR} />
         )}
         {!p.running && p.tab === 'hermes' && <HermesView exp={exp} />}
         {!p.running && p.tab === 'refs' && <RefsView algo={p.algo} onAsk={p.onAskReferences} canAsk={!!p.datasetId} />}
@@ -142,7 +161,7 @@ function CodeView({ lang, code, expId, error, isPreview }: { lang: 'python' | 'r
   return (
     <div className="code-wrap">
       <div className="code-bar">
-        <span className="muted">{isPreview ? '미리보기 — 실행하면 이 코드가 그대로 실행됩니다' : lang === 'python' ? '헤르메스가 실제로 실행한 코드' : 'Python과 같은 설정의 R 코드 (R 실행은 다음 단계)'}</span>
+        <span className="muted">{isPreview ? '미리보기 — 실행하면 이 코드가 그대로 실행됩니다' : lang === 'python' ? '헤르메스가 실제로 실행한 코드' : 'Python과 같은 설정의 R 코드 · [⇄ Python vs R] 탭에서 실제로 실행해 비교할 수 있습니다'}</span>
         <button onClick={copy}>{copied ? '복사됨 ✓' : '복사'}</button>
         <button onClick={download}>.{lang === 'python' ? 'py' : 'R'} 다운로드</button>
       </div>

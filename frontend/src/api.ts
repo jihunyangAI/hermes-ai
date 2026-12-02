@@ -151,6 +151,36 @@ export interface Experiment {
   runtime_sec: number
   created_at: string
   saved_files?: { python: string; r: string; data_python?: string } // 실행 직후 응답에만 포함
+  r_run?: RRun | null
+}
+
+export interface CompareRow {
+  key: string
+  label: string
+  python: number | null
+  r: number | null
+  diff: number | null
+  r_term?: string | null
+  python_p?: number | null
+  r_p?: number | null
+}
+
+export interface RRun {
+  status: 'success' | 'error'
+  error: string | null
+  result: { versions?: Record<string, string> } | null
+  comparison: {
+    same_split: boolean
+    metrics: CompareRow[]
+    train_metrics: CompareRow[]
+    coefficients: CompareRow[]
+    n: { python: (number | null)[]; r: (number | null)[] }
+    feature_importance: { feature: string; value: number }[]
+    verdict: { level: 'match' | 'close' | 'differ'; points: string[] }
+  } | null
+  log: string
+  runtime_sec: number
+  created_at: string
 }
 
 export interface ExperimentSummary {
@@ -221,6 +251,7 @@ export const api = {
   openSourceFolder: () => request<{ opened: string }>('/settings/open-folder', { method: 'POST' }),
   pickFolder: (initial: string | null) =>
     request<{ path: string | null }>('/settings/pick-folder', { ...json({ initial }), method: 'POST' }),
+  runR: (id: number) => request<RRun>(`/experiments/${id}/r`, { method: 'POST' }),
   cancelRun: () => request<{ cancelled: boolean }>('/experiments/cancel', { method: 'POST' }),
   chatHistory: (datasetId: string) =>
     request<{ session_id: string | null; messages: ChatRecord[] }>(`/assistant/history?dataset_id=${encodeURIComponent(datasetId)}`),

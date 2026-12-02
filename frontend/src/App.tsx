@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { Algorithm, ChatAction, DatasetPayload, Example, Experiment, ExperimentSpec, ExperimentSummary, Part, Task } from './api'
+import type { Algorithm, ChatAction, DatasetPayload, Example, Experiment, ExperimentSpec, ExperimentSummary, Part, RRun, Task } from './api'
 import { TASK_LABEL, api } from './api'
 import { DataPanel } from './components/DataPanel'
 import { ModelPanel } from './components/ModelPanel'
@@ -10,7 +10,7 @@ import './index.css'
 
 type HPValue = number | string | boolean
 type VizTab = 'data' | 'model' | 'compare'
-type ResTab = 'summary' | 'python' | 'r' | 'hermes' | 'chat' | 'refs' | 'log'
+type ResTab = 'summary' | 'python' | 'r' | 'compare' | 'hermes' | 'chat' | 'refs' | 'log'
 
 const defaultsOf = (a: Algorithm) => Object.fromEntries(a.hyperparameters.map((h) => [h.key, h.default])) as Record<string, HPValue>
 
@@ -78,6 +78,10 @@ export default function App() {
     setAlgoId(a.id)
     setPartId(a.part)
     setHp(defaultsOf(a))
+  }, [])
+
+  const onRRun = useCallback((expId: number, r_run: RRun) => {
+    setExperiment((e) => (e && e.id === expId ? { ...e, r_run } : e)) // 그 사이 다른 실험을 열었으면 무시
   }, [])
 
   const refreshHistory = useCallback((datasetId: string) => {
@@ -307,6 +311,7 @@ export default function App() {
           algo={algo} running={running} tab={resTab} onTab={setResTab}
           datasetId={payload?.profile.dataset.id ?? null} chatCurrent={spec ?? {}} algoName={algoName}
           onApply={applyAction} chatRequest={chatRequest} onAskReferences={askReferences}
+          onRRun={onRRun} onNotify={notify}
         />
       </main>
 

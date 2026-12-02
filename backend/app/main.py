@@ -12,9 +12,9 @@ from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import assistant, codegen, datasets, hermes, runner, settings, sources, store
+from . import assistant, codegen, datasets, hermes, rcompare, runner, settings, sources, store
 from .config import EXPERIMENTS_DIR, FRONTEND_DIST, MAX_UPLOAD_MB
-from .registry import SpecError, load_registry
+from .registry import SpecError, get_algorithm, load_registry
 
 app = FastAPI(title="Hermes Engine", version="0.1.0")
 store.init_db()
@@ -101,6 +101,8 @@ def preview_code(payload: dict):
 
 @app.post("/api/experiments")
 def run_experiment(payload: dict):
+    if runner.busy():
+        raise HTTPException(409, "다른 실행이 진행 중입니다. 끝난 뒤 다시 시도하세요.")
     spec = codegen.build_spec(payload)
     exp_no = store.next_experiment_no()
     code = codegen.generate(spec, exp_no)
@@ -129,6 +131,37 @@ def run_experiment(payload: dict):
     exp = store.get_experiment(exp_id)
     exp["saved_files"] = sources.save(spec.algo["id"], spec.dataset, code, Path(spec.dataset["path"]))
     return exp
+
+
+@app.post("/api/experiments/{exp_id}/r")
+def run_r_compare(exp_id: int):
+    """생성된 R 코드를 실제로 실행해 Python 결과와 비교한다."""
+    if runner.busy():
+        raise HTTPException(409, "다른 실행이 진행 중입니다. 끝난 뒤 다시 시도하세요.")
+    exp = get_experiment(exp_id)
+    if exp["status"] != "success" or not exp["result"]:
+        raise HTTPException(400, "Python 실행이 실패한 실험은 R과 비교할 수 없습니다.")
+    ds = _dataset_or_404(exp["dataset_id"])
+    algo = get_algorithm(exp["algorithm_id"])
+    exp_dir = EXPERIMENTS_DIR / f"exp_{exp_id:05d}"
+    test_rows = exp_dir / "test_rows.txt"
+    code = exp["code_r"] + codegen.r_result_footer(exp["algorithm_id"], exp["task"])
+    run = runner.run_r(code, exp_dir / "r", Path(ds["path"]), ds["file_name"], test_rows)
+    if run.cancelled:
+        raise HTTPException(409, "실행을 중지했습니다.")
+    r_run = {
+        "status": "success" if run.ok else "error",
+        "error": run.error,
+        "result": run.result,
+        # t-검정은 데이터를 나누지 않으므로 항상 같은 데이터로 비교
+        "comparison": rcompare.compare(algo, exp["result"], run.result,
+                                       test_rows.exists() or algo["template"] == "ttest") if run.ok else None,
+        "log": run.stdout + ("\n--- stderr ---\n" + run.stderr if run.stderr.strip() else ""),
+        "runtime_sec": round(run.runtime_sec, 2),
+        "created_at": store.now(),
+    }
+    store.set_r_run(exp_id, r_run)
+    return r_run
 
 
 @app.post("/api/experiments/cancel")

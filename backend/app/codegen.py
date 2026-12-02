@@ -172,3 +172,9 @@ def generate(spec: Spec, exp_no: int) -> dict[str, str]:
         "python": _env.get_template(f"python/{tpl}.py.j2").render(ctx),
         "r": _env.get_template(f"r/{tpl}.R.j2").render(ctx),
     }
+
+
+def r_result_footer(algo_id: str, task: str) -> str:
+    """[R로 실행해 비교]할 때 R 코드 끝에 덧붙여 결과를 JSON으로 저장하는 코드 (사용자용 .R 파일에는 넣지 않음)."""
+    ctx = {"algo": get_algorithm(algo_id), "is_clf": task == "classification"}
+    return _env.get_template("r/_hermes_result.R.j2").render(ctx)

@@ -37,6 +37,7 @@ npm run build    :: 설치 파일 → desktop\src-tauri\target\release\bundle\ns
 | 머신러닝 파트 | 의사결정나무, 랜덤포레스트, XGBoost (회귀·분류) |
 | 제어판 | `registry/*.yaml` 정의에서 하이퍼파라미터 위젯 자동 생성, 범위 검증 |
 | 코드 | 실행 전 미리보기, 실행된 Python 코드 + 대응 R 코드(rpart/ranger/xgboost/lm/glm/t.test), 복사·다운로드 |
+| Python vs R | R 코드를 실제로 실행해 Python 결과와 비교 — 같은 학습/테스트 행 사용, 지표·계수 비교표와 일치 판정 (R 4.2+ 필요) |
 | 시각화 | 데이터 탐색(분포·상관 히트맵·결측치), 모델 결과(혼동행렬·ROC·실제vs예측·잔차·변수 중요도·계수 신뢰구간·그룹 박스플롯), 실험 비교 |
 | 헤르메스 | 데이터 요약, 결과 해설, 과적합 감지와 다음 실험 제안 (규칙 기반) |
 | 헤르메스와 대화 | PC에 로그인된 **Claude Code**(`claude -p`)로 답변 — API 키 불필요. 결과 해설·질문, 웹 검색 레퍼런스(Kaggle·GitHub·논문), 설정 변경안 [적용]. 원본 행은 보내지 않음 |
@@ -67,5 +68,5 @@ uv run pytest -q
 ```
 
 ## 다음 단계 (plan.md 13장)
-- Phase 0 잔여: Tauri 데스크톱 셸, 환경 점검 마법사, 실행 토큰·Job Object 메모리 제한
-- Phase 2: LLM 해설·대화, R로 실행해 Python 결과와 비교, 레퍼런스(Kaggle·GitHub·논문)
+- 환경 점검 화면(R·Claude Code 안내), 실행 자원 제한·진행 표시, 코드 서명·자동 업데이트
+- 알고리즘 확대·교차검증, 레퍼런스를 실험에 저장

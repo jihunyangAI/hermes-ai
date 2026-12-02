@@ -1,0 +1,115 @@
+"""Python 결과와 R 결과 비교표 + 헤르메스 판정."""
+
+import math
+import re
+
+LABEL = {"accuracy": "정확도", "f1_macro": "F1 (macro)", "roc_auc": "ROC AUC", "rmse": "RMSE", "mae": "MAE",
+         "r2": "R²", "t": "t 통계량", "df": "자유도", "p_value": "p-value", "cohens_d": "Cohen's d"}
+
+
+def _num(v) -> float | None:
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) else None
+
+
+def _row(name: str, label: str, py, r) -> dict:
+    py, r = _num(py), _num(r)
+    diff = None if py is None or r is None else r - py
+    return {"key": name, "label": label, "python": py, "r": r, "diff": diff}
+
+
+def _close(a: float, b: float, rel: float) -> bool:
+    return abs(a - b) <= rel * max(1.0, abs(a), abs(b))
+
+
+def norm_term(term: str) -> str:
+    """Python(statsmodels·get_dummies)과 R(lm·glm)의 계수 이름을 맞춘다. 예: sex_male ↔ sexmale, const ↔ (Intercept)"""
+    t = term.strip().strip("`").lower()
+    if t in ("const", "(intercept)", "intercept"):
+        return "(intercept)"
+    return re.sub(r"[\W_]+", "", t)
+
+
+def compare(algo: dict, py: dict, r: dict, same_split: bool) -> dict:
+    metrics = [_row(k, LABEL.get(k, k), py["metrics"].get(k), r.get("metrics", {}).get(k))
+               for k in dict.fromkeys([*py["metrics"], *r.get("metrics", {})])]
+    train = [_row(k, LABEL.get(k, k), (py.get("train_metrics") or {}).get(k), (r.get("train_metrics") or {}).get(k))
+             for k in (py.get("train_metrics") or {})]
+
+    coefs = []
+    if py.get("coefficients") and r.get("coefficients"):
+        r_by = {norm_term(c["term"]): c for c in r["coefficients"]}
+        for c in py["coefficients"]:
+            rc = r_by.pop(norm_term(c["term"]), None)
+            row = _row(c["term"], c["term"], c.get("coef"), rc and rc.get("coef"))
+            row.update(r_term=rc and rc["term"], python_p=_num(c.get("p_value")), r_p=_num(rc and rc.get("p_value")),
+                       python_se=_num(c.get("std_err")), r_se=_num(rc and rc.get("std_err")))
+            coefs.append(row)
+        for rc in r_by.values():  # R에만 있는 항
+            row = _row(rc["term"], rc["term"], None, rc.get("coef"))
+            row.update(r_term=rc["term"], python_p=None, r_p=_num(rc.get("p_value")), python_se=None, r_se=_num(rc.get("std_err")))
+            coefs.append(row)
+
+    extra = []
+    if py.get("test") and r.get("test"):
+        lo_py, hi_py = py["test"]["ci"]
+        lo_r, hi_r = r["test"]["ci"]
+        extra = [_row("ci_low", "신뢰구간 하한", lo_py, lo_r), _row("ci_high", "신뢰구간 상한", hi_py, hi_r)]
+
+    n_py, n_r = py.get("n_test"), r.get("n_test")
+    if n_py is not None and n_py != n_r:
+        same_split = False
+
+    return {
+        "same_split": same_split,
+        "metrics": metrics + extra,
+        "train_metrics": train,
+        "coefficients": coefs,
+        "n": {"python": [py.get("n_train"), n_py], "r": [r.get("n_train"), n_r]},
+        "feature_importance": r.get("feature_importance") or [],
+        "verdict": _verdict(algo, metrics + extra, coefs, same_split),
+    }
+
+
+def _verdict(algo: dict, metrics: list[dict], coefs: list[dict], same_split: bool) -> dict:
+    pairs = [(m["python"], m["r"]) for m in metrics + coefs if m["python"] is not None and m["r"] is not None]
+    missing = [c["label"] for c in coefs if c["python"] is None or c["r"] is None]
+    exact = bool(pairs) and all(_close(a, b, 1e-6) for a, b in pairs) and not missing
+    near = bool(pairs) and all(_close(a, b, 0.02) for a, b in pairs)
+    gaps = [abs(m["diff"]) for m in metrics if m["diff"] is not None and m["key"] in ("accuracy", "roc_auc", "r2", "f1_macro")]
+    stats = algo["part"] == "statistics"
+    points = []
+    if exact:
+        level = "match"
+        points.append("Python과 R의 결과가 **소수점 6자리까지 일치**합니다. 두 구현이 같은 모델을 적합했다는 교차 검증입니다.")
+    elif near:
+        level = "close"
+        points.append("Python과 R의 결과가 **거의 같습니다** (차이 2% 이내).")
+    else:
+        level = "differ"
+        points.append("Python과 R의 결과에 **눈에 띄는 차이**가 있습니다.")
+    if not same_split:
+        points.append("이 실험은 Python의 테스트 행 정보가 없어 R이 자체 난수로 데이터를 나눴습니다. "
+                      "다시 실행한 실험에서 비교하면 같은 테스트 행으로 비교됩니다.")
+    elif algo["id"] == "ttest":
+        points.append("t-검정은 전체 데이터를 그대로 쓰므로 두 결과가 같아야 정상입니다.")
+    else:
+        points.append("두 언어 모두 **같은 학습/테스트 행**으로 실행했습니다.")
+    if not exact and same_split:
+        if stats:
+            points.append("통계 모델은 같은 데이터면 결과가 같아야 합니다. 범주형 변수의 기준 범주나 결측 처리 차이가 없는지 확인하세요."
+                          if level == "differ" else "강건 표준오차 계산 방식 등 세부 구현 차이로 마지막 자리 수치가 다를 수 있습니다.")
+        else:
+            points.append({
+                "decision_tree": "의사결정나무는 sklearn과 rpart의 분할 후보 탐색·동점 처리가 달라 트리 모양이 조금 달라질 수 있습니다.",
+                "random_forest": "랜덤포레스트는 난수 생성기가 언어마다 달라 같은 시드라도 다른 숲이 만들어집니다. "
+                                 "또한 Python은 범주형을 원-핫으로, R(ranger)은 범주 그대로 다룹니다.",
+                "xgboost": "XGBoost는 같은 라이브러리지만 행·열 샘플링 난수와 범주형 처리 방식(원-핫 vs 범주형 지원)이 달라 차이가 생깁니다.",
+            }.get(algo["id"], "구현 라이브러리가 달라 약간의 차이가 생길 수 있습니다."))
+            if gaps and max(gaps) < 0.02:
+                points.append(f"주요 지표 차이가 {max(gaps):.4f}로 작아, 결과가 구현에 따라 흔들리지 않는 **안정적인 모델**로 볼 수 있습니다.")
+            elif gaps:
+                points.append(f"주요 지표 차이가 {max(gaps):.4f}입니다. 차이가 크면 데이터가 작거나 모델이 난수에 민감하다는 신호이니, "
+                              "시드를 바꿔 여러 번 실행해 보거나 교차검증으로 확인해 보세요.")
+    if missing:
+        points.append(f"한쪽에만 있는 계수: {', '.join(missing[:6])} — 범주형 수준 이름이나 기준 범주 처리를 확인하세요.")
+    return {"level": level, "points": points}

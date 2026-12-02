@@ -39,7 +39,8 @@ CREATE TABLE IF NOT EXISTS experiments (
     hermes TEXT,                   -- JSON (해설)
     log TEXT,
     runtime_sec REAL,
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    r_run TEXT                     -- JSON: R로 실행해 비교한 결과
 );
 CREATE TABLE IF NOT EXISTS chat_messages (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -56,7 +57,7 @@ CREATE TABLE IF NOT EXISTS chat_messages (
 CREATE INDEX IF NOT EXISTS ix_chat_dataset ON chat_messages(dataset_id, id);
 """
 
-JSON_COLS = {"features", "hyperparams", "result", "hermes", "tools", "actions", "applied"}
+JSON_COLS = {"features", "hyperparams", "result", "hermes", "tools", "actions", "applied", "r_run"}
 
 
 @contextmanager
@@ -73,6 +74,9 @@ def connect() -> Iterator[sqlite3.Connection]:
 def init_db() -> None:
     with connect() as con:
         con.executescript(SCHEMA)
+        cols = {r[1] for r in con.execute("PRAGMA table_info(experiments)")}
+        if "r_run" not in cols:  # 이전 버전 DB
+            con.execute("ALTER TABLE experiments ADD COLUMN r_run TEXT")
 
 
 def now() -> str:
@@ -122,6 +126,11 @@ def insert_experiment(**fields: Any) -> int:
 def get_experiment(exp_id: int) -> dict | None:
     with connect() as con:
         return _row(con.execute("SELECT * FROM experiments WHERE id = ?", (exp_id,)).fetchone())
+
+
+def set_r_run(exp_id: int, r_run: dict) -> None:
+    with connect() as con:
+        con.execute("UPDATE experiments SET r_run = ? WHERE id = ?", (json.dumps(r_run, ensure_ascii=False), exp_id))
 
 
 def list_experiments(dataset_id: str | None = None) -> list[dict]:

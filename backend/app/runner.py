@@ -7,6 +7,7 @@ MVP 범위: 제한 시간 + 낮은 CPU 우선순위 + 창 숨김.
 import json
 import math
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -48,6 +49,12 @@ def cancel() -> bool:
         return True
 
 
+def busy() -> bool:
+    """실험(Python 또는 R)이 실행 중인지."""
+    with _lock:
+        return _current["proc"] is not None and _current["proc"].poll() is None
+
+
 def find_rscript() -> str | None:
     if p := shutil.which("Rscript"):
         return p
@@ -81,16 +88,11 @@ def _clean_error(stderr: str) -> str:
     return lines[-1] if lines else "알 수 없는 오류"
 
 
-def run_python(code: str, workdir: Path, data_path: Path, data_name: str) -> RunResult:
-    workdir.mkdir(parents=True, exist_ok=True)
-    (workdir / "experiment.py").write_text(code, encoding="utf-8")
-    shutil.copyfile(data_path, workdir / data_name)
-    result_path = workdir / "result.json"
-    env = {**os.environ, "HERMES_RESULT": str(result_path), "PYTHONUTF8": "1",
-           "PYTHONIOENCODING": "utf-8", "MPLBACKEND": "Agg"}
+def _run(cmd: list[str], workdir: Path, env: dict, result_path: Path) -> RunResult:
+    """자식 프로세스로 실행하고 result.json을 읽는다. 실행 중지(cancel)·제한 시간을 공통 처리."""
     t0 = time.perf_counter()
     proc = subprocess.Popen(
-        [sys.executable, "experiment.py"], cwd=workdir, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        cmd, cwd=workdir, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         text=True, encoding="utf-8", errors="replace", creationflags=_WIN_FLAGS,
     )
     with _lock:
@@ -114,3 +116,45 @@ def run_python(code: str, workdir: Path, data_path: Path, data_name: str) -> Run
         return RunResult(False, None, stdout, stderr, dt, _clean_error(stderr))
     result = _finite(json.loads(result_path.read_text(encoding="utf-8")))
     return RunResult(True, result, stdout, stderr, dt)
+
+
+def run_python(code: str, workdir: Path, data_path: Path, data_name: str) -> RunResult:
+    workdir.mkdir(parents=True, exist_ok=True)
+    (workdir / "experiment.py").write_text(code, encoding="utf-8")
+    shutil.copyfile(data_path, workdir / data_name)
+    result_path = workdir / "result.json"
+    env = {**os.environ, "HERMES_RESULT": str(result_path), "PYTHONUTF8": "1",
+           "PYTHONIOENCODING": "utf-8", "MPLBACKEND": "Agg"}
+    return _run([sys.executable, "experiment.py"], workdir, env, result_path)
+
+
+def _r_error(stderr: str) -> str:
+    """R 오류를 사용자가 바로 고칠 수 있는 안내로."""
+    m = re.search(r"there is no package called [‘'\"]([^’'\"]+)", stderr)
+    if m:
+        return f"R 패키지 '{m.group(1)}'가 설치되어 있지 않습니다. R에서 install.packages(\"{m.group(1)}\")를 실행하세요."
+    lines = [ln.strip() for ln in stderr.strip().splitlines() if ln.strip() and not ln.startswith("Execution halted")]
+    err = next((i for i, ln in enumerate(lines) if ln.startswith(("Error", "오류"))), None)
+    return " ".join(lines[err:err + 2]) if err is not None else (lines[-1] if lines else "알 수 없는 오류")
+
+
+def run_r(code: str, workdir: Path, data_path: Path, data_name: str, test_rows: Path | None) -> RunResult:
+    """생성된 R 코드를 Rscript로 실행. test_rows가 있으면 Python과 같은 테스트 행을 쓴다."""
+    rscript = find_rscript()
+    if not rscript:
+        return RunResult(False, None, "", "", 0.0,
+                         "R이 설치되어 있지 않습니다. https://cran.r-project.org 에서 R을 설치한 뒤 다시 시도하세요.")
+    workdir.mkdir(parents=True, exist_ok=True)
+    (workdir / "experiment.R").write_text(code, encoding="utf-8")
+    shutil.copyfile(data_path, workdir / data_name)
+    result_path = workdir / "result.json"
+    result_path.unlink(missing_ok=True)
+    env = {**os.environ, "HERMES_RESULT": str(result_path), "R_DEFAULT_DEVICE": "pdf"}
+    env.pop("HERMES_TEST_ROWS", None)
+    if test_rows and test_rows.exists():
+        env["HERMES_TEST_ROWS"] = str(test_rows)
+    run = _run([rscript, "experiment.R"], workdir, env, result_path)
+    if not run.ok and not run.cancelled and run.stderr:
+        run.error = _r_error(run.stderr)
+    (workdir / "Rplots.pdf").unlink(missing_ok=True)
+    return run

@@ -86,6 +86,21 @@ def test_experiment_python_and_r(example, algo, target, features, group, hp, met
                           encoding="utf-8", errors="replace", timeout=300)
     assert proc.returncode == 0, f"R 코드 실행 실패\n{proc.stdout[-2000:]}\n{proc.stderr[-3000:]}"
 
+    # [R로 실행해 비교]: 같은 테스트 행으로 R을 실행하고 Python 결과와 비교
+    rr = client.post(f"/api/experiments/{exp['id']}/r")
+    assert rr.status_code == 200, rr.text
+    r_run = rr.json()
+    assert r_run["status"] == "success", f"{r_run['error']}\n{r_run['log'][-3000:]}"
+    cmp_ = r_run["comparison"]
+    assert cmp_["same_split"], cmp_["n"]
+    assert {m["key"] for m in cmp_["metrics"]} >= set(exp["result"]["metrics"])
+    assert all(m["r"] is not None or m["python"] is None for m in cmp_["metrics"]), cmp_["metrics"]  # 단측 CI의 -inf는 양쪽 다 None
+    if exp["part"] == "statistics":  # 통계 모델은 같은 데이터면 결과가 같아야 한다
+        assert cmp_["verdict"]["level"] == "match", cmp_
+        if algo != "ttest":
+            assert cmp_["coefficients"] and all(c["r"] is not None for c in cmp_["coefficients"])
+    assert client.get(f"/api/experiments/{exp['id']}").json()["r_run"]["status"] == "success"
+
 
 def test_sane_metrics():
     ds = _load("iris")
@@ -350,7 +365,7 @@ def test_settings_source_dir(tmp_path):
     target = tmp_path / "내 분석" / "Hermes"
     r = client.put("/api/settings", json={"source_dir": str(target), "save_csv": False})
     assert r.status_code == 200 and r.json()["effective_source_dir"] == str(target)
-    assert client.put("/api/settings", json={"source_dir": "relative\path"}).status_code == 400
+    assert client.put("/api/settings", json={"source_dir": r"relative\path"}).status_code == 400
     try:
         ds = _load("iris")
         e = client.post("/api/experiments", json={"dataset_id": ds, "algorithm_id": "decision_tree", "target": "species",
@@ -377,3 +392,37 @@ def test_pick_folder(monkeypatch, tmp_path):
     monkeypatch.setattr(settings, "_PICKER", "raise SystemExit(3)")  # 창을 못 띄움
     r = client.post("/api/settings/pick-folder", json={})
     assert r.status_code == 400 and "직접 입력" in r.json()["detail"]
+
+
+def test_r_compare_errors_and_old_experiment(monkeypatch):
+    from app import rcompare
+
+    ds = _load("mtcars")
+    exp = client.post("/api/experiments", json={"dataset_id": ds, "algorithm_id": "ols", "target": "mpg",
+                                                "features": ["wt", "hp"], "hyperparams": {}}).json()
+    # R이 없을 때: 설치 안내
+    monkeypatch.setattr(runner, "find_rscript", lambda: None)
+    r = client.post(f"/api/experiments/{exp['id']}/r").json()
+    assert r["status"] == "error" and "R이 설치되어 있지 않습니다" in r["error"]
+    monkeypatch.undo()
+
+    # 패키지가 없을 때의 오류 문구
+    msg = runner._r_error("Error in library(ranger) : there is no package called ‘ranger’\nExecution halted")
+    assert "install.packages(\"ranger\")" in msg
+
+    # 계수 이름 맞추기
+    assert rcompare.norm_term("const") == rcompare.norm_term("(Intercept)")
+    assert rcompare.norm_term("sex_male") == rcompare.norm_term("sexmale")
+    assert rcompare.norm_term("`my col`") == rcompare.norm_term("my col")
+
+    if RSCRIPT is None:
+        pytest.skip("Rscript 없음")
+    # 테스트 행 기록이 없는 이전 실험: R 자체 분할로 비교하고 그 사실을 알린다
+    (EXPERIMENTS_DIR / f"exp_{exp['id']:05d}" / "test_rows.txt").unlink()
+    r = client.post(f"/api/experiments/{exp['id']}/r").json()
+    assert r["status"] == "success" and r["comparison"]["same_split"] is False
+    assert any("자체 난수" in p for p in r["comparison"]["verdict"]["points"])
+
+    # 실험이 실패한 경우
+    bad = client.post("/api/experiments/999999/r")
+    assert bad.status_code == 404
