@@ -414,3 +414,16 @@ select:focus, input:focus { outline: 2px solid var(--brand-soft); border-color: 
 .algo-adv { grid-column: 1 / -1; font-size: 11px; line-height: 1.4; }
 .algo-adv.recommended { color: #8a6410; }
 .algo-adv.not_recommended { color: var(--muted); }
+
+/* ---------- 자동 탐색 ---------- */
+.tune-box { margin: 6px 0 10px; border: 1px dashed var(--brand); border-radius: 8px; padding: 8px 10px; font-size: 12px; display: flex; flex-direction: column; gap: 6px; background: var(--brand-soft); }
+.tune-row { display: flex; gap: 6px; }
+.tune-row select { flex: 1; font: inherit; border: 1px solid var(--line); border-radius: 6px; padding: 3px 6px; background: #fff; }
+.tune-row button { border: 0; background: var(--brand); color: #fff; border-radius: 6px; padding: 4px 12px; cursor: pointer; font-weight: 600; }
+.tune-row button:disabled { opacity: .45; cursor: default; }
+.tuning { margin: 10px 0; border: 1px solid #f3e2bc; background: #fffaf0; border-radius: 8px; padding: 10px 12px; }
+.tuning-head { margin-bottom: 8px; line-height: 1.6; }
+.tuning td.changed { font-weight: 600; color: var(--ink); }
+.tuning tr.cur td { background: #f3f6ff; }
+.tune-code summary { cursor: pointer; color: var(--brand); font-size: 12px; margin-top: 6px; }
+.tune-code pre { max-height: 360px; overflow: auto; }

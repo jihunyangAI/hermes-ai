@@ -1,0 +1,115 @@
+{% include "python/_ml_prep.j2" %}
+# 4. 하이퍼파라미터 자동 탐색 (무작위 탐색 + {{ folds }}겹 교차검증)
+#    테스트 데이터는 쓰지 않는다: 학습 데이터 안에서만 교차검증으로 후보를 비교하고,
+#    찾은 최적값으로 학습한 모델의 테스트 점수는 헤르메스가 이어서 실행하는 실험에서 확인한다.
+from sklearn.base import clone
+from sklearn.model_selection import {{ "StratifiedKFold" if is_clf else "KFold" }}, ParameterSampler, cross_val_score
+
+BASE = {{ hp|py }}  # 제어판의 현재 값 (탐색 후보 1번)
+SEARCH = {  # 탐색할 값 후보 (헤르메스 레지스트리의 search 목록)
+{% for k, vals in search.items() %}
+    {{ k|py }}: {{ vals|py }},
+{% endfor %}
+}
+N_ITER = {{ n_iter }}  # 무작위로 뽑을 조합 수
+FOLDS = {{ folds }}
+SCORING = {{ scoring|py }}  # 클수록 좋은 점수
+
+
+def make_estimator(hp):
+    """하이퍼파라미터(헤르메스 제어판의 키) → 모델. 일반 실험 코드와 같은 규칙으로 변환한다."""
+{% if algo.id == "decision_tree" %}
+    return {{ "DecisionTreeClassifier" if is_clf else "DecisionTreeRegressor" }}(
+        max_depth=hp["max_depth"], min_samples_split=hp["min_samples_split"], min_samples_leaf=hp["min_samples_leaf"],
+{% if is_clf %}
+        criterion=hp["criterion"],
+{% endif %}
+        random_state=SEED,
+    )
+{% elif algo.id == "random_forest" %}
+    return {{ "RandomForestClassifier" if is_clf else "RandomForestRegressor" }}(
+        n_estimators=hp["n_estimators"],
+        max_depth=None if hp["max_depth"] == 0 else hp["max_depth"],  # 0 = 제한 없음
+        max_features=1.0 if hp["max_features"] == "all" else hp["max_features"],
+        min_samples_leaf=hp["min_samples_leaf"], n_jobs=-1, random_state=SEED,
+    )
+{% elif algo.id == "xgboost" %}
+    return {{ "XGBClassifier" if is_clf else "XGBRegressor" }}(
+        n_estimators=hp["n_estimators"], learning_rate=hp["learning_rate"], max_depth=hp["max_depth"],
+        subsample=hp["subsample"], colsample_bytree=hp["colsample_bytree"], reg_lambda=hp["reg_lambda"],
+        tree_method="hist", n_jobs=-1, random_state=SEED,
+    )
+{% elif algo.id == "lightgbm" %}
+    return {{ "LGBMClassifier" if is_clf else "LGBMRegressor" }}(
+        n_estimators=hp["n_estimators"], learning_rate=hp["learning_rate"], num_leaves=hp["num_leaves"],
+        max_depth=-1 if hp["max_depth"] == 0 else hp["max_depth"],  # 0 = 제한 없음
+        min_child_samples=hp["min_child_samples"], subsample=hp["subsample"],
+        subsample_freq=1 if hp["subsample"] < 1 else 0, colsample_bytree=hp["colsample_bytree"],
+        reg_lambda=hp["reg_lambda"], importance_type="gain", n_jobs=-1, random_state=SEED, verbose=-1,
+    )
+{% elif algo.id == "svm" %}
+    gamma = "auto" if hp["gamma"] == 0 else hp["gamma"]  # 0 = 1 / 피처 수
+{% if is_clf %}
+    # 탐색 중에는 확률 보정(probability=True)을 생략한다: 순위는 결정 함수로 매기고, 최종 실험에서 확률로 평가한다
+    return SVC(C=hp["C"], kernel=hp["kernel"], gamma=gamma, random_state=SEED)
+{% else %}
+    return TransformedTargetRegressor(
+        regressor=SVR(C=hp["C"], kernel=hp["kernel"], gamma=gamma, epsilon=hp["epsilon"]),
+        transformer=StandardScaler(),
+    )
+{% endif %}
+{% elif algo.id == "knn" %}
+    return {{ "KNeighborsClassifier" if is_clf else "KNeighborsRegressor" }}(
+        n_neighbors=hp["n_neighbors"], weights=hp["weights"], p=hp["p"], n_jobs=-1,
+    )
+{% endif %}
+
+
+def make_model(hp):
+    return Pipeline([("preprocess", clone(preprocess)), ("model", make_estimator(hp))])
+
+
+# 후보: 현재 설정 + 무작위 조합 (같은 조합은 한 번만)
+candidates = [dict(BASE)]
+for c in ParameterSampler(SEARCH, n_iter=N_ITER, random_state=SEED):
+    hp = {**BASE, **c}
+    if hp not in candidates:
+        candidates.append(hp)
+splitter = {{ "StratifiedKFold" if is_clf else "KFold" }}(n_splits=FOLDS, shuffle=True, random_state=SEED)
+{% if algo.id == "knn" %}
+fold_train = len(X_train) - -(-len(X_train) // FOLDS)  # 교차검증 한 조각의 학습 행 수 (가장 작은 경우)
+candidates = [hp for i, hp in enumerate(candidates) if i == 0 or hp["n_neighbors"] <= fold_train]  # 이웃 수는 학습 행 이하
+{% endif %}
+
+trials = []
+for i, hp in enumerate(candidates, 1):
+    print(f"[진행 {5 + 90 * (i - 1) // len(candidates)}%] 탐색 {i}/{len(candidates)}", flush=True)
+    scores = cross_val_score(make_model(hp), X_train, y_train, cv=splitter, scoring=SCORING)
+    trials.append({"params": hp, "mean": float(scores.mean()), "std": float(scores.std(ddof=1)), "current": i == 1})
+    print(f"  {i:>3}. {SCORING} {scores.mean():.4f} ± {scores.std(ddof=1):.4f}  "
+          + ", ".join(f"{k}={v}" for k, v in hp.items() if v != BASE.get(k)), flush=True)
+
+ok = [t for t in trials if np.isfinite(t["mean"])]  # 학습에 실패한 조합(점수 NaN)은 순위에서 뺀다
+failed = [t for t in trials if not np.isfinite(t["mean"])]
+if not ok:
+    raise RuntimeError("모든 후보 조합이 교차검증에서 실패했습니다. 데이터가 너무 작거나 설정이 맞지 않습니다.")
+best = max(ok, key=lambda t: t["mean"])
+current = trials[0]["mean"] if np.isfinite(trials[0]["mean"]) else None
+print("[최적 조합]", best["params"])
+print(f"교차검증 {SCORING}: 현재 설정 {'실패' if current is None else f'{current:.4f}'} → 최적 {best['mean']:.4f}")
+if failed:
+    print(f"학습에 실패한 조합 {len(failed)}개는 제외했습니다.")
+
+print("[진행 97%] 결과 정리", flush=True)
+result = {
+    "task": {{ task|py }},
+    "tuning": {
+        "scoring": SCORING, "folds": FOLDS, "n_candidates": len(candidates), "n_train": int(len(X_train)),
+        "search": SEARCH, "best_params": best["params"], "best": best["mean"], "current": current,
+        "n_failed": len(failed),
+        "trials": sorted(ok, key=lambda t: -t["mean"]) + [{**t, "mean": None, "std": None} for t in failed],
+    },
+}
+if os.environ.get("HERMES_RESULT"):
+    with open(os.environ["HERMES_RESULT"], "w", encoding="utf-8") as f:
+        json.dump(result, f, ensure_ascii=False, default=float)

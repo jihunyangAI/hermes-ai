@@ -23,6 +23,8 @@ def py_literal(v: Any) -> str:
         return json.dumps(v, ensure_ascii=False)
     if isinstance(v, (list, tuple)):
         return "[" + ", ".join(py_literal(x) for x in v) + "]"
+    if isinstance(v, dict):
+        return "{" + ", ".join(f"{py_literal(k)}: {py_literal(x)}" for k, x in v.items()) + "}"
     if v is None:
         return "None"
     return repr(v)
@@ -212,6 +214,58 @@ def generate(spec: Spec, exp_no: int) -> dict[str, str]:
         "python": _env.get_template(f"python/{tpl}.py.j2").render(ctx),
         "r": _env.get_template(f"r/{tpl}.R.j2").render(ctx),
     }
+
+
+TUNE_ITERS = (10, 20, 40)
+
+
+def tune_scoring(spec: Spec) -> str:
+    """탐색 기준 점수 (클수록 좋음): 이진 분류 ROC-AUC, 다중 분류 정확도, 회귀 R²."""
+    if spec.task == "regression":
+        return "r2"
+    n_classes = datasets.read_dataset(spec.dataset)[spec.target].dropna().astype(str).nunique()
+    return "roc_auc" if n_classes == 2 else "accuracy"
+
+
+def search_space(spec: Spec) -> dict:
+    """레지스트리의 search 후보 중 이 문제(task)에 쓰이고 허용 범위 안에 있는 값만."""
+    space = {}
+    for h in spec.algo["hyperparameters"]:
+        if h["key"] not in spec.hyperparams or not h.get("search"):
+            continue
+        vals = [v for v in h["search"] if (h["type"] != "enum" or v in h["options"])
+                and (h.get("min") is None or h["type"] == "enum" or v >= h["min"])
+                and (h.get("max") is None or h["type"] == "enum" or v <= h["max"])]
+        if len(vals) > 1:
+            space[h["key"]] = vals
+    return space
+
+
+def generate_tune(spec: Spec, n_iter: int) -> str:
+    if spec.algo["template"] != "ml":
+        raise SpecError("자동 탐색은 머신러닝 모델에서만 쓸 수 있습니다. 통계 모델은 하이퍼파라미터보다 모형 설정(변수·링크 함수 등)이 중요합니다.")
+    if n_iter not in TUNE_ITERS:
+        raise SpecError(f"탐색 조합 수는 {', '.join(map(str, TUNE_ITERS))} 중 하나여야 합니다.")
+    space = search_space(spec)
+    if not space:
+        raise SpecError(f"{spec.algo['name']}에는 탐색할 하이퍼파라미터가 없습니다.")
+    folds = spec.cv_folds or 3
+    if spec.task == "classification":
+        n_min = datasets.read_dataset(spec.dataset)[spec.target].dropna().astype(str).value_counts().min()
+        if n_min * (1 - spec.test_size) < folds:
+            raise SpecError(f"가장 작은 클래스의 학습 행이 {folds}개보다 적어 {folds}겹 교차검증으로 탐색할 수 없습니다.")
+    pip_packages, r_packages = _packages(spec)
+    ctx = {
+        "exp_no": 0, "algo": spec.algo, "dataset_file": spec.dataset["file_name"], "encoding": spec.dataset["encoding"],
+        "r_encoding": R_ENCODING.get(spec.dataset["encoding"], spec.dataset["encoding"]), "sep": spec.dataset["sep"],
+        "target": spec.target, "features": spec.features, "group": spec.group, "task": spec.task,
+        "task_label": TASK_LABEL[spec.task], "is_clf": spec.task == "classification", "hp": spec.hyperparams,
+        "test_size": spec.test_size, "seed": spec.seed, "cv_folds": 0, "scaled": spec.algo["id"] in SCALED,
+        "permutation": spec.algo["id"] in SCALED, "progress": {"fit": 5, "eval": 95},
+        "created": datetime.now().strftime("%Y-%m-%d %H:%M"), "pip_packages": pip_packages, "r_packages": r_packages,
+        "search": space, "n_iter": n_iter, "folds": folds, "scoring": tune_scoring(spec),
+    }
+    return _env.get_template("python/tune.py.j2").render(ctx)
 
 
 def r_result_footer(algo_id: str, task: str) -> str:

@@ -11,6 +11,7 @@ hyperparameters:
     type: int
     widget: slider
     default: 5
+    search: [3, 5, 7, 9, 15, 25, 40]  # 자동 탐색 후보
     min: 1
     max: 100
     step: 1
@@ -21,6 +22,7 @@ hyperparameters:
     type: enum
     options: [uniform, distance]
     default: uniform
+    search: [uniform, distance]  # 자동 탐색 후보
     help: "distance: 가까운 이웃일수록 더 큰 표를 줍니다."
     map: { python: weights, r: kernel }
   - key: p
@@ -28,6 +30,7 @@ hyperparameters:
     type: int
     widget: number
     default: 2
+    search: [1, 2]  # 자동 탐색 후보
     min: 1
     max: 2
     map: { python: p, r: distance }

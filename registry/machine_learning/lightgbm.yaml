@@ -11,6 +11,7 @@ hyperparameters:
     type: int
     widget: slider
     default: 300
+    search: [100, 200, 300, 500]  # 자동 탐색 후보
     min: 10
     max: 2000
     step: 10
@@ -20,6 +21,7 @@ hyperparameters:
     type: float
     widget: slider
     default: 0.05
+    search: [0.01, 0.03, 0.05, 0.1]  # 자동 탐색 후보
     min: 0.005
     max: 0.5
     step: 0.005
@@ -30,6 +32,7 @@ hyperparameters:
     type: int
     widget: slider
     default: 31
+    search: [7, 15, 31, 63]  # 자동 탐색 후보
     min: 2
     max: 256
     step: 1
@@ -40,6 +43,7 @@ hyperparameters:
     type: int
     widget: slider
     default: 0
+    search: [0, 4, 6, 8]  # 자동 탐색 후보
     min: 0
     max: 30
     step: 1
@@ -49,6 +53,7 @@ hyperparameters:
     type: int
     widget: number
     default: 20
+    search: [5, 10, 20, 40]  # 자동 탐색 후보
     min: 1
     max: 500
     map: { python: min_child_samples, r: min_data_in_leaf }
@@ -57,6 +62,7 @@ hyperparameters:
     type: float
     widget: slider
     default: 1.0
+    search: [0.6, 0.8, 1.0]  # 자동 탐색 후보
     min: 0.3
     max: 1.0
     step: 0.05
@@ -66,6 +72,7 @@ hyperparameters:
     type: float
     widget: slider
     default: 1.0
+    search: [0.6, 0.8, 1.0]  # 자동 탐색 후보
     min: 0.3
     max: 1.0
     step: 0.05
@@ -75,6 +82,7 @@ hyperparameters:
     type: float
     widget: number
     default: 0.0
+    search: [0.0, 1.0, 5.0]  # 자동 탐색 후보
     min: 0.0
     max: 100.0
     map: { python: reg_lambda, r: lambda_l2 }

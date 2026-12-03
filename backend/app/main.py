@@ -103,7 +103,38 @@ def preview_code(payload: dict):
 def run_experiment(payload: dict):
     if runner.busy():
         raise HTTPException(409, "다른 실행이 진행 중입니다. 끝난 뒤 다시 시도하세요.")
+    return _run_and_store(codegen.build_spec(payload))
+
+
+@app.post("/api/experiments/tune")
+def tune_experiment(payload: dict):
+    """하이퍼파라미터 자동 탐색 → 최적값으로 실험 실행. 탐색은 학습 데이터의 교차검증만 쓰고, 테스트 점수는 최종 실험에서 낸다."""
+    if runner.busy():
+        raise HTTPException(409, "다른 실행이 진행 중입니다. 끝난 뒤 다시 시도하세요.")
     spec = codegen.build_spec(payload)
+    try:
+        n_iter = int(payload.get("n_iter") or 20)
+    except (TypeError, ValueError):
+        raise HTTPException(400, "탐색 조합 수는 숫자여야 합니다.") from None
+    code = codegen.generate_tune(spec, n_iter)
+    with runner.session():  # 탐색과 최종 실행 사이에도 다른 실행을 막고, 중지 요청을 반영한다
+        workdir = Path(tempfile.mkdtemp(prefix="tune_", dir=EXPERIMENTS_DIR))
+        try:
+            run = runner.run_python(code, workdir, Path(spec.dataset["path"]), spec.dataset["file_name"])
+        finally:
+            shutil.rmtree(workdir, ignore_errors=True)
+        if run.cancelled or runner.session_cancelled():
+            raise HTTPException(409, "실행을 중지했습니다.")
+        if not run.ok or not (run.result or {}).get("tuning"):
+            raise HTTPException(500, f"자동 탐색 실패: {run.error or '결과가 없습니다'}")
+        tuning = {**run.result["tuning"], "n_iter": n_iter, "runtime_sec": round(run.runtime_sec, 2), "code": code}
+        best = codegen.build_spec({**payload, "hyperparams": tuning["best_params"]})
+        if runner.session_cancelled():
+            raise HTTPException(409, "실행을 중지했습니다.")
+        return _run_and_store(best, tuning)
+
+
+def _run_and_store(spec: codegen.Spec, tuning: dict | None = None) -> dict:
     exp_no = store.next_experiment_no()
     code = codegen.generate(spec, exp_no)
     workdir = Path(tempfile.mkdtemp(prefix=f"exp{exp_no}_", dir=EXPERIMENTS_DIR))
@@ -113,7 +144,7 @@ def run_experiment(payload: dict):
         raise HTTPException(409, "실행을 중지했습니다.")
     (workdir / "experiment.R").write_text(code["r"], encoding="utf-8")
     try:
-        commentary = hermes.explain(spec, run.result) if run.ok else hermes.explain_error(run.error or "")
+        commentary = hermes.explain(spec, run.result, tuning) if run.ok else hermes.explain_error(run.error or "")
     except Exception:  # noqa: BLE001 -- 일부 지표가 NaN(데이터가 너무 작거나 상수 열)이면 해설만 생략
         commentary = {"points": ["일부 지표를 계산할 수 없어(데이터가 너무 작거나 값이 일정한 열) 해설을 만들지 못했습니다."],
                       "suggestions": ["행 수를 늘리거나 값이 일정한 열을 피처에서 빼 보세요."]}
@@ -123,7 +154,7 @@ def run_experiment(payload: dict):
         test_size=spec.test_size, seed=spec.seed, cv_folds=spec.cv_folds, status="success" if run.ok else "error", error=run.error,
         result=run.result, code_python=code["python"], code_r=code["r"], hermes=commentary,
         log=run.stdout + ("\n--- stderr ---\n" + run.stderr if run.stderr.strip() else ""),
-        runtime_sec=round(run.runtime_sec, 2),
+        runtime_sec=round(run.runtime_sec, 2), tuning=tuning,
     )
     final_dir = EXPERIMENTS_DIR / f"exp_{exp_id:05d}"
     shutil.rmtree(final_dir, ignore_errors=True)

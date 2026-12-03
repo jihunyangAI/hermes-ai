@@ -46,6 +46,7 @@ SYSTEM_PROMPT = """너는 '헤르메스'다. 사용자의 PC에서 동작하는 
 4. 레퍼런스(Kaggle·GitHub·논문)를 요청받으면 WebSearch/WebFetch로 찾아본다. 각 자료는 제목, 링크, 이 실험과의 관련성 한 줄, 바로 써볼 수 있는 아이디어를 적는다.
    검색이 필요하면 아무 말도 쓰기 전에 검색부터 모두 마치고, 답변은 그 뒤에 한 번만 작성한다 (서두를 반복하지 않는다).
    검색어에는 데이터의 실제 값(이름, 금액 등)을 넣지 말고 도메인·문제 유형·알고리즘 같은 일반 용어만 쓴다. 링크는 실제로 검색 결과에서 확인한 것만 적는다.
+   - 앱에는 [🎯 자동 탐색] 버튼이 있다 (머신러닝: 학습 데이터 교차검증으로 후보 조합을 비교한 뒤 최적값으로 실행). 여러 값을 시험해 봐야 할 때는 이 버튼을 권해도 된다.
 5. 통계적 주의점(과적합, 데이터 누수, 불균형, 다중공선성, 표본 크기)이 보이면 짚어 준다.
 6. 사용자가 분석 목표를 말하면(예: "생존에 영향을 주는 요인을 알고 싶어", "집값을 잘 예측하고 싶어") 분석 전략을 세운다.
    답변 본문: **목표 해석**(무엇을 알고 싶은지, 해석이 중요한지 예측력이 중요한지) → **분석 전략**(순서가 있는 2~4단계)
@@ -183,6 +184,10 @@ def build_context(dataset_id: str, current: dict | None, experiment_id: int | No
                 "test_size": exp["test_size"], "seed": exp["seed"], "cv_folds": exp.get("cv_folds") or 0, "status": exp["status"], "error": exp["error"],
                 "result": _result_summary(exp["result"]),
             }
+            if t := exp.get("tuning"):  # 자동 탐색 후 실행한 실험: 탐색 요약 (코드·전체 후보 목록은 빼고)
+                ctx["shown_experiment"]["tuning"] = _round({
+                    k: t.get(k) for k in ("scoring", "folds", "n_candidates", "current", "best", "best_params", "search")
+                } | {"top_trials": t["trials"][:5]})
     hist = store.list_experiments(dataset_id)[:15]
     if hist:
         ctx["experiment_history"] = [_round({k: h.get(k) for k in ("id", "algorithm_id", "target", "task", "status",

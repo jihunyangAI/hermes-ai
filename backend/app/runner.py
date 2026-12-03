@@ -13,6 +13,7 @@ import subprocess
 import sys
 import threading
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -35,15 +36,18 @@ class RunResult:
 
 
 _current: dict = {"proc": None, "cancelled": False}
+_session: dict = {"active": False, "cancelled": False}  # 여러 단계 실행(자동 탐색 → 최종 실험)
 _lock = threading.Lock()
 
 
 def cancel() -> bool:
     """실행 중인 실험 프로세스를 종료한다. 실행 중인 것이 없으면 False."""
     with _lock:
+        if _session["active"]:
+            _session["cancelled"] = True
         proc = _current["proc"]
         if proc is None or proc.poll() is not None:
-            return False
+            return _session["active"]  # 단계 사이: 다음 단계를 시작하지 않는다
         _current["cancelled"] = True
         proc.kill()
         return True
@@ -52,7 +56,24 @@ def cancel() -> bool:
 def busy() -> bool:
     """실험(Python 또는 R)이 실행 중인지."""
     with _lock:
-        return _current["proc"] is not None and _current["proc"].poll() is None
+        return _session["active"] or (_current["proc"] is not None and _current["proc"].poll() is None)
+
+
+@contextmanager
+def session():
+    """여러 단계를 하나의 실행으로 묶는다. 이 동안 busy()는 참이고, 중지는 남은 단계에도 적용된다."""
+    with _lock:
+        _session.update(active=True, cancelled=False)
+    try:
+        yield
+    finally:
+        with _lock:
+            _session.update(active=False, cancelled=False)
+
+
+def session_cancelled() -> bool:
+    with _lock:
+        return _session["cancelled"]
 
 
 def find_rscript() -> str | None:

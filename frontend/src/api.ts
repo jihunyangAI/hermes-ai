@@ -3,6 +3,7 @@
 export type Task = 'regression' | 'classification' | 'test'
 
 export interface HyperParam {
+  search?: (number | string | boolean)[] // 자동 탐색 후보
   key: string
   label: string
   type: 'int' | 'float' | 'bool' | 'enum'
@@ -162,6 +163,25 @@ export interface Experiment {
   created_at: string
   saved_files?: { python: string; r: string; data_python?: string } // 실행 직후 응답에만 포함
   r_run?: RRun | null
+  tuning?: Tuning | null
+}
+
+type HPVal = number | string | boolean
+/** 하이퍼파라미터 자동 탐색 결과 (학습 데이터 교차검증으로 비교한 후보 조합) */
+export interface Tuning {
+  scoring: 'roc_auc' | 'accuracy' | 'r2'
+  folds: number
+  n_iter: number
+  n_candidates: number
+  n_train: number
+  search: Record<string, HPVal[]>
+  best_params: Record<string, HPVal>
+  best: number
+  current: number | null
+  n_failed?: number
+  trials: { params: Record<string, HPVal>; mean: number | null; std: number | null; current: boolean }[]
+  runtime_sec: number
+  code: string
 }
 
 export type RunProgress =
@@ -208,6 +228,7 @@ export interface ExperimentSummary {
   metrics: Record<string, number> | null
   runtime_sec: number
   created_at: string
+  tuned?: number | boolean
 }
 
 export interface ExperimentSpec {
@@ -258,6 +279,7 @@ export const api = {
   preview: (spec: ExperimentSpec) =>
     request<{ code: { python: string; r: string }; warnings: string[]; task: Task }>('/experiments/preview', json(spec)),
   run: (spec: ExperimentSpec) => request<Experiment>('/experiments', json(spec)),
+  tune: (spec: ExperimentSpec, nIter: number) => request<Experiment>('/experiments/tune', json({ ...spec, n_iter: nIter })),
   experiments: (datasetId: string) => request<ExperimentSummary[]>(`/experiments?dataset_id=${encodeURIComponent(datasetId)}`),
   experiment: (id: number) => request<Experiment>(`/experiments/${id}`),
   codeUrl: (id: number, lang: 'python' | 'r') => `/api/experiments/${id}/code/${lang}`,

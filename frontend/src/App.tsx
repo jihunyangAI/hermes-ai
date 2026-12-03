@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Algorithm, ChatAction, DatasetPayload, Example, Experiment, ExperimentSpec, ExperimentSummary, Part, RRun, Task } from './api'
-import { TASK_LABEL, api } from './api'
+import { TASK_LABEL, api, fmt } from './api'
 import { DataPanel } from './components/DataPanel'
 import { ModelPanel } from './components/ModelPanel'
 import { ResultPanel } from './components/ResultPanel'
@@ -43,6 +43,7 @@ export default function App() {
   const [expSpecKey, setExpSpecKey] = useState('')
   const [history, setHistory] = useState<ExperimentSummary[]>([])
   const [running, setRunning] = useState(false)
+  const [tuning, setTuning] = useState(false)
   const [toast, setToast] = useState<string | null>(null)
   const [vizTab, setVizTab] = useState<VizTab>('data')
   const [resTab, setResTab] = useState<ResTab>('summary')
@@ -160,6 +161,8 @@ export default function App() {
   const advice = useMemo(() => latestAdvice(chat.msgs), [chat.msgs])
   const specKey = spec ? JSON.stringify(spec) : ''
   const stale = !!experiment && specKey !== expSpecKey
+  const specKeyRef = useRef(specKey)
+  specKeyRef.current = specKey
 
   useEffect(() => {
     if (!spec) { setPreview(null); setPreviewError(null); return }
@@ -206,28 +209,61 @@ export default function App() {
 
   const pickExperiment = async (id: number) => {
     try {
-      const exp = await api.experiment(id)
-      const a = allAlgos.find((x) => x.id === exp.algorithm_id)
-      if (a) { setAlgoId(a.id); setPartId(a.part) }
-      setHp(exp.hyperparams)
-      setTarget(exp.target)
-      if (exp.task !== 'test') setTask(exp.task)
-      setFeatures(exp.features)
-      setGroup(exp.group_col)
-      setTestSize(exp.test_size)
-      setSeed(exp.seed)
-      setCvFolds(exp.cv_folds ?? 0)
-      setExperiment(exp)
-      setExpSpecKey(JSON.stringify({
-        dataset_id: exp.dataset_id, algorithm_id: exp.algorithm_id, target: exp.target, task: exp.task,
-        features: exp.task === 'test' ? [] : exp.features, group: exp.task === 'test' ? exp.group_col : null,
-        hyperparams: exp.hyperparams, test_size: exp.test_size, seed: exp.seed, cv_folds: exp.cv_folds ?? 0,
-      }))
-      setVizTab('model')
+      showExperiment(await api.experiment(id))
     } catch (e) {
       notify((e as Error).message)
     }
   }
+  // 실험의 설정을 제어판에 그대로 불러오고 결과를 보여 준다 (기록 선택, 자동 탐색 후)
+  const showExperiment = (exp: Experiment) => {
+    const a = allAlgos.find((x) => x.id === exp.algorithm_id)
+    if (a) { setAlgoId(a.id); setPartId(a.part) }
+    setHp(exp.hyperparams)
+    setTarget(exp.target)
+    if (exp.task !== 'test') setTask(exp.task)
+    setFeatures(exp.features)
+    setGroup(exp.group_col)
+    setTestSize(exp.test_size)
+    setSeed(exp.seed)
+    setCvFolds(exp.cv_folds ?? 0)
+    setExperiment(exp)
+    setExpSpecKey(JSON.stringify({
+      dataset_id: exp.dataset_id, algorithm_id: exp.algorithm_id, target: exp.target, task: exp.task,
+      features: exp.task === 'test' ? [] : exp.features, group: exp.task === 'test' ? exp.group_col : null,
+      hyperparams: exp.hyperparams, test_size: exp.test_size, seed: exp.seed, cv_folds: exp.cv_folds ?? 0,
+    }))
+    setVizTab('model')
+  }
+
+  // ---------------------------------------------------------- 자동 탐색: 탐색 → 최적값으로 실행 (엔진이 한 번에)
+  const tune = async (nIter: number) => {
+    if (!spec || running) return
+    const submitted = specKey
+    setRunning(true)
+    setTuning(true)
+    try {
+      const exp = await api.tune(spec, nIter)
+      if (datasetRef.current !== spec.dataset_id) return
+      if (specKeyRef.current === submitted) {
+        showExperiment(exp) // 최적값을 제어판에 반영
+      } else {
+        // 탐색 중에 사용자가 설정을 바꿨으면 그 설정은 두고 결과만 보여 준다 (결과에는 '설정이 바뀌었습니다' 표시)
+        setExperiment(exp)
+        setExpSpecKey('')
+        setVizTab('model')
+      }
+      setResTab(exp.status === 'success' ? 'summary' : 'hermes')
+      const t = exp.tuning
+      if (t) notify(`자동 탐색 완료: 교차검증 ${fmt(t.current)} → ${fmt(t.best)}. 최적값으로 실험 #${exp.id}을 실행했습니다.`)
+      refreshHistory(spec.dataset_id)
+    } catch (e) {
+      notify((e as Error).message)
+    } finally {
+      setRunning(false)
+      setTuning(false)
+    }
+  }
+  const tuneBlocked = running ? '실행 중입니다' : previewError ?? (!spec ? '데이터와 모델을 먼저 고르세요' : null)
 
   const closeSettings = useCallback(() => setShowSettings(false), [])
   const algoName = (id: string) => allAlgos.find((a) => a.id === id)?.name ?? id
@@ -311,7 +347,7 @@ export default function App() {
             <select value={experiment?.id ?? ''} onChange={(e) => e.target.value && pickExperiment(+e.target.value)}>
               <option value="">실험 기록 ({history.length})</option>
               {history.map((h) => (
-                <option key={h.id} value={h.id}>#{h.id} {algoName(h.algorithm_id)} · {h.target} {h.status === 'error' ? '· 실패' : ''}</option>
+                <option key={h.id} value={h.id}>#{h.id} {algoName(h.algorithm_id)} · {h.target}{h.tuned ? ' · 🎯탐색' : ''} {h.status === 'error' ? '· 실패' : ''}</option>
               ))}
             </select>
           )}
@@ -345,7 +381,7 @@ export default function App() {
         <ModelPanel
           parts={parts} partId={partId} onPart={setPartId} algoId={algoId} onAlgo={selectAlgo}
           availability={availability} advice={advice} hp={hp} onHp={(k, v) => setHp((h) => ({ ...h, [k]: v }))}
-          onResetHp={() => algo && setHp(defaultsOf(algo))} task={effectiveTask}
+          onResetHp={() => algo && setHp(defaultsOf(algo))} task={effectiveTask} onTune={tune} tuneBlocked={tuneBlocked}
         />
         <VizPanel
           payload={payload} target={target} experiment={experiment} history={history} algoName={algoName}
@@ -356,7 +392,7 @@ export default function App() {
           algo={algo} running={running} tab={resTab} onTab={setResTab}
           datasetId={payload?.profile.dataset.id ?? null} chat={chat} algoName={algoName}
           onApply={applyAction} onScenario={applyScenario} onAskReferences={askReferences}
-          onRRun={onRRun} onNotify={notify}
+          onRRun={onRRun} onNotify={notify} tuning={tuning}
         />
       </main>
 

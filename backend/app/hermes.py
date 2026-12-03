@@ -205,7 +205,40 @@ def _cv_points(task: str, r: dict) -> tuple[list[str], list[str]]:
     return points, sugg
 
 
-def explain(spec, result: dict) -> dict:
+def _tuning_points(t: dict, algo: dict) -> tuple[list[str], list[str]]:
+    label = {"roc_auc": "ROC-AUC", "accuracy": "정확도", "r2": "R²"}.get(t["scoring"], t["scoring"])
+    best_t = next(x for x in t["trials"] if x["params"] == t["best_params"])
+    cur_t = next(x for x in t["trials"] if x.get("current"))
+    cur = t.get("current")
+    gain = t["best"] - cur if cur is not None else float("inf")
+    cur_txt = f"현재 설정 {cur:.4f} → 최적 {t['best']:.4f} ({gain:+.4f})" if cur is not None else \
+        f"현재 설정은 교차검증에서 학습에 실패 → 최적 {t['best']:.4f}"
+    points = [f"자동 탐색: 후보 {t['n_candidates']}개 조합을 학습 데이터 {t['folds']}겹 교차검증 {label}로 비교했습니다 "
+              f"(테스트 데이터는 탐색에 쓰지 않음). {cur_txt}."]
+    if t.get("n_failed"):
+        points.append(f"학습에 실패한 조합 {t['n_failed']}개는 순위에서 제외했습니다 (데이터에 비해 설정이 맞지 않는 경우).")
+    sugg = []
+    changed = [f"`{k}` {cur_t['params'][k]} → {v}" for k, v in t["best_params"].items() if cur_t["params"].get(k) != v]
+    if not changed:
+        points.append("현재 설정이 후보 중 가장 좋았습니다. 하이퍼파라미터보다 피처·데이터를 바꿔 보는 편이 효과적일 수 있습니다.")
+    else:
+        points.append("바뀐 값: " + ", ".join(changed[:8]))
+        if cur is not None and gain < (best_t.get("std") or 0):
+            points.append(f"개선 폭({gain:.4f})이 교차검증 표준편차({best_t['std']:.4f})보다 작아, 기존 설정과 **사실상 비슷한 성능**입니다.")
+    bounds = {h["key"]: (h.get("min"), h.get("max")) for h in algo["hyperparameters"]}
+    # 후보의 끝값이면서 허용 범위 끝(예: 잎 최소 1, 비율 1.0)이나 특수값 0(제한 없음·자동)이 아닌 경우만: 바깥에 더 나은 값이 있을 수 있다
+    edge = [k for k, v in t["best_params"].items() if k in t["search"] and len(t["search"][k]) > 2
+            and isinstance(v, (int, float)) and not isinstance(v, bool) and v != 0
+            and v in (t["search"][k][0], t["search"][k][-1]) and v not in bounds.get(k, ())]
+    if edge:
+        sugg.append("최적값이 탐색 후보의 끝값입니다 (" + ", ".join(f"`{k}`={t['best_params'][k]}" for k in edge[:4])
+                    + "). 그 바깥 값을 직접 넣어 한 번 더 확인해 보세요.")
+    if t["n_candidates"] <= 11:
+        sugg.append("조합을 20~40개로 늘리면 더 넓게 탐색합니다.")
+    return points, sugg
+
+
+def explain(spec, result: dict, tuning: dict | None = None) -> dict:
     a = spec.algo["id"]
     if a == "ttest":
         points, sugg = _ttest_points(result)
@@ -220,7 +253,8 @@ def explain(spec, result: dict) -> dict:
     cp, cs = _cv_points(spec.task, result)
     if not result.get("cv") and spec.task != "test" and (result.get("n_train") or 0) + (result.get("n_test") or 0) < 2000:
         cs = ["데이터가 많지 않아 테스트 점수가 분할 운에 흔들릴 수 있습니다. 교차검증(5겹)을 켜고 다시 실행해 확인해 보세요."]
-    return {"points": spec.warnings + points + cp, "suggestions": cs + sugg}
+    tp, ts = _tuning_points(tuning, spec.algo) if tuning else ([], [])
+    return {"points": spec.warnings + tp + points + cp, "suggestions": ts + cs + sugg}
 
 
 def explain_error(error: str) -> dict:

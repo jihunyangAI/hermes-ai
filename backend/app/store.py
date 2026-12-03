@@ -41,7 +41,8 @@ CREATE TABLE IF NOT EXISTS experiments (
     runtime_sec REAL,
     created_at TEXT NOT NULL,
     r_run TEXT,                    -- JSON: R로 실행해 비교한 결과
-    cv_folds INTEGER               -- 교차검증 조각 수 (0/NULL = 안 함)
+    cv_folds INTEGER,              -- 교차검증 조각 수 (0/NULL = 안 함)
+    tuning TEXT                    -- JSON: 자동 탐색 결과 (탐색 후 실행한 실험만)
 );
 CREATE TABLE IF NOT EXISTS chat_messages (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -58,7 +59,7 @@ CREATE TABLE IF NOT EXISTS chat_messages (
 CREATE INDEX IF NOT EXISTS ix_chat_dataset ON chat_messages(dataset_id, id);
 """
 
-JSON_COLS = {"features", "hyperparams", "result", "hermes", "tools", "actions", "applied", "r_run"}
+JSON_COLS = {"features", "hyperparams", "result", "hermes", "tools", "actions", "applied", "r_run", "tuning"}
 
 
 @contextmanager
@@ -76,7 +77,7 @@ def init_db() -> None:
     with connect() as con:
         con.executescript(SCHEMA)
         cols = {r[1] for r in con.execute("PRAGMA table_info(experiments)")}
-        for col, typ in (("r_run", "TEXT"), ("cv_folds", "INTEGER")):  # 이전 버전 DB
+        for col, typ in (("r_run", "TEXT"), ("cv_folds", "INTEGER"), ("tuning", "TEXT")):  # 이전 버전 DB
             if col not in cols:
                 con.execute(f"ALTER TABLE experiments ADD COLUMN {col} {typ}")
 
@@ -116,7 +117,8 @@ def next_experiment_no() -> int:
 def insert_experiment(**fields: Any) -> int:
     fields.setdefault("created_at", now())
     for k in JSON_COLS & fields.keys():
-        fields[k] = json.dumps(fields[k], ensure_ascii=False)
+        if fields[k] is not None:
+            fields[k] = json.dumps(fields[k], ensure_ascii=False)
     cols = ", ".join(fields)
     with connect() as con:
         cur = con.execute(
@@ -136,7 +138,7 @@ def set_r_run(exp_id: int, r_run: dict) -> None:
 
 
 def list_experiments(dataset_id: str | None = None) -> list[dict]:
-    q = ("SELECT id, dataset_id, algorithm_id, part, task, target, status, result, hyperparams, runtime_sec, created_at "
+    q = ("SELECT id, dataset_id, algorithm_id, part, task, target, status, result, hyperparams, runtime_sec, created_at, (tuning IS NOT NULL AND tuning != 'null') AS tuned "
          "FROM experiments")
     args: tuple = ()
     if dataset_id:

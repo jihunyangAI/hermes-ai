@@ -11,6 +11,7 @@ hyperparameters:
     type: int
     widget: slider
     default: 5
+    search: [2, 3, 4, 5, 6, 8, 10, 15]  # 자동 탐색 후보
     min: 1
     max: 30
     step: 1
@@ -21,6 +22,7 @@ hyperparameters:
     type: int
     widget: number
     default: 2
+    search: [2, 5, 10, 20, 50]  # 자동 탐색 후보
     min: 2
     max: 200
     map: { python: min_samples_split, r: minsplit }
@@ -29,6 +31,7 @@ hyperparameters:
     type: int
     widget: number
     default: 1
+    search: [1, 2, 5, 10, 20]  # 자동 탐색 후보
     min: 1
     max: 100
     map: { python: min_samples_leaf, r: minbucket }
@@ -37,6 +40,7 @@ hyperparameters:
     type: enum
     options: [gini, entropy]
     default: gini
+    search: [gini, entropy]  # 자동 탐색 후보
     tasks: [classification]
     help: R(rpart)에서는 gini / information 으로 대응됩니다.
 references:

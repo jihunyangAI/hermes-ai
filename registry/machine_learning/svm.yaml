@@ -11,6 +11,7 @@ hyperparameters:
     type: float
     widget: number
     default: 1.0
+    search: [0.1, 0.3, 1.0, 3.0, 10.0, 30.0, 100.0]  # 자동 탐색 후보
     min: 0.001
     max: 1000.0
     help: 클수록 학습 데이터에 더 맞추고(과적합 위험), 작을수록 경계를 부드럽게 합니다.
@@ -20,12 +21,14 @@ hyperparameters:
     type: enum
     options: [rbf, linear, poly]
     default: rbf
+    search: [rbf, linear]  # 자동 탐색 후보
     map: { python: kernel, r: kernel }
   - key: gamma
     label: gamma (0 = 1/피처 수)
     type: float
     widget: number
     default: 0.0
+    search: [0.0, 0.01, 0.03, 0.1, 0.3, 1.0]  # 자동 탐색 후보
     min: 0.0
     max: 100.0
     help: rbf·poly 커널의 영향 범위입니다. 클수록 경계가 구불구불해집니다.
@@ -35,6 +38,7 @@ hyperparameters:
     type: float
     widget: number
     default: 0.1
+    search: [0.05, 0.1, 0.2, 0.5]  # 자동 탐색 후보
     min: 0.0
     max: 10.0
     tasks: [regression]

@@ -11,6 +11,7 @@ hyperparameters:
     type: int
     widget: slider
     default: 300
+    search: [100, 200, 300, 500]  # 자동 탐색 후보
     min: 10
     max: 1000
     step: 10
@@ -21,6 +22,7 @@ hyperparameters:
     type: int
     widget: slider
     default: 0
+    search: [0, 5, 10, 15, 20]  # 자동 탐색 후보
     min: 0
     max: 50
     step: 1
@@ -30,12 +32,14 @@ hyperparameters:
     type: enum
     options: [sqrt, log2, all]
     default: sqrt
+    search: [sqrt, log2, all]  # 자동 탐색 후보
     map: { python: max_features, r: mtry }
   - key: min_samples_leaf
     label: 리프 최소 샘플 수
     type: int
     widget: number
     default: 1
+    search: [1, 2, 4, 8]  # 자동 탐색 후보
     min: 1
     max: 100
     map: { python: min_samples_leaf, r: min.node.size }

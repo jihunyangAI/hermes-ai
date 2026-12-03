@@ -573,3 +573,70 @@ def test_run_progress_python_and_r():
         assert any("교차검증" in s for s in steps), box[key]
         assert pcts == sorted(pcts), box[key]  # 진행률은 뒤로 가지 않는다
     assert client.get("/api/run/progress").json() == {"running": False}
+
+
+# ---------------------------------------------------------------- 하이퍼파라미터 자동 탐색
+@pytest.mark.parametrize("example,algo,target,features", [
+    ("titanic", "decision_tree", "survived", TITANIC),
+    ("iris", "knn", "species", IRIS),
+    ("mtcars", "svm", "mpg", ["wt", "hp", "cyl"]),
+])
+def test_tuning_then_run(example, algo, target, features):
+    ds = _load(example)
+    r = client.post("/api/experiments/tune", json={"dataset_id": ds, "algorithm_id": algo, "target": target,
+                                                   "features": features, "n_iter": 10})
+    assert r.status_code == 200, r.text
+    exp = r.json()
+    t = exp["tuning"]
+    assert exp["status"] == "success" and t["n_candidates"] >= 2
+    assert t["trials"][0]["mean"] == t["best"] >= t["current"]  # 현재 설정도 후보 1번이므로 최적은 그 이상
+    assert sum(x["current"] for x in t["trials"]) == 1
+    assert exp["hyperparams"] == t["best_params"]  # 최적값으로 실행한 실험
+    assert t["scoring"] == {"titanic": "roc_auc", "iris": "accuracy", "mtcars": "r2"}[example]
+    assert "make_estimator" in t["code"] and "X_test" not in t["code"].split("# 4. 하이퍼파라미터 자동 탐색")[1]
+    assert any("자동 탐색" in p for p in exp["hermes"]["points"])
+    hist = client.get(f"/api/experiments?dataset_id={ds}").json()
+    assert next(h for h in hist if h["id"] == exp["id"])["tuned"]
+    if RSCRIPT is not None:  # 최적값으로 만든 실험도 R 비교가 된다
+        rr = client.post(f"/api/experiments/{exp['id']}/r").json()
+        assert rr["status"] == "success", rr["error"]
+
+
+def test_tuning_validation():
+    ds = _load("titanic")
+    base = {"dataset_id": ds, "target": "survived", "features": TITANIC}
+    r = client.post("/api/experiments/tune", json={**base, "algorithm_id": "logit", "n_iter": 10})
+    assert r.status_code == 400 and "머신러닝" in r.json()["detail"]
+    r = client.post("/api/experiments/tune", json={**base, "algorithm_id": "random_forest", "n_iter": 7})
+    assert r.status_code == 400 and "조합 수" in r.json()["detail"]
+    from app import codegen
+    spec = codegen.build_spec({**base, "algorithm_id": "decision_tree"})
+    assert "criterion" in codegen.search_space(spec)
+    spec = codegen.build_spec({"dataset_id": _load("mtcars"), "algorithm_id": "decision_tree", "target": "mpg", "features": ["wt"]})
+    assert "criterion" not in codegen.search_space(spec)  # 회귀에는 쓰이지 않는 파라미터는 탐색하지 않음
+
+
+def test_tuning_small_data_failed_candidates_and_plain_run_flag():
+    # mtcars 학습 25행·3겹 → 조각 학습 약 16행. 현재 설정 n_neighbors=20은 교차검증에서 실패(NaN)하지만 탐색은 계속된다
+    ds = _load("mtcars")
+    r = client.post("/api/experiments/tune", json={"dataset_id": ds, "algorithm_id": "knn", "target": "mpg",
+                                                   "features": ["wt", "hp", "cyl"], "hyperparams": {"n_neighbors": 20},
+                                                   "n_iter": 20})
+    assert r.status_code == 200, r.text
+    t = r.json()["tuning"]
+    assert t["current"] is None and t["n_failed"] >= 1 and t["best"] is not None
+    assert t["trials"][0]["mean"] == t["best"] and t["trials"][-1]["mean"] is None  # 실패한 조합은 맨 뒤
+    assert all(x["params"]["n_neighbors"] <= 16 for x in t["trials"] if not x["current"])  # 이웃 수 후보 제한
+    assert r.json()["hyperparams"]["n_neighbors"] <= 16
+    # 일반 실행은 '탐색' 표시가 붙지 않는다
+    plain = client.post("/api/experiments", json={"dataset_id": ds, "algorithm_id": "knn", "target": "mpg",
+                                                  "features": ["wt", "hp"]}).json()
+    hist = client.get(f"/api/experiments?dataset_id={ds}").json()
+    assert not next(h for h in hist if h["id"] == plain["id"])["tuned"] and plain.get("tuning") is None
+
+
+def test_runner_session_blocks_and_cancels():
+    from app import runner
+    with runner.session():
+        assert runner.busy() and runner.cancel() and runner.session_cancelled()
+    assert not runner.busy() and not runner.session_cancelled()

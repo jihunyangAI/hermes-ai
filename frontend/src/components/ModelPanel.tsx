@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import type { Algorithm, HyperParam, Part, Task } from '../api'
 import { TASK_LABEL } from '../api'
 
@@ -15,12 +16,16 @@ interface Props {
   onHp: (key: string, v: HPValue) => void
   onResetHp: () => void
   task: Task
+  onTune: (nIter: number) => void
+  tuneBlocked: string | null // null = 탐색 가능, 문자열 = 불가 사유
 }
 
 export function ModelPanel(p: Props) {
   const part = p.parts.find((x) => x.id === p.partId)
   const algo = part?.algorithms.find((a) => a.id === p.algoId) ?? p.parts.flatMap((x) => x.algorithms).find((a) => a.id === p.algoId)
   const params = (algo?.hyperparameters ?? []).filter((h) => !h.tasks || h.tasks.includes(p.task))
+  const [nIter, setNIter] = useState(20)
+  const tunable = algo?.part === 'machine_learning' && params.some((h) => h.search && h.search.length > 1)
 
   return (
     <section className="panel model-panel">
@@ -70,6 +75,22 @@ export function ModelPanel(p: Props) {
         {params.length > 0 && <button className="link" onClick={p.onResetHp}>기본값으로</button>}
       </header>
       {algo && <p className="muted">{algo.description}</p>}
+      {tunable && (
+        <div className="tune-box" title={p.tuneBlocked ?? '학습 데이터 교차검증으로 후보 조합을 비교한 뒤, 가장 좋은 값으로 실험을 실행합니다'}>
+          <div>
+            <b>🎯 자동 탐색</b>
+            <span className="muted"> — 여러 조합을 교차검증으로 비교해 최적값으로 실행</span>
+          </div>
+          <div className="tune-row">
+            <select value={nIter} onChange={(e) => setNIter(+e.target.value)}>
+              <option value={10}>빠르게 (10조합)</option>
+              <option value={20}>보통 (20조합)</option>
+              <option value={40}>넓게 (40조합)</option>
+            </select>
+            <button disabled={!!p.tuneBlocked} onClick={() => p.onTune(nIter)}>탐색 후 실행</button>
+          </div>
+        </div>
+      )}
       <div className="hp-list">
         {params.map((h) => <HpControl key={h.key} h={h} value={p.hp[h.key] ?? h.default} onChange={(v) => p.onHp(h.key, v)} />)}
         {algo && params.length === 0 && <p className="muted">조정할 하이퍼파라미터가 없습니다.</p>}

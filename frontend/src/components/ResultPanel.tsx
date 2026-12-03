@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import type { Algorithm, ChatAction, Experiment, ExperimentResult, RRun } from '../api'
+import type { Algorithm, ChatAction, Experiment, ExperimentResult, RRun, Tuning } from '../api'
 import type { Chat } from '../useChat'
 import { METRIC_LABEL, api, fmt } from '../api'
 import { highlight } from '../highlight'
@@ -27,6 +27,7 @@ interface Props {
   onAskReferences: () => void
   onRRun: (expId: number, r: RRun) => void
   onNotify: (msg: string) => void
+  tuning: boolean
 }
 
 export function ResultPanel(p: Props) {
@@ -68,7 +69,7 @@ export function ResultPanel(p: Props) {
           chat={p.chat} datasetReady={!!p.datasetId} algoName={p.algoName} onApply={p.onApply} onScenario={p.onScenario}
           running={p.running} hidden={p.tab !== 'chat'}
         />
-        {p.running && p.tab !== 'chat' && <RunProgress label="헤르메스가 실험 중입니다" />}
+        {p.running && p.tab !== 'chat' && <RunProgress label={p.tuning ? '헤르메스가 하이퍼파라미터를 탐색하고 있습니다 (끝나면 최적값으로 실험을 실행합니다)' : '헤르메스가 실험 중입니다'} />}
         {!p.running && p.tab === 'summary' && <Summary exp={exp} />}
         {!p.running && (p.tab === 'python' || p.tab === 'r') && (
           <CodeView lang={p.tab} code={code?.[p.tab] ?? null} expId={showPreview ? undefined : exp?.id} error={showPreview ? p.previewError : null} isPreview={showPreview} />
@@ -114,6 +115,8 @@ function Summary({ exp }: { exp: Experiment | null }) {
         {r.n_train !== undefined && <div className="metric alt"><div className="m-label">학습 / 테스트</div><div className="m-value small">{r.n_train} / {r.n_test}</div></div>}
       </div>
 
+      {exp?.tuning && <TuningView t={exp.tuning} />}
+
       {r.cv && <CvTable cv={r.cv} test={r.metrics} />}
 
       {r.test && <GroupTest t={r.test} />}
@@ -134,6 +137,43 @@ function Summary({ exp }: { exp: Experiment | null }) {
         </table>
       )}
       {r.versions && <p className="muted versions">실행 환경: {Object.entries(r.versions).map(([k, v]) => `${k} ${v}`).join(' · ')}</p>}
+    </div>
+  )
+}
+
+const SCORE_LABEL: Record<string, string> = { roc_auc: 'ROC-AUC', accuracy: '정확도', r2: 'R²' }
+
+function TuningView({ t }: { t: Tuning }) {
+  const cur = t.trials.find((x) => x.current)?.params ?? {}
+  const keys = Object.keys(t.search)
+  const top = t.trials.slice(0, 10)
+  const curRank = t.trials.findIndex((x) => x.current) + 1
+  return (
+    <div className="tuning">
+      <div className="tuning-head">
+        <b>🎯 자동 탐색</b> — 후보 {t.n_candidates}개 · 학습 데이터 {t.n_train}행 {t.folds}겹 교차검증 {SCORE_LABEL[t.scoring]} ·{' '}
+        {t.current == null ? '현재 설정은 학습 실패' : <>현재 설정 {fmt(t.current)}</>} → <b>최적 {fmt(t.best)}</b>
+        {t.current != null && <> ({t.best - t.current >= 0 ? '+' : ''}{fmt(t.best - t.current)})</>} · {t.runtime_sec}초
+        {!!t.n_failed && <> · 실패 {t.n_failed}개 제외</>}
+        <div className="muted small">탐색에는 테스트 데이터를 쓰지 않았습니다. 위 테스트 지표는 최적값으로 학습한 모델의 성능입니다.</div>
+      </div>
+      <table className="tbl cmp">
+        <thead><tr><th>순위</th><th>CV {SCORE_LABEL[t.scoring]} (평균 ± 표준편차)</th>{keys.map((k) => <th key={k}>{k}</th>)}</tr></thead>
+        <tbody>
+          {top.map((x, i) => (
+            <tr key={i} className={i === 0 ? 'sig' : x.current ? 'cur' : ''}>
+              <td>{i + 1}{i === 0 ? ' 최적' : ''}{x.current ? ' (현재)' : ''}</td>
+              <td>{x.mean == null ? '학습 실패' : <>{fmt(x.mean)} ± {fmt(x.std)}</>}</td>
+              {keys.map((k) => <td key={k} className={x.params[k] !== cur[k] ? 'changed' : 'muted'}>{String(x.params[k])}</td>)}
+            </tr>
+          ))}
+          {curRank > 10 && <tr className="cur"><td colSpan={2 + keys.length}>현재 설정은 {t.current == null ? '학습 실패' : `${curRank}위 (${fmt(t.current)})`}</td></tr>}
+        </tbody>
+      </table>
+      <details className="tune-code">
+        <summary>탐색 코드 보기 (Python)</summary>
+        <pre className="code"><code dangerouslySetInnerHTML={{ __html: highlight(t.code, 'python') }} /></pre>
+      </details>
     </div>
   )
 }
