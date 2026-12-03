@@ -36,7 +36,7 @@ npm run build    :: 설치 파일 → desktop\src-tauri\target\release\bundle\ns
 | 통계 파트 | 선형회귀(OLS, 강건 표준오차), 로지스틱 회귀(logit/probit), 독립표본 t-검정(Welch/Student), 일원분산분석(F/Welch + Tukey 사후검정), Mann-Whitney U |
 | 머신러닝 파트 | 의사결정나무, 랜덤포레스트, XGBoost, LightGBM, SVM, KNN (회귀·분류) |
 | 제어판 | `registry/*.yaml` 정의에서 하이퍼파라미터 위젯 자동 생성, 범위 검증 |
-| 코드 | 실행 전 미리보기, 실행된 Python 코드 + 대응 R 코드(rpart/ranger/xgboost/lm/glm/t.test), 복사·다운로드, [▶ Python/R 콘솔에서 실행] — 새 콘솔 창에서 실행하고 끝나면 `>>>`/`>` 에서 변수(model, df …)를 이어서 다룸, 그래프 창 표시 |
+| 코드 | 실행 전 미리보기, 실행된 Python 코드 + 대응 R 코드(rpart/ranger/xgboost/lm/glm/t.test), 복사·다운로드, [▶ Python/R 콘솔에서 실행] — 새 콘솔 창에서 실행하고 끝나면 `>>>`/`>` 에서 변수(model, df …)를 이어서 다룸, 그래프 창 표시, R 탭 [RStudio로 열기] — 실험 폴더를 RStudio 프로젝트로 열고 experiment.R을 편집기에 띄움 |
 | 교차검증 | 3·5·10겹 (분류는 층화) — 조각별 점수, 평균 ± 표준편차, 한 번 나눈 테스트 점수가 운이었는지 판정. Python·R 코드 모두 생성 |
 | Python vs R | R 코드를 실제로 실행해 Python 결과와 비교 — 같은 학습/테스트 행 사용, 지표·계수 비교표와 일치 판정 (R 4.2+ 필요) |
 | 시각화 | 데이터 탐색(분포·상관 히트맵·결측치), 모델 결과(혼동행렬·ROC·실제vs예측·잔차·변수 중요도·계수 신뢰구간·그룹 박스플롯), 실험 비교 |

@@ -966,3 +966,4 @@ hermes/
 - [x] 대화 AI 선택: 맨 위 🤖 모델 표시·변경 — Claude Code / ChatGPT(Codex CLI) / Gemini(Antigravity CLI) (로그인 CLI 방식, 제공자별 세션, 답변마다 모델 표시, Codex 셸·파일 도구 차단, 엔진 Host 검사)
 - [x] 모델 저장·예측: 실험 실행 때 model.joblib 저장(sklearn 파이프라인 / statsmodels), zip 내보내기, 새 CSV 예측(자식 프로세스, 결과 CSV·미리보기·정답 있으면 성능)
 - [x] 코드 탭 [▶ 콘솔에서 실행]: Python(`python -i`) / R(Rterm + .First에서 source) 새 콘솔 창, 실험 폴더의 console_python·console_r에 코드·데이터 사본
+- [x] R 탭 [RStudio로 열기]: 실험 폴더 hermes_expN_R을 .Rproj로 열고 .Rprofile 훅(rstudio.sessionInit)으로 experiment.R을 편집기에 표시

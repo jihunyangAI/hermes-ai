@@ -260,12 +260,17 @@ function CodeView({ lang, code, expId, error, isPreview, onNotify }: { lang: 'py
     a.click()
     URL.revokeObjectURL(a.href)
   }
-  const launch = async () => {
+  const launch = async (target: 'console' | 'rstudio' = 'console') => {
     if (!expId) return
     setLaunching(true)
     try {
-      await api.openConsole(expId, lang)
-      onNotify(`${lang === 'python' ? 'Python' : 'R'} 콘솔 창을 열었습니다 — 실행이 끝나면 그 창에서 변수를 이어서 다룰 수 있습니다`)
+      if (target === 'rstudio') {
+        await api.openRStudio(expId)
+        onNotify('RStudio를 여는 중입니다 — 실험 폴더가 프로젝트로 열리고 experiment.R이 편집기에 뜹니다. [Source]로 실행하세요')
+      } else {
+        await api.openConsole(expId, lang)
+        onNotify(`${lang === 'python' ? 'Python' : 'R'} 콘솔 창을 열었습니다 — 실행이 끝나면 그 창에서 변수를 이어서 다룰 수 있습니다`)
+      }
     } catch (e) {
       onNotify((e as Error).message)
     } finally {
@@ -277,9 +282,15 @@ function CodeView({ lang, code, expId, error, isPreview, onNotify }: { lang: 'py
       <div className="code-bar">
         <span className="muted">{isPreview ? '미리보기 — 실행하면 이 코드가 그대로 실행됩니다' : lang === 'python' ? '헤르메스가 실제로 실행한 코드' : 'Python과 같은 설정의 R 코드 · [⇄ Python vs R] 탭에서 실제로 실행해 비교할 수 있습니다'}</span>
         {expId && !isPreview && (
-          <button className="primary" onClick={launch} disabled={launching}
+          <button className="primary" onClick={() => launch()} disabled={launching}
             title={lang === 'python' ? '새 창에서 python -i로 실행합니다. 끝나면 >>> 에서 변수(model, df …)를 이어서 쓸 수 있습니다' : '새 R 콘솔 창에서 실행합니다. 끝나면 > 에서 변수를 이어서 쓸 수 있습니다'}>
             {launching ? '여는 중…' : `▶ ${lang === 'python' ? 'Python' : 'R'} 콘솔에서 실행`}
+          </button>
+        )}
+        {expId && !isPreview && lang === 'r' && (
+          <button onClick={() => launch('rstudio')} disabled={launching}
+            title="실험 폴더를 RStudio 프로젝트로 열고 experiment.R을 편집기에 띄웁니다 (데이터 파일이 같은 폴더에 있어 바로 실행 가능)">
+            RStudio로 열기
           </button>
         )}
         <button onClick={copy}>{copied ? '복사됨 ✓' : '복사'}</button>

@@ -293,6 +293,13 @@ def open_folder(payload: dict):
     return {"ok": True}
 
 
+@app.post("/api/experiments/{exp_id}/rstudio")
+def open_rstudio(exp_id: int):
+    """실험 R 코드를 RStudio 프로젝트로 연다."""
+    exp = get_experiment(exp_id)
+    return console.open_rstudio(exp, _dataset_or_404(exp["dataset_id"]))
+
+
 @app.post("/api/experiments/{exp_id}/console/{lang}")
 def open_console(exp_id: int, lang: str):
     """실험 코드를 새 콘솔 창(Python 또는 R)에서 실행한다."""

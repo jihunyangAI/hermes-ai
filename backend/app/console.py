@@ -92,8 +92,8 @@ def _clean_env() -> dict:
     return env
 
 
-def _prepare(exp: dict, ds: dict, lang: str) -> Path:
-    folder = EXPERIMENTS_DIR / f"exp_{exp['id']:05d}" / f"console_{lang}"
+def _prepare(exp: dict, ds: dict, lang: str, name: str | None = None) -> Path:
+    folder = EXPERIMENTS_DIR / f"exp_{exp['id']:05d}" / (name or f"console_{lang}")
     folder.mkdir(parents=True, exist_ok=True)
     src = Path(ds["path"])
     if not src.exists():
@@ -141,3 +141,71 @@ def launch(exp: dict, ds: dict, lang: str) -> dict:
         cmd = [str(rterm), "--no-save", "--no-restore"]
     subprocess.Popen(cmd, cwd=folder, env=env, creationflags=_NEW_CONSOLE)  # noqa: S603 -- 앱이 만든 코드·고정 실행 파일
     return {"folder": str(folder), "lang": lang}
+
+
+# ------------------------------------------------------------------ RStudio
+RPROJ = """Version: 1.0
+
+RestoreWorkspace: No
+SaveWorkspace: No
+AlwaysSaveHistory: No
+
+EnableCodeIndexing: Yes
+Encoding: UTF-8
+
+AutoAppendNewline: Yes
+"""
+
+# 프로젝트 .Rprofile (ASCII): 사용자 프로필을 읽고, RStudio가 뜨면 experiment.R을 편집기에 연다
+RSTUDIO_PROFILE = """# Hermes: load the user's profile, then open experiment.R in the RStudio editor
+local({
+  p <- Sys.getenv("R_PROFILE_USER", path.expand("~/.Rprofile"))
+  if (nzchar(p) && file.exists(p) && normalizePath(p) != normalizePath(".Rprofile", mustWork = FALSE))
+    try(sys.source(p, envir = globalenv()))
+})
+setHook("rstudio.sessionInit", function(newSession) {
+  f <- file.path(getwd(), "experiment.R")
+  if (requireNamespace("rstudioapi", quietly = TRUE)) try(rstudioapi::navigateToFile(f))
+  else if (exists(".rs.api.navigateToFile")) try(get(".rs.api.navigateToFile")(f))
+}, action = "append")
+"""
+
+
+def find_rstudio() -> str | None:
+    if p := shutil.which("rstudio"):
+        return p
+    for base in (os.environ.get("ProgramFiles", r"C:\Program Files"), os.environ.get("LOCALAPPDATA", "")):
+        for sub in ("RStudio", r"Posit\RStudio", r"Programs\RStudio"):
+            cand = Path(base) / sub / "rstudio.exe"
+            if base and cand.exists():
+                return str(cand)
+    try:
+        import winreg
+
+        for hive in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+            try:
+                with winreg.OpenKey(hive, r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\rstudio.exe") as k:
+                    v = winreg.QueryValue(k, None)
+                    if v and Path(v).exists():
+                        return v
+            except OSError:
+                continue
+    except ImportError:  # pragma: no cover
+        pass
+    return None
+
+
+def open_rstudio(exp: dict, ds: dict) -> dict:
+    """실험 폴더(console_r)를 RStudio 프로젝트로 열고 experiment.R을 편집기에 띄운다 (작업 폴더 = 데이터가 있는 폴더)."""
+    if not exp.get("code_r"):
+        raise SpecError("실행할 R 코드가 없습니다.")
+    rstudio = find_rstudio()
+    if not rstudio:
+        raise SpecError("RStudio를 찾을 수 없습니다. RStudio를 설치한 뒤 다시 시도하세요 (https://posit.co/download/rstudio-desktop/).")
+    folder = _prepare(exp, ds, "r", f"hermes_exp{exp['id']}_R")  # RStudio 창 제목 = 폴더 이름
+    proj = folder / f"hermes_exp{exp['id']}.Rproj"
+    if not proj.exists():
+        proj.write_text(RPROJ, encoding="ascii")
+    (folder / ".Rprofile").write_text(RSTUDIO_PROFILE, encoding="ascii")
+    subprocess.Popen([rstudio, str(proj)], cwd=folder, env=_clean_env())  # noqa: S603 -- 찾은 RStudio 실행 파일 + 앱이 만든 프로젝트
+    return {"folder": str(folder), "project": str(proj)}

@@ -902,3 +902,26 @@ def test_open_console_python_and_r(monkeypatch):
         assert "Rterm" in cmd[0] or cmd[0].endswith("R.exe")
         assert kw["env"]["R_PROFILE_USER"].endswith("run_console.R")
     assert client.post(f"/api/experiments/{exp['id']}/console/julia").status_code == 400
+
+
+def test_open_rstudio(monkeypatch, tmp_path):
+    """[RStudio로 열기]: 실험 폴더를 RStudio 프로젝트로 만들고 RStudio를 띄운다 (창은 띄우지 않음)."""
+    from app import console
+
+    ds = _load("titanic")
+    exp = client.post("/api/experiments", json={"dataset_id": ds, "algorithm_id": "decision_tree", "target": "survived",
+                                                "features": TITANIC, "hyperparams": {"max_depth": 3}}).json()
+    calls = []
+    monkeypatch.setattr(console.subprocess, "Popen", lambda cmd, **kw: calls.append((cmd, kw)))
+    monkeypatch.setattr(console, "find_rstudio", lambda: None)
+    r = client.post(f"/api/experiments/{exp['id']}/rstudio")
+    assert r.status_code == 400 and "RStudio" in r.json()["detail"] and not calls
+    fake = tmp_path / "rstudio.exe"
+    monkeypatch.setattr(console, "find_rstudio", lambda: str(fake))
+    r = client.post(f"/api/experiments/{exp['id']}/rstudio")
+    assert r.status_code == 200, r.text
+    cmd, kw = calls[-1]
+    folder, proj = Path(r.json()["folder"]), Path(r.json()["project"])
+    assert cmd == [str(fake), str(proj)] and kw["cwd"] == folder and proj.suffix == ".Rproj"
+    assert (folder / "experiment.R").read_text(encoding="utf-8") == exp["code_r"]
+    assert (folder / "titanic.csv").exists() and "navigateToFile" in (folder / ".Rprofile").read_text(encoding="ascii")
