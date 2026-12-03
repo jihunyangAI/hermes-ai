@@ -867,3 +867,12 @@ def test_predict_script_edge_cases():
     # 같은 이름 열이 이미 있으면 번호를 붙인다
     again, _ = ps.predict(bundle, out.drop(columns=["label"]))
     assert "예측_label_2" in again.columns
+
+
+def test_goal_reply_rules_in_prompt():
+    """분석 목표 답변 규칙(사용자 요청): 항상 전략·주의점·시나리오, 불가능하면 이유와 함께 거절."""
+    from app.assistant import SYSTEM_PROMPT
+
+    for s in ("### 분석 전략", "### 주의점", "**항상**", "이 목표는 이 데이터로는 분석할 수 없습니다.", "### 이유",
+              "### 대신 할 수 있는 것", "scenario 액션은 넣지 않는다"):
+        assert s in SYSTEM_PROMPT, s
