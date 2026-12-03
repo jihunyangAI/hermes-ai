@@ -213,7 +213,7 @@ for k, v in train_scores.items():
 {% if permutation %}
 # 7. 변수 중요도 (순열 중요도: 테스트 데이터에서 변수 하나를 섞었을 때 점수가 얼마나 떨어지는지)
 #    {{ algo.name }}은(는) 모델 자체의 중요도가 없어 이 방법을 씁니다.
-pi = permutation_importance(model, X_test, y_test, n_repeats=5, random_state=SEED, n_jobs=-1)
+pi = permutation_importance(model, X_test, y_test, n_repeats=5, random_state=SEED, n_jobs={{ 1 if algo.id == 'torch_mlp' else -1 }}){{ '  # PyTorch는 자체적으로 여러 코어를 쓰므로 한 프로세스에서' if algo.id == 'torch_mlp' }}
 importance = pd.Series(pi.importances_mean, index=FEATURES).sort_values(ascending=False)
 {% elif coef %}
 # 7. 변수 중요도 (계수의 절댓값 -- 수치형은 표준화했으므로 크기를 비교할 수 있음. 다중 분류는 클래스 평균)

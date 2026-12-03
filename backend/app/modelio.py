@@ -76,6 +76,8 @@ def _readme(exp: dict, ds: dict | None) -> str:
   import joblib
   bundle = joblib.load("model.joblib")   # dict: model, features, target, classes ...
   # bundle["model"]은 학습 데이터 80%로 학습한 모델입니다 (전처리 포함).
+  # 심층 신경망(PyTorch) 모델은 불러오기 전에 같은 클래스가 있어야 합니다: from predict import HermesTorchNet
+  #   (predict.py가 있는 폴더에서, torch 설치 필요) 후 __main__에 등록 — 가장 쉬운 방법은 predict.py로 예측하는 것입니다.
 
 주의: 모델 파일은 pickle 형식이라 믿을 수 있는 파일만 여세요. 학습 때와 같은 버전의 패키지에서 여는 것이 안전합니다.
 {_DATA_NOTE if exp['algorithm_id'] in DATA_INSIDE else ''}"""

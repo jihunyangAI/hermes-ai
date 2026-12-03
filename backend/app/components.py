@@ -35,9 +35,28 @@ def _uv() -> str | None:
     return shutil.which("uv")
 
 
+INSTALL_TIMEOUT = 40 * 60  # 초. 이보다 오래 걸리면 멈추고 다시 시도할 수 있게 한다
+
+
+def _running(cid: str) -> bool:
+    with _lock:
+        return _jobs.get(cid, {}).get("state") == "running"
+
+
 def installed(cid: str) -> bool:
+    """설치가 끝난 상태인지 (설치 중에는 폴더만 생겨도 아직 아님). 패키지 메타데이터까지 있어야 완료."""
+    if _running(cid):
+        return False
     importlib.invalidate_caches()
-    return importlib.util.find_spec(cid) is not None
+    if importlib.util.find_spec(cid) is None:
+        return False
+    try:
+        from importlib.metadata import PackageNotFoundError, version as v
+
+        v(cid)
+        return True
+    except PackageNotFoundError:
+        return False
 
 
 def version(cid: str) -> str | None:
@@ -80,13 +99,30 @@ def _install(cid: str) -> None:
         cmd = [uv, "pip", "install", "--python", sys.executable, *c["packages"], "--index-url", c["index_url"]]
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
                                 errors="replace", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        for line in proc.stdout:  # type: ignore[union-attr]
-            log += line
-            with _lock:
-                _jobs[cid]["log"] = log
-        rc = proc.wait()
-        if rc != 0 or not installed(cid):
+        timed_out = threading.Event()
+
+        def _kill():
+            timed_out.set()
+            proc.kill()
+
+        killer = threading.Timer(INSTALL_TIMEOUT, _kill)  # 멈춘 설치는 끊고 다시 시도할 수 있게
+        killer.start()
+        try:
+            for line in proc.stdout:  # type: ignore[union-attr]
+                log = (log + line)[-20000:]
+                with _lock:
+                    _jobs[cid]["log"] = log
+            rc = proc.wait()
+        finally:
+            killer.cancel()
+        with _lock:
+            _jobs[cid]["state"] = "checking"
+        if rc != 0:
+            if timed_out.is_set():
+                raise RuntimeError(f"설치가 {INSTALL_TIMEOUT // 60}분 넘게 끝나지 않아 중단했습니다. 인터넷 연결을 확인한 뒤 다시 시도하세요.")
             raise RuntimeError(f"설치에 실패했습니다 (코드 {rc}). 인터넷 연결을 확인하세요.")
+        if not installed(cid):
+            raise RuntimeError("설치 명령은 끝났지만 패키지를 불러올 수 없습니다. 헤르메스를 다시 시작한 뒤 확인하세요.")
         with _lock:
             _jobs[cid].update(state="done", error=None, finished=time.time())
     except Exception as e:  # noqa: BLE001 -- 사용자에게 사유를 보여 준다
@@ -98,7 +134,8 @@ def start_install(cid: str) -> dict:
     if cid not in COMPONENTS:
         raise SpecError(f"알 수 없는 구성요소입니다: {cid}")
     with _lock:
-        if _jobs.get(cid, {}).get("state") == "running":
+        job = _jobs.get(cid, {})
+        if job.get("state") == "running" and time.time() - job.get("started", 0) < INSTALL_TIMEOUT + 60:
             return {"started": False}
         if installed(cid):
             return {"started": False, "installed": True}

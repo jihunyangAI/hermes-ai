@@ -153,7 +153,9 @@ function RequiresBox({ id }: { id: string }) {
         setSt(s)
         if (s?.installing) timer = window.setTimeout(poll, 2000)
       } catch (e) {
-        if (alive) setErr((e as Error).message)
+        if (!alive) return
+        setErr((e as Error).message)
+        timer = window.setTimeout(poll, 5000) // 엔진 재시작 등으로 실패해도 계속 확인
       }
     }
     poll()
@@ -175,7 +177,7 @@ function RequiresBox({ id }: { id: string }) {
     <div className="requires-box">
       <div><b>{st.name}이(가) 필요합니다</b> <span className="muted">— 처음 한 번만 설치합니다 ({st.size}, 인터넷 필요)</span></div>
       {st.installing ? (
-        <div className="requires-progress"><span className="spinner" /> 설치 중… <span className="muted">{lastLine.slice(0, 80)}</span></div>
+        <div className="requires-progress"><span className="spinner" /> 설치 중… <span className="muted">{err ? `(상태 확인 실패: ${err})` : lastLine.slice(0, 80)}</span></div>
       ) : (
         <button className="primary" onClick={install}>{st.name} 설치</button>
       )}

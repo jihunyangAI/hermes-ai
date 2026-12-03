@@ -36,7 +36,8 @@ hyperparameters:
     min: 1
     max: 10
     step: 1
-    map: { python: max_depth, r: interaction.depth }
+    help: "R(gbm)의 interaction.depth는 분할 횟수라, 같은 값이어도 Python(깊이)보다 작은 트리가 됩니다."
+    map: { python: max_depth, r: "interaction.depth (뜻이 조금 다름)" }
   - key: subsample
     label: 행 샘플링 비율
     type: float

@@ -90,7 +90,8 @@ def _ml_points(algo_id: str, task: str, r: dict, hp: dict):
             "extra_trees": "리프 최소 샘플 수를 5~10으로 늘리거나 최대 깊이를 10 정도로 제한하세요",
             "gradient_boosting": f"학습률을 {max(0.01, float(hp.get('learning_rate', 0.1)) / 2):g}로 낮추고 행 샘플링을 0.8로, 트리 깊이를 {max(2, int(hp.get('max_depth', 3)) - 1)}로 줄여 보세요",
             "adaboost": "약한 분류기 개수를 줄이거나 트리 깊이를 1로 낮추세요 (잡음 데이터에 가중치가 쏠렸을 수 있음)",
-            "linear_model": f"규제 강도를 {float(hp.get('alpha', 1.0)) * 10:g} 정도로 높이세요",
+            "linear_model": ("규제 방식을 Ridge나 Lasso로 바꿔 규제를 켜세요" if hp.get("penalty") == "none"
+                             else f"규제 강도를 {float(hp.get('alpha', 1.0)) * 10:g} 정도로 높이세요"),
             "mlp": f"L2 규제를 {max(0.001, float(hp.get('alpha', 0.0001)) * 10):g} 정도로 높이거나 은닉층을 줄이고, 조기 종료를 켜세요",
             "naive_bayes": "피처 수를 줄이거나 분산 보정값을 높이세요",
             "torch_mlp": f"드롭아웃을 {min(0.5, float(hp.get('dropout', 0.1)) + 0.2):g}로 올리고 가중치 감쇠를 높이거나 은닉층을 줄이세요",
@@ -101,7 +102,7 @@ def _ml_points(algo_id: str, task: str, r: dict, hp: dict):
         issues.append({"issue": f"학습 행이 {r.get('n_train')}개뿐이라 잎 최소 샘플 수({hp.get('min_child_samples')}) 때문에 트리가 거의 자라지 못합니다.",
                        "fix": "잎 최소 샘플 수를 3~5로 낮추거나, 작은 데이터에는 랜덤포레스트·선형 모델을 쓰세요"})
     n = (r.get("n_train") or 0) + (r.get("n_test") or 0)
-    if algo_id in ("svm", "knn") and n > 20000:
+    if algo_id in ("svm", "knn", "mlp", "gradient_boosting", "adaboost") and n > 20000:
         issues.append({"issue": f"{n:,}행은 이 모델에 큰 편이라 학습·예측이 느립니다.",
                        "fix": "데이터를 샘플링하거나 LightGBM 같은 트리 부스팅 모델을 쓰세요"})
     fi = r.get("feature_importance") or []
@@ -114,7 +115,9 @@ def _ml_points(algo_id: str, task: str, r: dict, hp: dict):
                 issues.append({"issue": f"`{fi[0]['feature']}` 하나가 중요도의 {_pct(share)}를 차지합니다 → 타겟 정보가 새어 들어간(누수) 변수인지 확인이 필요합니다.",
                                "fix": "그 변수가 예측 시점에 실제로 알 수 있는 값인지 확인하고, 빼고 다시 실행해 보세요"})
     nxt = {"decision_tree": "랜덤포레스트", "random_forest": "XGBoost", "xgboost": "LightGBM", "lightgbm": "XGBoost",
-           "svm": "랜덤포레스트", "knn": "SVM"}.get(algo_id, "랜덤포레스트")
+           "svm": "랜덤포레스트", "knn": "SVM", "extra_trees": "랜덤포레스트", "gradient_boosting": "LightGBM",
+           "adaboost": "그래디언트 부스팅", "naive_bayes": "규제 로지스틱 회귀", "linear_model": "랜덤포레스트",
+           "mlp": "심층 신경망(PyTorch)", "torch_mlp": "XGBoost"}.get(algo_id, "랜덤포레스트")
     tries.append(f"같은 설정으로 {nxt}와(과) 비교 — 실험 비교 탭에서 나란히 볼 수 있습니다")
     return points, issues, tries
 

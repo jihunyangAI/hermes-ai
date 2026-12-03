@@ -23,6 +23,7 @@ class HermesTorchNet(BaseEstimator):
         from sklearn.utils import ClassifierTags, RegressorTags
 
         tags = super().__sklearn_tags__()
+        tags.target_tags.required = True
         if self.task == "classification":
             tags.estimator_type, tags.classifier_tags = "classifier", ClassifierTags()
         else:
@@ -48,13 +49,15 @@ class HermesTorchNet(BaseEstimator):
         X = X.toarray() if hasattr(X, "toarray") else np.asarray(X)  # 원-핫 결과가 희소 행렬일 수 있음
         return torch.as_tensor(np.asarray(X, dtype=np.float32))
 
-    def _val_score(self, X, y):
+    def _val_eval(self, X, y, loss_fn):
+        """검증 데이터의 (손실, 점수). 조기 종료는 매끄러운 손실로 판단하고, 점수(정확도·R²)는 학습 곡선 표시용."""
         self.net_.eval()
         with torch.no_grad():
             out = self.net_(X)
+            loss = float(loss_fn(out, y))
         if self.task == "classification":
-            return float((out.argmax(1) == y).float().mean())  # 정확도
-        return 1.0 - float(((out - y) ** 2).sum()) / (float(((y - y.mean()) ** 2).sum()) or 1.0)  # R² (표준화된 타겟)
+            return loss, float((out.argmax(1) == y).float().mean())  # 정확도
+        return loss, 1.0 - float(((out - y) ** 2).sum()) / (float(((y - y.mean()) ** 2).sum()) or 1.0)  # R² (표준화된 타겟)
 
     def fit(self, X, y):
         torch.manual_seed(self.seed)
@@ -67,15 +70,26 @@ class HermesTorchNet(BaseEstimator):
             self.y_mean_, self.y_std_ = float(y.mean()), float(y.std()) or 1.0
             yt = torch.as_tensor((y - self.y_mean_) / self.y_std_, dtype=torch.float32).reshape(-1, 1)  # 타겟 표준화
             loss_fn, n_out = nn.MSELoss(), 1
-        # 조기 종료용 검증 데이터: 학습 데이터의 10%
-        order = np.random.default_rng(self.seed).permutation(len(X))
-        n_val = max(1, len(X) // 10) if self.patience > 0 and len(X) >= 20 else 0
-        val, tr = order[:n_val], order[n_val:]
+        # 조기 종료용 검증 데이터: 학습 데이터의 10% (분류는 클래스 비율을 유지). 10행이 안 되면 조기 종료 끔
+        rng = np.random.default_rng(self.seed)
+        n_val = len(X) // 10 if self.patience > 0 else 0
+        if n_val < 10:
+            n_val = 0
+        if n_val and self.task == "classification":
+            yi = yt.numpy()
+            val = np.concatenate([rng.permutation(idx)[:min(len(idx) - 1, round(n_val * len(idx) / len(X)))]
+                                  for idx in (np.flatnonzero(yi == k) for k in range(n_out))])
+        else:
+            val = rng.permutation(len(X))[:n_val]
+        if len(val) < 10:
+            val = val[:0]
+        n_val = len(val)
+        tr = np.setdiff1d(np.arange(len(X)), val)
         self.net_ = self._build(X.shape[1], n_out)
         opt = torch.optim.AdamW(self.net_.parameters(), lr=self.lr, weight_decay=self.weight_decay)
         gen = torch.Generator().manual_seed(self.seed)
         self.loss_curve_, self.validation_scores_ = [], ([] if n_val else None)
-        best, best_state, wait = -np.inf, None, 0
+        best, best_state, wait = np.inf, None, 0
         for _ in range(self.epochs):
             self.net_.train()
             total, seen = 0.0, 0
@@ -91,14 +105,14 @@ class HermesTorchNet(BaseEstimator):
                 total, seen = total + loss.item() * len(b), seen + len(b)
             self.loss_curve_.append(total / max(seen, 1))
             if n_val:
-                score = self._val_score(X[val], yt[val])
+                v_loss, score = self._val_eval(X[val], yt[val], loss_fn)
                 self.validation_scores_.append(score)
-                if score > best + 1e-6:
-                    best, wait = score, 0
+                if v_loss < best - 1e-4 * abs(best):  # 검증 손실이 조금이라도(0.01% 넘게) 줄면 개선
+                    best, wait = v_loss, 0
                     best_state = {k: v.clone() for k, v in self.net_.state_dict().items()}
                 else:
                     wait += 1
-                    if wait >= self.patience:  # 검증 점수가 patience번 연속 나아지지 않으면 멈춤
+                    if wait >= self.patience:  # 검증 손실이 patience번 연속 나아지지 않으면 멈춤
                         break
         if best_state is not None:
             self.net_.load_state_dict(best_state)  # 검증 점수가 가장 좋았던 시점으로 되돌림

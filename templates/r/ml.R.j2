@@ -225,16 +225,28 @@ X_of <- function(data) {
 }
 fit_model <- function(train) {
   sc <- scaler_of(train)
+{% if not is_clf and hp.penalty in ("ridge", "elasticnet") %}
+  # glmnet(gaussian)은 타겟을 표준편차로 나눠 적합하므로, L2 벌점을 그만큼 보정해야 scikit-learn과 같은 해가 나온다
+  sy <- sqrt(mean((train[[TARGET]] - mean(train[[TARGET]]))^2))
+{% endif %}
   m <- glmnet(X_of(sc(train)), train[[TARGET]],
 {% if is_clf %}
               family = if (length(classes) > 2) "multinomial" else "binomial",
 {% else %}
               family = "gaussian",
 {% endif %}
+{% if not is_clf and hp.penalty == "elasticnet" %}
+              alpha = {{ hp.l1_ratio }} / ({{ hp.l1_ratio }} + (1 - {{ hp.l1_ratio }}) * sy),  # L1 비율 (타겟 척도 보정)
+              lambda = {{ hp.alpha }} * ({{ hp.l1_ratio }} + (1 - {{ hp.l1_ratio }}) * sy),  # scikit-learn ElasticNet의 alpha {{ hp.alpha }}에 해당
+{% else %}
               alpha = {{ {"none": 0, "ridge": 0, "lasso": 1, "elasticnet": hp.l1_ratio}[hp.penalty] }},  # glmnet의 alpha = L1 비율 (0 = Ridge, 1 = Lasso)
+{% endif %}
 {% if hp.penalty == "none" %}
               lambda = 0,  # 규제 없음
-{% elif is_clf or hp.penalty == "ridge" %}
+{% elif not is_clf and hp.penalty == "ridge" %}
+              lambda = {{ hp.alpha }} * sy / nrow(train),  # scikit-learn Ridge의 alpha {{ hp.alpha }}를 glmnet 단위로 (1/n, 타겟 척도 보정)
+{% elif not is_clf and hp.penalty == "elasticnet" %}
+{% elif is_clf %}
               lambda = {{ hp.alpha }} / nrow(train),  # scikit-learn의 규제 강도 {{ hp.alpha }}를 glmnet 단위(1/n)로
 {% else %}
               lambda = {{ hp.alpha }},  # scikit-learn Lasso·ElasticNet의 alpha와 같은 단위
@@ -280,7 +292,7 @@ fit_model <- function(train) {
     shrinkage = {{ hp.learning_rate }},  # 학습률
     interaction.depth = {{ hp.max_depth }},
     bag.fraction = {{ hp.subsample }},  # 행 샘플링 비율
-    n.minobsinnode = {{ hp.min_samples_leaf }},
+    n.minobsinnode = max(1, min({{ hp.min_samples_leaf }}, floor((nrow(d) * {{ hp.subsample }} - 2) / 2))),  # 데이터가 작으면 gbm 제약에 맞게 줄임
     train.fraction = 1, verbose = FALSE
   ))
 }

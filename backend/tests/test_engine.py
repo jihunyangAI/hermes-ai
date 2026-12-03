@@ -991,7 +991,7 @@ def test_new_supervised_extras():
     """MLP는 손실 곡선, 규제 선형 모델은 0이 아닌 계수 수를 결과에 담는다. 신경망 파트도 자동 탐색이 된다."""
     ds = _load("titanic")
     mlp = client.post("/api/experiments", json={"dataset_id": ds, "algorithm_id": "mlp", "target": "survived",
-                                                "features": TITANIC, "hyperparams": {"max_iter": 100}}).json()
+                                                "features": TITANIC, "hyperparams": {"max_iter": 100, "early_stopping": True}}).json()
     lc = mlp["result"]["plots"]["loss_curve"]
     assert len(lc["loss"]) >= 2 and lc["val_score"] and len(lc["val_score"]) == len(lc["loss"])
     lasso = client.post("/api/experiments", json={"dataset_id": ds, "algorithm_id": "linear_model", "target": "survived",
@@ -1079,3 +1079,44 @@ def test_torch_mlp_tuning():
                                                    "features": IRIS, "hyperparams": {"epochs": 20}, "n_iter": 10})
     assert r.status_code == 200, r.text
     assert r.json()["status"] == "success" and r.json()["tuning"]["n_candidates"] >= 2
+
+
+# ---------------------------------------------------------------- 1단계 코드 리뷰 반영
+@pytest.mark.skipif(not RSCRIPT, reason="Rscript 없음")
+@pytest.mark.parametrize("hp", [{"penalty": "ridge", "alpha": 10}, {"penalty": "elasticnet", "alpha": 0.5, "l1_ratio": 0.5},
+                                {"penalty": "lasso", "alpha": 0.3}])
+def test_glmnet_matches_sklearn_regression(hp):
+    """glmnet(gaussian)의 타겟 척도 보정: Ridge·ElasticNet도 Python과 같은 해가 나와야 한다."""
+    ds = _load("mtcars")
+    exp = client.post("/api/experiments", json={"dataset_id": ds, "algorithm_id": "linear_model", "target": "mpg",
+                                                "features": ["wt", "hp", "cyl", "disp"], "hyperparams": hp}).json()
+    assert exp["status"] == "success"
+    r = client.post(f"/api/experiments/{exp['id']}/r").json()
+    assert r["status"] == "success", r["error"]
+    r2 = next(m for m in r["comparison"]["metrics"] if m["key"] == "r2")
+    assert abs(r2["diff"]) < 1e-4, r2
+
+
+def test_mlp_default_small_data_learns():
+    """조기 종료 기본값 끔: 작은 데이터(iris)에서 MLP가 일찍 멈춰 찍기 수준에 머물지 않아야 한다."""
+    ds = _load("iris")
+    exp = client.post("/api/experiments", json={"dataset_id": ds, "algorithm_id": "mlp", "target": "species",
+                                                "features": IRIS, "hyperparams": {"hidden_layers": "32", "max_iter": 500}}).json()
+    assert exp["status"] == "success" and exp["result"]["metrics"]["accuracy"] > 0.8
+
+
+def test_nan_hyperparam_rejected():
+    ds = _load("iris")
+    r = client.post("/api/experiments", json={"dataset_id": ds, "algorithm_id": "linear_model", "target": "species",
+                                              "features": IRIS, "hyperparams": {"alpha": "nan"}})
+    assert r.status_code == 400 and "유한" in r.json()["detail"]
+
+
+@pytest.mark.skipif(not _has_torch(), reason="PyTorch 미설치")
+def test_torch_mlp_default_small_data_learns():
+    """기본값(조기 종료 켬)으로 작은 데이터에서도 제대로 학습해야 한다 (검증 손실 기준·층화 분할)."""
+    ds = _load("iris")
+    exp = client.post("/api/experiments", json={"dataset_id": ds, "algorithm_id": "torch_mlp", "target": "species",
+                                                "features": IRIS}).json()
+    assert exp["status"] == "success", exp["error"]
+    assert exp["result"]["metrics"]["accuracy"] >= 0.9, exp["result"]["metrics"]

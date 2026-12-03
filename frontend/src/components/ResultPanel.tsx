@@ -47,6 +47,7 @@ export function ResultPanel(p: Props) {
       setRRunning(null)
     }
   }
+  const pyOnly = p.algo?.r_support === false && (!exp || exp.algorithm_id === p.algo.id) // R 코드 없는 모델
   const code = showPreview ? p.preview : { python: exp.code_python, r: exp.code_r }
   const tabs: [Tab, string][] = [
     ['summary', '결과 요약'], ['python', 'Python'], ['r', 'R'], ['compare', '⇄ Python vs R'], ['hermes', '헤르메스 해설'], ['chat', '💬 헤르메스와 대화'], ['refs', '📚 레퍼런스'], ['log', '로그'],
@@ -74,10 +75,11 @@ export function ResultPanel(p: Props) {
         {!p.running && p.tab === 'summary' && <Summary exp={exp} />}
         {!p.running && p.tab === 'summary' && exp && !p.stale && <ModelPredict key={exp.id} exp={exp} running={p.running} onNotify={p.onNotify} />}
         {!p.running && (p.tab === 'python' || p.tab === 'r') && (
-          <CodeView lang={p.tab} code={code?.[p.tab] ?? null} expId={showPreview ? undefined : exp?.id} error={showPreview ? p.previewError : null} isPreview={showPreview} onNotify={p.onNotify} />
+          <CodeView lang={p.tab} code={code?.[p.tab] ?? null} expId={showPreview || (p.tab === 'r' && pyOnly) ? undefined : exp?.id} error={showPreview ? p.previewError : null} isPreview={showPreview} onNotify={p.onNotify} />
         )}
         {!p.running && p.tab === 'compare' && (
-          <RCompareView exp={exp} stale={p.stale} running={rRunning === exp?.id} busy={rRunning !== null} onRun={runR} />
+          pyOnly ? <div className="empty"><p className="muted">{p.algo?.name}은(는) Python 전용 모델이라 R과 비교할 수 없습니다. R과 비교하려면 다층 퍼셉트론(MLP)을 쓰세요.</p></div>
+            : <RCompareView exp={exp} stale={p.stale} running={rRunning === exp?.id} busy={rRunning !== null} onRun={runR} />
         )}
         {!p.running && p.tab === 'hermes' && <HermesView exp={exp} />}
         {!p.running && p.tab === 'refs' && <RefsView algo={p.algo} onAsk={p.onAskReferences} canAsk={!!p.datasetId} />}

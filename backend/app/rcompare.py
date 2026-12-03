@@ -118,6 +118,12 @@ def _verdict(algo: dict, metrics: list[dict], coefs: list[dict], same_split: boo
                 "xgboost": "XGBoost는 같은 라이브러리지만 행·열 샘플링 난수와 범주형 처리 방식(원-핫 vs 범주형 지원)이 달라 차이가 생깁니다.",
                 "lightgbm": "LightGBM은 같은 라이브러리지만 Python은 범주형을 모든 수준으로, R은 첫 수준을 뺀 원-핫으로 넣어 분할이 조금 달라질 수 있습니다.",
                 "svm": "SVM은 같은 libsvm 엔진이지만 R(e1071)은 원-핫 변수까지 표준화하고, 확률은 내부 교차검증으로 보정해 AUC가 조금 다를 수 있습니다.",
+                "linear_model": "규제 선형 모델은 R(glmnet)이 좌표 하강법으로, Python은 scikit-learn 해법으로 같은 목적식을 풀어 보통 소수 여러 자리까지 같습니다.",
+                "extra_trees": "엑스트라 트리는 난수 생성기가 언어마다 달라(R은 ranger의 extratrees 분할) 같은 시드라도 다른 숲이 만들어집니다.",
+                "gradient_boosting": "그래디언트 부스팅은 깊이의 뜻이 다릅니다: sklearn max_depth=3은 잎 최대 8개, R gbm interaction.depth=3은 분할 3번(잎 약 4개)입니다. 행 샘플링 난수도 다릅니다.",
+                "adaboost": "에이다부스트는 R(adabag)에 학습률이 없고 가중치 계산식(Zhu)만 같게 맞췄습니다. 트리 분할 동점 처리 차이로 조금 달라질 수 있습니다.",
+                "naive_bayes": "나이브 베이즈는 Python이 원-핫 열에도 정규분포를 가정하고, R(e1071)은 범주형을 빈도로 다뤄 범주형 피처가 많으면 차이가 커집니다.",
+                "mlp": "MLP는 R(nnet)이 은닉층 1개·로지스틱 활성화·BFGS 최적화만 지원해 구조부터 다릅니다. 차이가 큰 게 정상이며, 데이터가 작으면 R 쪽이 과적합되기 쉽습니다.",
                 "knn": "KNN은 R(kknn)이 원-핫 변수까지 표준화하고 거리가 같은 이웃을 다르게 처리해, 범주형 피처가 있으면 이웃이 조금 달라집니다.",
             }.get(algo["id"], "구현 라이브러리가 달라 약간의 차이가 생길 수 있습니다."))
             cv_gaps = [abs(m["diff"]) for m in metrics if m["diff"] is not None

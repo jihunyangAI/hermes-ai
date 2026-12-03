@@ -54,8 +54,8 @@ hyperparameters:
   - key: early_stopping
     label: 조기 종료 (검증 점수가 안 오르면 멈춤)
     type: bool
-    default: true
-    help: 학습 데이터의 10%를 검증용으로 떼어 두고, 검증 점수가 10번 연속 나아지지 않으면 학습을 멈춥니다.
+    default: false
+    help: 학습 데이터의 10%를 검증용으로 떼어 두고, 검증 점수가 10번 연속 나아지지 않으면 학습을 멈춥니다. 데이터가 작으면(수천 행 미만) 너무 일찍 멈출 수 있어 기본은 꺼 둡니다.
     map: { python: early_stopping, r: "(없음)" }
 references:
   - { type: paper, title: "Learning representations by back-propagating errors", authors: "D. E. Rumelhart, G. E. Hinton, R. J. Williams", year: 1986, doi: "10.1038/323533a0" }

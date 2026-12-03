@@ -1,5 +1,6 @@
 """선언형 알고리즘 레지스트리 (registry/*.yaml) 로더와 하이퍼파라미터 검증."""
 
+import math
 from functools import lru_cache
 from typing import Any
 
@@ -64,6 +65,8 @@ def resolve_hyperparams(algo: dict, task: str, given: dict | None) -> dict:
                 raise
             raise SpecError(f"'{label}' 값이 올바르지 않습니다: {raw!r}") from None
         if hp["type"] in ("int", "float"):
+            if not math.isfinite(val):
+                raise SpecError(f"'{label}' 값은 유한한 숫자여야 합니다 (입력: {raw!r})")
             if "min" in hp and val < hp["min"]:
                 raise SpecError(f"'{label}' 값은 {hp['min']} 이상이어야 합니다 (입력: {val})")
             if "max" in hp and val > hp["max"]:
