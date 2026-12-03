@@ -231,24 +231,25 @@ function CompareViz({ history, target, algoName, onPick, current }: {
   const task = rows[rows.length - 1].task
   const metricKeys = Object.keys(rows[rows.length - 1].metrics ?? {}).filter((k) => task !== 'test' || k === 'p_value')
   const primary = PRIMARY_METRIC[task]
-  const labels = rows.map((h) => `#${h.id} ${algoName(h.algorithm_id)}`)
+  // 같은 알고리즘을 여러 번 돌려도 구분되도록 번호와 실행 날짜를 함께 표시
+  const labels = rows.map((h) => `#${h.id} ${algoName(h.algorithm_id).replace(/ \(.*\)$/, '')} · ${runDate(h.created_at, true)}`)
   return (
     <div className="viz-grid">
       <div className="card wide">
         <div className="card-head"><h3>실험별 성능 · 타겟 {target}</h3></div>
-        <Plot height={320} data={metricKeys.filter((k) => k !== 'rmse' && k !== 'mae').map((k, i) => ({
+        <Plot height={380} data={metricKeys.filter((k) => k !== 'rmse' && k !== 'mae').map((k, i) => ({
           type: 'bar', name: METRIC_LABEL[k] ?? k, x: labels, y: rows.map((h) => h.metrics?.[k] ?? null),
           marker: { color: PALETTE[i], line: { width: rows.map((h) => (h.id === current ? 2 : 0)), color: '#1b1f3b' } },
           hovertemplate: '%{x}<br>%{fullData.name}: %{y:.4f}<extra></extra>',
-        }))} layout={{ barmode: 'group', xaxis: { type: 'category' } }} />
+        }))} layout={{ barmode: 'group', xaxis: { type: 'category', tickangle: -35, automargin: true, tickfont: { size: 10.5 } } }} />
       </div>
       <div className="card wide">
         <table className="tbl">
-          <thead><tr><th>실험</th><th>알고리즘</th>{metricKeys.map((k) => <th key={k}>{METRIC_LABEL[k] ?? k}</th>)}<th>시간</th></tr></thead>
+          <thead><tr><th>실험</th><th>실행 날짜</th><th>알고리즘</th>{metricKeys.map((k) => <th key={k}>{METRIC_LABEL[k] ?? k}</th>)}<th>시간</th></tr></thead>
           <tbody>
             {[...rows].reverse().map((h) => (
               <tr key={h.id} className={h.id === current ? 'cur' : ''} onClick={() => onPick(h.id)}>
-                <td>#{h.id}</td><td>{algoName(h.algorithm_id)}</td>
+                <td>#{h.id}</td><td className="date">{runDate(h.created_at)}</td><td>{algoName(h.algorithm_id)}</td>
                 {metricKeys.map((k) => <td key={k} className={k === primary ? 'pm' : ''}>{fmt(h.metrics?.[k])}</td>)}
                 <td>{h.runtime_sec}s</td>
               </tr>
@@ -259,6 +260,13 @@ function CompareViz({ history, target, algoName, onPick, current }: {
       </div>
     </div>
   )
+}
+
+/** '2026-12-03T21:48:16' → '2026-12-03 21:48' (short: '12/03 21:48') */
+function runDate(iso: string, short = false): string {
+  const [d, t = ''] = iso.split('T')
+  const hm = t.slice(0, 5)
+  return short ? `${d.slice(5).replace('-', '/')} ${hm}` : `${d} ${hm}`
 }
 
 function Empty({ text }: { text: string }) {
