@@ -316,6 +316,7 @@ export const api = {
     fd.append('file', file)
     return request<Prediction>(`/experiments/${id}/predict`, { method: 'POST', body: fd })
   },
+  openConsole: (id: number, lang: 'python' | 'r') => request<{ folder: string }>(`/experiments/${id}/console/${lang}`, { method: 'POST' }),
   openPath: (path: string) => request<{ ok: boolean }>('/open-folder', json({ path })),
   settings: () => request<Settings>('/settings'),
   saveSettings: (s: { source_dir: string | null; save_csv: boolean }) =>

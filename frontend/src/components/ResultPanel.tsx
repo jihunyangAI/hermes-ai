@@ -74,7 +74,7 @@ export function ResultPanel(p: Props) {
         {!p.running && p.tab === 'summary' && <Summary exp={exp} />}
         {!p.running && p.tab === 'summary' && exp && !p.stale && <ModelPredict key={exp.id} exp={exp} running={p.running} onNotify={p.onNotify} />}
         {!p.running && (p.tab === 'python' || p.tab === 'r') && (
-          <CodeView lang={p.tab} code={code?.[p.tab] ?? null} expId={showPreview ? undefined : exp?.id} error={showPreview ? p.previewError : null} isPreview={showPreview} />
+          <CodeView lang={p.tab} code={code?.[p.tab] ?? null} expId={showPreview ? undefined : exp?.id} error={showPreview ? p.previewError : null} isPreview={showPreview} onNotify={p.onNotify} />
         )}
         {!p.running && p.tab === 'compare' && (
           <RCompareView exp={exp} stale={p.stale} running={rRunning === exp?.id} busy={rRunning !== null} onRun={runR} />
@@ -241,8 +241,9 @@ function CvTable({ cv, test }: { cv: NonNullable<Experiment['result']>['cv'] & o
   )
 }
 
-function CodeView({ lang, code, expId, error, isPreview }: { lang: 'python' | 'r'; code: string | null; expId?: number; error: string | null; isPreview: boolean }) {
+function CodeView({ lang, code, expId, error, isPreview, onNotify }: { lang: 'python' | 'r'; code: string | null; expId?: number; error: string | null; isPreview: boolean; onNotify: (m: string) => void }) {
   const [copied, setCopied] = useState(false)
+  const [launching, setLaunching] = useState(false)
   if (error) return <div className="error-box"><b>코드를 만들 수 없습니다</b><p>{error}</p></div>
   if (!code) return <div className="empty">데이터·타겟·알고리즘을 고르면 코드가 생성됩니다.</div>
   const copy = async () => {
@@ -259,10 +260,28 @@ function CodeView({ lang, code, expId, error, isPreview }: { lang: 'python' | 'r
     a.click()
     URL.revokeObjectURL(a.href)
   }
+  const launch = async () => {
+    if (!expId) return
+    setLaunching(true)
+    try {
+      await api.openConsole(expId, lang)
+      onNotify(`${lang === 'python' ? 'Python' : 'R'} 콘솔 창을 열었습니다 — 실행이 끝나면 그 창에서 변수를 이어서 다룰 수 있습니다`)
+    } catch (e) {
+      onNotify((e as Error).message)
+    } finally {
+      setTimeout(() => setLaunching(false), 1500) // 연달아 눌러 창이 여러 개 뜨지 않게
+    }
+  }
   return (
     <div className="code-wrap">
       <div className="code-bar">
         <span className="muted">{isPreview ? '미리보기 — 실행하면 이 코드가 그대로 실행됩니다' : lang === 'python' ? '헤르메스가 실제로 실행한 코드' : 'Python과 같은 설정의 R 코드 · [⇄ Python vs R] 탭에서 실제로 실행해 비교할 수 있습니다'}</span>
+        {expId && !isPreview && (
+          <button className="primary" onClick={launch} disabled={launching}
+            title={lang === 'python' ? '새 창에서 python -i로 실행합니다. 끝나면 >>> 에서 변수(model, df …)를 이어서 쓸 수 있습니다' : '새 R 콘솔 창에서 실행합니다. 끝나면 > 에서 변수를 이어서 쓸 수 있습니다'}>
+            {launching ? '여는 중…' : `▶ ${lang === 'python' ? 'Python' : 'R'} 콘솔에서 실행`}
+          </button>
+        )}
         <button onClick={copy}>{copied ? '복사됨 ✓' : '복사'}</button>
         <button onClick={download}>.{lang === 'python' ? 'py' : 'R'} 다운로드</button>
       </div>

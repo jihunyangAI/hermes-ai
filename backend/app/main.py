@@ -14,7 +14,7 @@ from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import assistant, codegen, datasets, hermes, modelio, providers, rcompare, runner, settings, sources, store
+from . import assistant, codegen, console, datasets, hermes, modelio, providers, rcompare, runner, settings, sources, store
 from .config import EXPERIMENTS_DIR, FRONTEND_DIST, MAX_UPLOAD_MB
 from .registry import SpecError, get_algorithm, load_registry
 
@@ -291,6 +291,13 @@ async def _predict_upload(exp: dict, file: UploadFile) -> dict:
 def open_folder(payload: dict):
     modelio.open_folder(str(payload.get("path") or ""))
     return {"ok": True}
+
+
+@app.post("/api/experiments/{exp_id}/console/{lang}")
+def open_console(exp_id: int, lang: str):
+    """실험 코드를 새 콘솔 창(Python 또는 R)에서 실행한다."""
+    exp = get_experiment(exp_id)
+    return console.launch(exp, _dataset_or_404(exp["dataset_id"]), lang)
 
 
 @app.get("/api/experiments/{exp_id}/code/{lang}")

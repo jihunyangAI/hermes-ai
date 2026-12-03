@@ -876,3 +876,29 @@ def test_goal_reply_rules_in_prompt():
     for s in ("### 분석 전략", "### 주의점", "**항상**", "이 목표는 이 데이터로는 분석할 수 없습니다.", "### 이유",
               "### 대신 할 수 있는 것", "scenario 액션은 넣지 않는다"):
         assert s in SYSTEM_PROMPT, s
+
+
+def test_open_console_python_and_r(monkeypatch):
+    """[▶ 콘솔에서 실행]: 실험 폴더에 코드·데이터를 두고 새 콘솔 창으로 띄운다 (창은 띄우지 않고 명령만 확인)."""
+    from app import console
+
+    ds = _load("titanic")
+    exp = client.post("/api/experiments", json={"dataset_id": ds, "algorithm_id": "decision_tree", "target": "survived",
+                                                "features": TITANIC, "hyperparams": {"max_depth": 3}}).json()
+    calls = []
+    monkeypatch.setattr(console.subprocess, "Popen", lambda cmd, **kw: calls.append((cmd, kw)))
+    r = client.post(f"/api/experiments/{exp['id']}/console/python")
+    assert r.status_code == 200, r.text
+    cmd, kw = calls[-1]
+    folder = Path(r.json()["folder"])
+    assert cmd[1:] == ["-i", "run_console.py"] and kw["cwd"] == folder
+    assert (folder / "experiment.py").read_text(encoding="utf-8") == exp["code_python"]
+    assert (folder / "titanic.csv").exists() and (folder / "run_console.py").exists()
+    assert not any(k.startswith("HERMES_") for k in kw["env"]) and "MPLBACKEND" not in kw["env"]  # 그래프 창이 뜨도록
+    if runner.find_rscript():
+        r = client.post(f"/api/experiments/{exp['id']}/console/r")
+        assert r.status_code == 200, r.text
+        cmd, kw = calls[-1]
+        assert "Rterm" in cmd[0] or cmd[0].endswith("R.exe")
+        assert kw["env"]["R_PROFILE_USER"].endswith("run_console.R")
+    assert client.post(f"/api/experiments/{exp['id']}/console/julia").status_code == 400
