@@ -1,8 +1,10 @@
 """엔진 통합 테스트: 예제 데이터 × 모든 알고리즘을 실제로 실행하고, 생성된 R 코드도 Rscript로 돌려 본다."""
 
+import json
 import os
 import subprocess
 import tempfile
+from pathlib import Path
 
 import pytest
 
@@ -698,7 +700,7 @@ def test_commentary_sections_and_refresh():
     assert old["points"] == ["옛 해설"] and old["v"] == hermes.VERSION and "headline" not in old
 
 
-def test_provider_parsers():
+def test_provider_parsers(monkeypatch):
     from app import providers
     cx = providers.get("codex").parser()
     evs = [{"type": "thread.started", "thread_id": "01a2-thread-0001"},
@@ -711,14 +713,31 @@ def test_provider_parsers():
                    ("delta", "\n\n둘째 문단"), ("final", {"ok": True, "text": "", "error": None})]
     assert providers.get("codex").parser().feed({"type": "turn.failed", "error": {"message": "usage limit"}})[0][1]["ok"] is False
     gm = providers.get("gemini").parser()
-    evs = [{"type": "init", "session_id": "abcd-1234-efgh", "model": "gemini-2.5-pro"},
-           {"type": "message", "role": "user", "content": "질문"},
-           {"type": "tool_use", "tool_name": "google_web_search", "tool_id": "t1", "parameters": {"query": "xgboost"}},
-           {"type": "message", "role": "assistant", "content": "답", "delta": True},
-           {"type": "result", "status": "success", "stats": {}}]
+    su = lambda **k: {"event": "step_update", "step_update": k}  # noqa: E731
+    evs = [{"event": "init", "conversation_id": "abcd-1234-efgh", "init": {"tools": []}},
+           su(step_index=0, step_type="user_input", state="DONE"),
+           su(step_index=1, step_type="agent_response", state="ACTIVE", text_delta="찾아볼게요."),
+           su(step_index=2, step_type="tool", state="ACTIVE", tool_name="search_web", tool_info={"parameters": {"query": "xgboost"}}),
+           su(step_index=2, step_type="tool", state="DONE", tool_name="search_web", tool_info={"parameters": {"query": "xgboost"}}),
+           su(step_index=3, step_type="tool", state="ERROR", tool_name="read_file"),
+           su(step_index=4, step_type="agent_response", state="ACTIVE", text_delta="답"),
+           su(step_index=4, step_type="agent_response", state="DONE", text_delta="!"),
+           {"event": "result", "result": {"status": "SUCCESS", "response": "찾아볼게요.답!"}}]
     out = [x for e in evs for x in gm.feed(e)]
-    assert out == [("session", "abcd-1234-efgh"), ("tool", "웹 검색: xgboost"), ("delta", "답"),
+    assert out == [("session", "abcd-1234-efgh"), ("delta", "찾아볼게요."), ("tool", "웹 검색: xgboost"),
+                   ("tool", "도구 사용(read_file) — 차단됨"), ("delta", "\n\n답"), ("delta", "!"),
                    ("final", {"ok": True, "text": "", "error": None})]
+    bad = providers.get("gemini").parser().feed({"event": "result", "result": {"status": "ERROR", "error": "quota"}})
+    assert bad[0][1]["ok"] is False and bad[0][1]["error"] == "quota"
+    g = providers.get("gemini")
+    monkeypatch.setattr(providers.Gemini, "cmd", lambda self: ["agy"])
+    args, _ = g.command("", "992505a4-808e-46c7-8a37-b38903803612", "지침", Path("."))
+    assert "--conversation" in args and "--settings" in args
+    first = json.loads(g.stdin("질문", "지침", None))
+    assert first["event"] == "user" and "지침" in first["message"]["content"] and "질문" in first["message"]["content"]
+    assert "지침" not in json.loads(g.stdin("질문", "지침", "sid-12345678"))["message"]["content"]
+    deny = g.SETTINGS["permissions"]["deny"]
+    assert {"read_file(*)", "write_file(*)", "command(*)", "mcp(*)"} <= set(deny) and g.SETTINGS["allowNonWorkspaceAccess"] is False
     # 사용 한도·로그인 오류는 알아듣기 쉬운 안내로
     assert "사용 한도" in providers.get("gemini").friendly_error("RESOURCE_EXHAUSTED: quota")
     assert "codex login" in providers.get("codex").friendly_error("401 Unauthorized")

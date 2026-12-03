@@ -15,6 +15,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 _FLAGS = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
@@ -103,6 +104,10 @@ class Provider:
 
     def parser(self) -> "Parser":
         raise NotImplementedError
+
+    def stdin(self, prompt: str, system_prompt: str, session_id: str | None) -> str:
+        """CLI 표준 입력으로 보낼 내용."""
+        return prompt
 
     def friendly_error(self, text: str) -> str:
         low = text.lower()
@@ -285,66 +290,129 @@ class CodexParser(Parser):
 
 # ---------------------------------------------------------------- Google Gemini CLI
 class Gemini(Provider):
-    id, name, vendor, product = "gemini", "Gemini", "Google", "Gemini CLI"
-    install_url = "https://github.com/google-gemini/gemini-cli"
-    install_hint = "Gemini CLI를 설치하세요: PowerShell에서 `npm install -g @google/gemini-cli`"
-    login_hint = "PowerShell에서 `gemini`를 한 번 실행해 Google 계정으로 로그인한 뒤 다시 확인하세요."
+    """Google Antigravity CLI(agy). 개인 Google 계정의 Gemini CLI 로그인은 Google이 막아 Antigravity로 옮겨 갔다."""
+    id, name, vendor, product = "gemini", "Gemini", "Google", "Antigravity CLI"
+    install_url = "https://antigravity.google"
+    install_hint = "Antigravity CLI를 설치하세요: PowerShell에서 `winget install Google.AntigravityCLI`"
+    login_hint = "PowerShell에서 `agy`를 한 번 실행해 Google 계정으로 로그인한 뒤 다시 확인하세요."
     default_model = ""
+    _FALLBACK = [{"id": "gemini-4-hydrogen-medium", "label": "Gemini 4 Hydrogen (Medium)", "note": ""}]
+    # 파일 읽기·쓰기, 명령 실행, MCP(브라우저 등)는 모두 거부 → 웹 검색만 남는다. 작업 폴더 밖 접근도 금지
+    # (agy 권한은 도구 이름이 아니라 자원 종류로 건다: command/read_file/write_file/read_url/mcp/execute_url/download_url/unsandboxed)
+    SETTINGS = {"allowNonWorkspaceAccess": False,
+                "permissions": {"allow": [], "deny": [
+                    "read_file(*)", "write_file(*)", "command(*)", "mcp(*)", "unsandboxed(*)",
+                    "execute_url(*)", "download_url(*)",          # 내장 브라우저·다운로드
+                    "read_url(127.0.0.1)", "read_url(localhost)",  # 헤르메스 엔진 등 이 PC의 서버
+                ]}}
+
+    def __init__(self):
+        self._models: tuple[float, list[dict] | None] = (0.0, None)
+        self._models_err = ""
 
     def cmd(self):
         if p := os.environ.get("HERMES_GEMINI_BIN"):
             return _unshim(p)
-        return _which("gemini")
+        local = Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft" / "WinGet" / "Packages"
+        extra = tuple(local.glob("Google.AntigravityCLI_*/agy.exe")) if local.exists() else ()
+        return _which("agy", extra=extra)
+
+    def _fetch_models(self) -> tuple[list[dict] | None, str]:
+        """`agy models` → ([{id,label}] 또는 None, 실패 시 출력). 성공 10분·실패 1분 캐시, 실패해도 이전 목록은 유지."""
+        at, cached = self._models
+        if time.time() - at < (600 if cached is not None else 60) and at:
+            return cached, self._models_err
+        cmd = self.cmd()
+        if not cmd:
+            return None, ""
+        try:
+            r = _run(cmd + ["models"], self.env(), timeout=20)
+            out = []
+            for ln in (r.stdout or "").splitlines():
+                parts = ln.strip().split("\t")
+                if len(parts) == 2 and re.fullmatch(r"[\w.\-]+", parts[0]):
+                    out.append({"id": parts[0], "label": parts[1], "note": ""})
+            res = out if (r.returncode == 0 and out) else None
+            err = "" if res else (r.stderr or r.stdout or "")
+        except (subprocess.SubprocessError, OSError) as e:
+            res, err = None, str(e)
+        self._models = (time.time(), res or cached)
+        self._models_err = err
+        return res, err
 
     def models(self):
-        return [{"id": "", "label": "기본 모델", "note": "Gemini CLI가 자동 선택"},
-                {"id": "gemini-2.5-pro", "label": "Gemini 2.5 Pro", "note": "깊이 있는 분석"},
-                {"id": "gemini-2.5-flash", "label": "Gemini 2.5 Flash", "note": "빠름"}]
+        base = [{"id": "", "label": "기본 모델", "note": "Antigravity 설정을 따름"}]
+        if self._models[1] is None and not self._models[0]:
+            self._fetch_models()  # 엔진을 막 켰을 때: 상태 확인 전에 모델을 고르는 경우
+        return base + (self._models[1] or self._FALLBACK)
 
     def logged_in(self, cmd):
-        # 로그인하면 생기는 파일의 존재만 확인한다 (내용은 읽지 않음). 없으면 일단 시도해 보게 한다
-        return (Path.home() / ".gemini" / "oauth_creds.json").exists() or None
+        res, err = self._fetch_models()
+        if res is not None:
+            return True
+        low = err.lower()
+        # 로그인 문제로 보일 때만 '로그인 필요', 그 밖의 실패(네트워크 등)는 일단 시도하게 둔다
+        return False if any(k in low for k in ("auth", "login", "log in", "credential", "sign in")) else None
 
     def command(self, model, session_id, system_prompt, workdir):
-        sys_md = workdir / "hermes_system.md"
-        sys_md.write_text(system_prompt, encoding="utf-8")
-        # 작업 폴더 설정: 웹 검색·페이지 읽기 도구만, MCP 서버 없음 (사용자 설정보다 우선)
-        (workdir / ".gemini").mkdir(exist_ok=True)
-        (workdir / ".gemini" / "settings.json").write_text(json.dumps({
-            "tools": {"core": ["google_web_search", "web_fetch"]}, "coreTools": ["google_web_search", "web_fetch"],
-            "mcpServers": {}}, indent=2), encoding="utf-8")
-        args = self.cmd() + ["--output-format", "stream-json", "--approval-mode", "default", "--extensions", "none",
-                             "-p", "위 내용(헤르메스 컨텍스트와 사용자 질문)에 답하세요."]
+        args = self.cmd() + ["-p", "", "--input-format", "stream-json", "--output-format", "stream-json",
+                             "--disable-slash-commands", "--settings", json.dumps(self.SETTINGS)]
         if model:
-            args += ["-m", model]
+            args += ["--model", model]
         if session_id:
             _check_session(session_id)
-            args += ["--resume", session_id]
-        return args, {**self.env(), "GEMINI_SYSTEM_MD": str(sys_md)}
+            args += ["--conversation", session_id]
+        return args, self.env()
+
+    def stdin(self, prompt, system_prompt, session_id):
+        # agy에는 시스템 프롬프트 옵션이 없어 첫 질문 앞에 붙인다. 입력은 NDJSON 한 줄
+        text = prompt if session_id else f"<헤르메스 지침>\n{system_prompt}\n</헤르메스 지침>\n\n{prompt}"
+        return json.dumps({"event": "user", "message": {"content": text}}, ensure_ascii=False) + "\n"
 
     def parser(self):
         return GeminiParser()
 
 
 class GeminiParser(Parser):
+    """agy stream-json: init / step_update(agent_response text_delta, tool) / result."""
+
+    def __init__(self):
+        self.step = None
+        self.any_text = False
+        self.tools_seen: set = set()
+
     def feed(self, ev):
         out = []
-        t = ev.get("type")
-        if ev.get("session_id"):
-            out.append(("session", ev["session_id"]))
-        if t == "message" and ev.get("role") == "assistant":
-            out.append(("delta", ev.get("content") or ""))
-        elif t == "tool_use":
-            p = ev.get("parameters") or {}
-            name = ev.get("tool_name", "")
-            label = (_tool_label("웹 검색", p.get("query", "")) if "search" in name
-                     else _tool_label("페이지 읽기", str(p.get("url") or p.get("prompt") or "")[:120]) if "fetch" in name else name)
-            out.append(("tool", label))
-        elif t == "result":
-            ok = ev.get("status") == "success"
-            e = ev.get("error")
-            msg = e.get("message") if isinstance(e, dict) else e
-            out.append(("final", {"ok": ok, "text": "", "error": None if ok else str(msg or ev)}))
+        e = ev.get("event")
+        if e == "init" and ev.get("conversation_id"):
+            out.append(("session", ev["conversation_id"]))
+        elif e == "step_update":
+            su = ev.get("step_update") or {}
+            if su.get("step_type") == "agent_response" and su.get("text_delta"):
+                prefix = "\n\n" if self.any_text and su.get("step_index") != self.step else ""
+                self.step = su.get("step_index")
+                self.any_text = True
+                out.append(("delta", prefix + su["text_delta"]))
+            elif su.get("step_type") == "tool" and su.get("state") in ("DONE", "ERROR"):
+                name = su.get("tool_name", "")
+                params = (su.get("tool_info") or {}).get("parameters") or {}
+                if su.get("step_index") in self.tools_seen:
+                    return out
+                self.tools_seen.add(su.get("step_index"))
+                if name == "search_web":
+                    label = _tool_label("웹 검색", str(params.get("query", "")))
+                elif name == "read_url_content":
+                    label = _tool_label("페이지 읽기", str(params.get("Url") or params.get("url") or "")[:120])
+                else:
+                    label = f"도구 사용({name})"
+                out.append(("tool", label + (" — 차단됨" if su.get("state") == "ERROR" else "")))
+        elif e == "result":
+            r = ev.get("result") or {}
+            ok = r.get("status") == "SUCCESS"
+            err = r.get("error")
+            err = err.get("message") if isinstance(err, dict) else err
+            out.append(("final", {"ok": ok, "text": "" if self.any_text else (r.get("response") or ""),
+                                  "error": None if ok else str(err or r)}))
         return out
 
 

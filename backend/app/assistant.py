@@ -337,7 +337,7 @@ def stream_chat(message: str, dataset_id: str, current_cfg: dict | None, experim
     t_err = threading.Thread(target=pump_err, daemon=True)
     t_err.start()
     try:
-        proc.stdin.write(build_prompt(message, ctx))
+        proc.stdin.write(prov.stdin(build_prompt(message, ctx), SYSTEM_PROMPT, session_id))
         proc.stdin.close()
     except OSError:
         pass
