@@ -283,9 +283,20 @@ select:focus, input:focus { outline: 2px solid var(--brand-soft); border-color: 
 .md pre { background: #1e2236; color: #e6e8f2; padding: 8px 10px; border-radius: 6px; overflow: auto; }
 .md pre code { background: none; color: inherit; }
 .md a { color: var(--brand); word-break: break-all; }
-.md table { border-collapse: collapse; margin: 6px 0; font-size: 12px; }
+.md-table { overflow-x: auto; margin: 6px 0; }
+.md table { border-collapse: collapse; font-size: 11.5px; white-space: nowrap; }
 .md th, .md td { border: 1px solid var(--line); padding: 3px 8px; }
-.md h1, .md h2, .md h3, .md h4 { font-size: 13.5px; margin: 10px 0 4px; }
+.md { line-height: 1.6; }
+.md h1, .md h2, .md h3, .md h4 {
+  font-size: 12px; font-weight: 700; color: var(--brand); margin: 12px 0 4px;
+  padding-bottom: 2px; border-bottom: 1px solid #f0dfb8; letter-spacing: .02em;
+}
+.md li { margin: 2px 0; }
+.md li::marker { color: #c9a24c; }
+.md > p:first-child strong { color: var(--ink); }
+.md th { background: #f7eed9; font-weight: 600; text-align: left; }
+.md td { font-variant-numeric: tabular-nums; }
+.md hr { border: 0; border-top: 1px dashed #f0dfb8; margin: 8px 0; }
 .tools { font-size: 11px; color: var(--muted); border-bottom: 1px dashed #e7d7b0; padding-bottom: 4px; margin-bottom: 6px; }
 .typing { display: inline-flex; gap: 3px; margin-left: 4px; vertical-align: middle; }
 .typing i { width: 5px; height: 5px; border-radius: 50%; background: var(--gold); animation: blink 1s infinite; }

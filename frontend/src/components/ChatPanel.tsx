@@ -1,8 +1,15 @@
 import { useEffect, useRef, useState } from 'react'
 import Markdown from 'react-markdown'
+import remarkGfm from 'remark-gfm'
 import type { ChatAction } from '../api'
 import { TASK_LABEL } from '../api'
 import type { Chat } from '../useChat'
+
+// 표(GFM)를 지원하고, 좁은 대화창에서는 표를 가로 스크롤 상자에 넣는다
+const MD_COMPONENTS = {
+  a: (props: React.ComponentProps<'a'>) => <a {...props} target="_blank" rel="noreferrer" />,
+  table: (props: React.ComponentProps<'table'>) => <div className="md-table"><table {...props} /></div>,
+}
 import { visible } from '../useChat'
 
 interface Props {
@@ -88,7 +95,7 @@ export function ChatPanel(p: Props) {
                 )}
                 {m.role === 'assistant' ? (
                   <div className="md">
-                    <Markdown components={{ a: (props) => <a {...props} target="_blank" rel="noreferrer" /> }}>
+                    <Markdown remarkPlugins={[remarkGfm]} components={MD_COMPONENTS}>
                       {m.pending ? visible(m.text) : m.text}
                     </Markdown>
                     {m.pending && <span className="typing"><i /><i /><i /></span>}
