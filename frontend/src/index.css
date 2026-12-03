@@ -530,10 +530,3 @@ select:focus, input:focus { outline: 2px solid var(--brand-soft); border-color: 
 .pred-table th { position: sticky; top: 0; background: #f1f2fa; }
 .pred-col { background: #eef6ff; font-weight: 600; }
 
-/* 결과 아래 [헤르메스에게 더 묻기] */
-.ask-hermes { margin-top: 14px; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--brand-soft); }
-.ask-hermes .ask-head { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; margin-bottom: 8px; }
-.ask-hermes .ask-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
-.ask-hermes .ask-chips button { font-size: 12.5px; border-radius: 999px; padding: 4px 10px; text-align: left; }
-.ask-hermes .ask-input { display: flex; gap: 6px; }
-.ask-hermes .ask-input input { flex: 1; min-width: 0; }

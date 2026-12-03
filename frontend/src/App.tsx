@@ -314,13 +314,6 @@ export default function App() {
     }
     return true
   }
-  const askAboutResult = (question: string) => {
-    if (!experiment) return
-    setResTab('chat')
-    if (chat.busy) { notify('헤르메스가 답변 중입니다. 답변이 끝난 뒤 다시 눌러 주세요.'); return }
-    const note = stale ? ' (참고: 이 실험 뒤에 화면의 설정을 바꿨고 아직 실행하지 않았음. 답은 이 실험 결과 기준으로, 설정 변경 제안은 지금 화면 설정에 적용된다는 점을 감안해 줘)' : ''
-    chat.send(`[실험 #${experiment.id} · ${algoName(experiment.algorithm_id)}] ${question}${note}`)
-  }
   const askReferences = () => {
     setResTab('chat')
     if (chat.busy) { notify('헤르메스가 답변 중입니다. 답변이 끝난 뒤 다시 눌러 주세요.'); return }
@@ -404,7 +397,7 @@ export default function App() {
           experiment={experiment} stale={stale} preview={preview} previewError={previewError} warnings={warnings}
           algo={algo} running={running} tab={resTab} onTab={setResTab}
           datasetId={payload?.profile.dataset.id ?? null} chat={chat} algoName={algoName}
-          onApply={applyAction} onScenario={applyScenario} onAskReferences={askReferences} onAskResult={askAboutResult}
+          onApply={applyAction} onScenario={applyScenario} onAskReferences={askReferences}
           onRRun={onRRun} onNotify={notify} tuning={tuning}
         />
       </main>

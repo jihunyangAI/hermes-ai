@@ -44,7 +44,7 @@ npm run build    :: 설치 파일 → desktop\src-tauri\target\release\bundle\ns
 | 분석 목표 → 시나리오 | 데이터를 불러온 뒤 데이터 패널에서 목표를 말하면 헤르메스가 분석 전략과 실행 가능한 시나리오(모델·타겟·피처·CV)를 제안 → [▶ 이 시나리오로 실행]. 모델 목록에 목표 기준 추천(★)·비추천(흐리게) 표시 |
 | 헤르메스 해설 | 결론 한 줄과 핵심 지표 → 결과 해석 → 하이퍼파라미터의 의미(이번 값의 효과) → 왜 이 모델인가 → 문제점과 개선점(이번 결과에서 발견 + 모델의 일반적 한계) → 해볼 만한 시도. 수치는 모두 실행 결과에서 가져오고, 모델 설명은 레지스트리 `guide`에 있음 |
 | 하이퍼파라미터 자동 탐색 | 머신러닝 모델에서 [🎯 자동 탐색] → 후보 조합을 학습 데이터 교차검증으로 비교하고 최적값으로 실행 (테스트 데이터는 탐색에 쓰지 않음) |
-| 헤르메스와 대화 | PC에 로그인된 AI CLI로 답변 — API 키 불필요. 맨 위 🤖에서 **Claude Code**(Sonnet/Opus/Haiku) · **ChatGPT**(Codex CLI, `npm i -g @openai/codex` + `codex login`) · **Gemini**(Antigravity CLI `agy`, `winget install Google.AntigravityCLI` + Google 로그인 — 개인 계정의 Gemini CLI 로그인은 Google이 지원 종료) 중 선택. 모든 AI는 웹 검색만 쓰고 파일 읽기·명령 실행 도구는 꺼 둠. 결과 해설·질문, 웹 검색 레퍼런스(Kaggle·GitHub·논문), 설정 변경안 [적용]. 결과 요약 아래 [헤르메스에게 더 묻기] — 추천 질문·직접 입력으로 그 실험에 대해 바로 질문. 원본 행은 보내지 않음 |
+| 헤르메스와 대화 | PC에 로그인된 AI CLI로 답변 — API 키 불필요. 맨 위 🤖에서 **Claude Code**(Sonnet/Opus/Haiku) · **ChatGPT**(Codex CLI, `npm i -g @openai/codex` + `codex login`) · **Gemini**(Antigravity CLI `agy`, `winget install Google.AntigravityCLI` + Google 로그인 — 개인 계정의 Gemini CLI 로그인은 Google이 지원 종료) 중 선택. 모든 AI는 웹 검색만 쓰고 파일 읽기·명령 실행 도구는 꺼 둠. 결과 해설·질문, 웹 검색 레퍼런스(Kaggle·GitHub·논문), 설정 변경안 [적용]. 원본 행은 보내지 않음 |
 | 기록 | 실험마다 설정·결과·코드를 로컬 SQLite에 저장, 다시 불러오기. 맨 위 실험 기록 목록은 날짜별(오늘·어제·12월 2일 (화) …)로 묶고 시각 표시 |
 | 모델 저장 · 예측 | 실행한 머신러닝·회귀 모델을 [💾 모델 저장] → `models\날짜\*.zip`(model.joblib + predict.py + 사용법). [🔮 새 데이터로 예측하기] → CSV를 올리면 예측값(분류는 클래스별 확률)을 붙인 `predictions\날짜\*_예측_expN.csv` 저장·미리보기. 새 데이터에 타겟 열이 있으면 성능도 계산. 통계 검정(t-검정·ANOVA 등)은 해당 없음 |
 

@@ -969,4 +969,3 @@ hermes/
 - [x] R 탭 [RStudio로 열기]: 실험 폴더 hermes_expN_R을 .Rproj로 열고 .Rprofile 훅(rstudio.sessionInit)으로 experiment.R을 편집기에 표시
 - [x] 다른 웹사이트발 변경 요청 차단 (SameOriginGuard: Origin·Sec-Fetch-Site)
 - [x] 실험 기록 목록 날짜별 묶음 + 시각
-- [x] 결과 요약 아래 [헤르메스에게 더 묻기] (추천 질문 + 직접 입력 → 대화 탭)

@@ -26,7 +26,6 @@ interface Props {
   onApply: (a: ChatAction) => void
   onScenario: (a: ChatAction, run: boolean) => boolean
   onAskReferences: () => void
-  onAskResult: (question: string) => void
   onRRun: (expId: number, r: RRun) => void
   onNotify: (msg: string) => void
   tuning: boolean
@@ -73,7 +72,6 @@ export function ResultPanel(p: Props) {
         />
         {p.running && p.tab !== 'chat' && <RunProgress label={p.tuning ? '헤르메스가 하이퍼파라미터를 탐색하고 있습니다 (끝나면 최적값으로 실험을 실행합니다)' : '헤르메스가 실험 중입니다'} />}
         {!p.running && p.tab === 'summary' && <Summary exp={exp} />}
-        {!p.running && p.tab === 'summary' && exp && <AskHermes key={exp.id} exp={exp} stale={p.stale} canAsk={!!p.datasetId && !p.chat.busy} onAsk={p.onAskResult} />}
         {!p.running && p.tab === 'summary' && exp && !p.stale && <ModelPredict key={exp.id} exp={exp} running={p.running} onNotify={p.onNotify} />}
         {!p.running && (p.tab === 'python' || p.tab === 'r') && (
           <CodeView lang={p.tab} code={code?.[p.tab] ?? null} expId={showPreview ? undefined : exp?.id} error={showPreview ? p.previewError : null} isPreview={showPreview} onNotify={p.onNotify} />
@@ -86,37 +84,6 @@ export function ResultPanel(p: Props) {
         {!p.running && p.tab === 'log' && <pre className="log">{exp ? exp.log || '(출력 없음)' : '실행하면 표준 출력과 오류가 여기에 표시됩니다.'}</pre>}
       </div>
     </section>
-  )
-}
-
-const ASK_OK = ['이 결과를 쉽게 해석해 줘. 좋은 결과인지, 어떤 변수가 왜 중요했는지 알려줘', '성능을 더 올리려면 무엇을 바꿔 볼까?', '과적합이나 데이터 누수가 의심되는 부분이 있는지 확인해 줘']
-const ASK_FAIL = ['이 실험이 왜 실패했는지 설명하고, 고치려면 설정을 어떻게 바꿔야 하는지 알려줘']
-
-/** 결과 아래 [헤르메스에게 더 묻기] — 질문을 누르거나 직접 입력하면 헤르메스 탭에서 이 실험에 대해 답한다 */
-function AskHermes({ exp, stale, canAsk, onAsk }: { exp: Experiment; stale: boolean; canAsk: boolean; onAsk: (q: string) => void }) {
-  const [text, setText] = useState('')
-  const ok = exp.status === 'success' && !!exp.result
-  const ask = (q: string) => {
-    if (!q.trim() || !canAsk) return
-    onAsk(q.trim())
-    setText('')
-  }
-  return (
-    <div className="ask-hermes">
-      <div className="ask-head">
-        <b>헤르메스에게 더 묻기</b>
-        <span className="muted">{stale ? `지금 화면의 실험 #${exp.id} 결과에 대해 답합니다 (바뀐 설정은 아직 실행 전)` : `실험 #${exp.id} 결과를 보고 답합니다`}</span>
-      </div>
-      <div className="ask-chips">
-        {(ok ? ASK_OK : ASK_FAIL).map((q) => (
-          <button key={q} disabled={!canAsk} onClick={() => ask(q)}>{q}</button>
-        ))}
-      </div>
-      <form className="ask-input" onSubmit={(e) => { e.preventDefault(); ask(text) }}>
-        <input value={text} onChange={(e) => setText(e.target.value)} placeholder="이 결과에 대해 궁금한 점을 직접 물어보세요 (예: fare가 왜 이렇게 중요해?)" />
-        <button className="primary" type="submit" disabled={!canAsk || !text.trim()}>묻기</button>
-      </form>
-    </div>
   )
 }
 
