@@ -1,0 +1,162 @@
+{% set is_anomaly = task == "anomaly" %}
+{% include "r/_header.j2" %}
+suppressPackageStartupMessages({
+{% if algo.id in ("dbscan", "lof") %}
+  library(dbscan)
+{% elif algo.id == "gmm" %}
+  library(mclust)
+{% elif algo.id == "isolation_forest" %}
+  library(isotree)
+{% endif %}
+{% if not is_anomaly %}
+  library(cluster)  # 실루엣 점수
+{% endif %}
+})
+
+SEED <- {{ seed }}
+set.seed(SEED)
+
+{% include "r/_load.j2" %}
+
+# 2. 전처리: 수치형 = 중앙값으로 결측 대체{{ " + 표준화(평균 0, 모표준편차 1 -- Python StandardScaler와 같음)" if hp.scale is not defined or hp.scale }} / 범주형 = 최빈값 대체 + 원-핫
+num_cols <- {{ num_features|r }}  # 수치형 피처 (나머지는 범주형 -- Python과 같은 구분)
+cat_cols <- setdiff(FEATURES, num_cols)
+X <- df[FEATURES]
+for (f in num_cols) {
+  x <- as.numeric(X[[f]])
+  x[is.na(x)] <- median(x, na.rm = TRUE)
+{% if hp.scale is not defined or hp.scale %}
+  s <- sqrt(mean((x - mean(x))^2))
+  x <- (x - mean(x)) / (if (s > 0) s else 1)
+{% endif %}
+  X[[f]] <- x
+}
+for (f in cat_cols) {
+  x <- as.character(X[[f]])
+  tb <- table(factor(x, levels = sort(unique(x[!is.na(x)]), method = "radix")))
+  x[is.na(x)] <- names(tb)[which.max(tb)]  # 최빈값 (동률이면 코드 순서로 앞선 값 -- Python과 같음)
+  X[[f]] <- factor(x, levels = sort(unique(x), method = "radix"))
+}
+onehot <- lapply(cat_cols, function(f) {
+  lv <- levels(X[[f]])
+  matrix(vapply(lv, function(l) as.numeric(X[[f]] == l), numeric(nrow(X))), nrow = nrow(X), dimnames = list(NULL, paste0(f, "_", lv)))
+})
+Z <- do.call(cbind, c(list(as.matrix(X[num_cols])), onehot))
+n <- nrow(Z)
+cat("[전처리]", n, "행 x", ncol(Z), "열 (원-핫 포함)\n")
+sil_rows <- seq(1, n, by = ceiling(n / 5000))  # 실루엣은 일정 간격으로 고른 최대 5,000행으로 (Python과 같은 행)
+
+# 3. 모델 학습 (헤르메스 제어판에서 선택한 하이퍼파라미터)
+cat("[진행 30%] 모델 학습\n"); flush.console()
+{% if algo.id == "kmeans" %}
+model <- kmeans(Z, centers = {{ hp.n_clusters }}, nstart = {{ hp.n_init }}, iter.max = 300)
+labels <- model$cluster
+{% elif algo.id == "hierarchical" %}
+model <- hclust(dist(Z), method = {{ {"ward": "ward.D2", "complete": "complete", "average": "average", "single": "single"}[hp.linkage]|r }})
+labels <- cutree(model, k = {{ hp.n_clusters }})
+{% elif algo.id == "dbscan" %}
+model <- dbscan(Z, eps = {{ hp.eps }}, minPts = {{ hp.min_samples }})  # minPts는 자기 자신 포함 (Python min_samples와 같음)
+labels <- model$cluster  # 0 = 잡음
+{% elif algo.id == "gmm" %}
+model_name <- if (ncol(Z) == 1) {{ ("E" if hp.covariance_type == "tied" else "V")|r }} else {{ {"full": "VVV", "tied": "EEE", "diag": "VVI", "spherical": "VII"}[hp.covariance_type]|r }}
+model <- Mclust(Z, G = {{ hp.n_components }}, modelNames = model_name, verbose = FALSE)
+if (is.null(model)) stop("가우시안 혼합 모델을 적합하지 못했습니다 (공분산 추정 불가). covariance_type을 diag나 spherical로 바꿔 보세요.")
+labels <- model$classification
+proba <- apply(model$z, 1, max)  # 배정된 군집에 속할 확률
+{% elif algo.id == "isolation_forest" %}
+model <- isolation.forest(Z, ntrees = {{ hp.n_estimators }}, sample_size = min({{ hp.max_samples }}, n), ndim = 1,
+                          seed = SEED, nthreads = 1)
+score <- predict(model, Z)  # 이상 점수: 클수록 이상 (평균 분할 깊이가 얕을수록 큼)
+flag <- score > quantile(score, 1 - {{ hp.contamination }})  # 점수 상위 {{ (hp.contamination * 100)|round(1) }}%를 이상치로
+{% elif algo.id == "lof" %}
+score <- lof(Z, minPts = {{ hp.n_neighbors }} + 1)  # LOF (minPts는 자기 자신 포함 → 이웃 {{ hp.n_neighbors }}개)
+flag <- score > quantile(score, 1 - {{ hp.contamination }})  # 점수 상위 {{ (hp.contamination * 100)|round(1) }}%를 이상치로
+{% endif %}
+
+# 4. 평가
+cat("[진행 60%] 평가\n"); flush.console()
+{% if is_anomaly %}
+result_metrics <- list(n_anomalies = sum(flag), anomaly_rate = mean(flag))
+cat("이상치", sum(flag), "행 (", round(100 * mean(flag), 1), "% )\n")
+{% if target %}
+ref <- as.character(df[[REFERENCE]])
+tb <- table(ref)
+pos <- tail(sort(names(tb)[tb == min(tb)], method = "radix"), 1)  # 정답 열에서 드문 쪽을 '이상'으로 봄
+truth <- !is.na(ref) & ref == pos
+o <- order(-score); tp <- cumsum(truth[o]); fp <- cumsum(!truth[o])
+last <- c(score[o][-1] != score[o][-n], TRUE)  # 같은 점수는 한 기준값으로
+prec <- tp[last] / (tp[last] + fp[last]); rec <- tp[last] / sum(truth)
+result_metrics$roc_auc <- (sum(rank(score)[truth]) - sum(truth) * (sum(truth) + 1) / 2) / (sum(truth) * sum(!truth))
+result_metrics$average_precision <- sum(diff(c(0, rec)) * prec)
+result_metrics$precision <- if (sum(flag)) sum(flag & truth) / sum(flag) else 0
+result_metrics$recall <- sum(flag & truth) / sum(truth)
+cat("정답 열", REFERENCE, "=", pos, "을(를) 이상으로 보고 비교\n")
+{% endif %}
+{% else %}
+# 군집 번호 정리: 큰 군집부터 1, 2, 3 … (같은 크기면 먼저 나온 군집부터, 잡음은 -1) -- Python과 같은 번호
+ids <- unique(labels[labels > 0])
+cnt <- vapply(ids, function(i) sum(labels == i), numeric(1))
+ids <- ids[order(-cnt, seq_along(ids))]
+labels <- ifelse(labels > 0, match(labels, ids), 0)
+mask <- labels > 0
+k <- length(unique(labels[mask]))
+cat("군집", k, "개\n"); print(table(군집 = ifelse(mask, labels, -1)))
+internal_scores <- function(Zm, lab) {
+  cl <- sort(unique(lab)); kk <- length(cl)
+  if (kk < 2 || kk >= length(lab)) return(list())
+  cen <- do.call(rbind, lapply(cl, function(c) colMeans(Zm[lab == c, , drop = FALSE])))
+  nk <- vapply(cl, function(c) sum(lab == c), numeric(1))
+  W <- sum(vapply(seq_along(cl), function(i) sum(sweep(Zm[lab == cl[i], , drop = FALSE], 2, cen[i, ])^2), numeric(1)))
+  B <- sum(nk * rowSums(sweep(cen, 2, colMeans(Zm))^2))
+  intra <- vapply(seq_along(cl), function(i) mean(sqrt(rowSums(sweep(Zm[lab == cl[i], , drop = FALSE], 2, cen[i, ])^2))), numeric(1))
+  dcen <- as.matrix(dist(cen)); dcen[dcen == 0] <- Inf
+  out <- list(calinski_harabasz = if (W == 0) 1 else (B / (kk - 1)) / (W / (length(lab) - kk)),
+              davies_bouldin = mean(apply(outer(intra, intra, "+") / dcen, 1, max)))
+  sil <- sil_rows[mask[sil_rows]]
+  if (length(unique(labels[sil])) >= 2) {
+    out <- c(list(silhouette = mean(silhouette(labels[sil], dist(Z[sil, , drop = FALSE]))[, "sil_width"])), out)
+  }
+  out
+}
+result_metrics <- c(list(n_clusters = k), internal_scores(Z[mask, , drop = FALSE], labels[mask]))
+{% if algo.id == "kmeans" %}
+result_metrics$inertia <- model$tot.withinss  # 군집 내 제곱거리 합
+{% elif algo.id == "gmm" %}
+result_metrics$bic <- -model$bic  # mclust의 BIC는 클수록 좋은 부호라 Python(작을수록 좋음)에 맞춰 뒤집음
+{% elif algo.id == "dbscan" %}
+result_metrics$noise_ratio <- mean(!mask)
+{% endif %}
+{% if target %}
+ref <- as.character(df[[REFERENCE]])
+has <- !is.na(ref)
+ari <- function(a, b) {  # 조정 랜드 지수: 정답과의 일치도 (1 = 완전 일치, 0 = 무작위 수준)
+  tab <- table(a, b); pairs <- function(x) sum(x * (x - 1) / 2)
+  e <- pairs(rowSums(tab)) * pairs(colSums(tab)) / pairs(sum(tab))
+  (pairs(tab) - e) / ((pairs(rowSums(tab)) + pairs(colSums(tab))) / 2 - e)
+}
+nmi <- function(a, b) {  # 정규화 상호정보량 (산술평균 정규화 -- scikit-learn 기본과 같음)
+  p <- table(a, b) / length(a); pa <- rowSums(p); pb <- colSums(p)
+  mi <- sum(p[p > 0] * log(p[p > 0] / outer(pa, pb)[p > 0]))
+  h <- function(q) -sum(q[q > 0] * log(q[q > 0]))
+  if (h(pa) + h(pb) == 0) 1 else mi / ((h(pa) + h(pb)) / 2)
+}
+result_metrics$ari <- ari(labels[has], ref[has])
+result_metrics$nmi <- nmi(labels[has], ref[has])
+cat("\n정답 열", REFERENCE, "와 비교\n"); print(table(군집 = labels[has], 정답 = ref[has]))
+{% endif %}
+{% endif %}
+print(unlist(result_metrics))
+
+# 5. 결과 저장: 원래 데이터에 {{ "이상치 표시·이상 점수" if is_anomaly else "군집 번호" }} 열을 붙인 CSV
+out <- df
+{% if is_anomaly %}
+out[["이상치"]] <- as.integer(flag)
+out[["이상_점수"]] <- round(score, 6)
+{% else %}
+out[["군집"]] <- ifelse(labels > 0, labels, -1)  # -1 = 잡음
+{% if algo.id == "gmm" %}
+out[["군집_확률"]] <- round(proba, 4)
+{% endif %}
+{% endif %}
+write.csv(out, "hermes_{{ "anomaly" if is_anomaly else "cluster" }}_result_R.csv", row.names = FALSE, fileEncoding = "UTF-8")
+cat("결과를 hermes_{{ "anomaly" if is_anomaly else "cluster" }}_result_R.csv 로 저장했습니다.\n")

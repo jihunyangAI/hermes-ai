@@ -1,7 +1,7 @@
 import { useState } from 'react'
-import type { Algorithm, ChatAction, Experiment, ExperimentResult, RRun, Tuning } from '../api'
+import type { Algorithm, ChatAction, DatasetPayload, Experiment, ExperimentResult, RRun, Tuning } from '../api'
 import type { Chat } from '../useChat'
-import { METRIC_LABEL, api, fmt } from '../api'
+import { METRIC_LABEL, api, fmt, isUnsupervised } from '../api'
 import { highlight } from '../highlight'
 import { ChatPanel } from './ChatPanel'
 import { ModelPredict } from './ModelPredict'
@@ -29,6 +29,7 @@ interface Props {
   onRRun: (expId: number, r: RRun) => void
   onNotify: (msg: string) => void
   tuning: boolean
+  onDataset: (p: DatasetPayload) => void // 결과 데이터를 새 데이터셋으로 불러오기
 }
 
 export function ResultPanel(p: Props) {
@@ -72,8 +73,8 @@ export function ResultPanel(p: Props) {
           running={p.running} hidden={p.tab !== 'chat'}
         />
         {p.running && p.tab !== 'chat' && <RunProgress label={p.tuning ? '헤르메스가 하이퍼파라미터를 탐색하고 있습니다 (끝나면 최적값으로 실험을 실행합니다)' : '헤르메스가 실험 중입니다'} />}
-        {!p.running && p.tab === 'summary' && <Summary exp={exp} />}
-        {!p.running && p.tab === 'summary' && exp && !p.stale && <ModelPredict key={exp.id} exp={exp} running={p.running} onNotify={p.onNotify} />}
+        {!p.running && p.tab === 'summary' && <Summary exp={exp} onNotify={p.onNotify} onDataset={p.onDataset} />}
+        {!p.running && p.tab === 'summary' && exp && !p.stale && !isUnsupervised(exp.task) && <ModelPredict key={exp.id} exp={exp} running={p.running} onNotify={p.onNotify} />}
         {!p.running && (p.tab === 'python' || p.tab === 'r') && (
           <CodeView lang={p.tab} code={code?.[p.tab] ?? null} expId={showPreview || (p.tab === 'r' && pyOnly) ? undefined : exp?.id} error={showPreview ? p.previewError : null} isPreview={showPreview} onNotify={p.onNotify} />
         )}
@@ -89,7 +90,7 @@ export function ResultPanel(p: Props) {
   )
 }
 
-function Summary({ exp }: { exp: Experiment | null }) {
+function Summary({ exp, onNotify, onDataset }: { exp: Experiment | null; onNotify: (m: string) => void; onDataset: (p: DatasetPayload) => void }) {
   if (!exp) return <div className="empty">설정을 마치고 <b>▶ 실행</b>을 누르면 결과가 여기에 나타납니다. 실행 전에도 Python/R 탭에서 생성될 코드를 미리 볼 수 있습니다.</div>
   if (exp.status !== 'success' || !exp.result) {
     return <div className="error-box"><b>실행 실패</b><p>{exp.error}</p><p className="muted">헤르메스 해설과 로그 탭에서 원인을 확인하세요.</p></div>
@@ -117,7 +118,10 @@ function Summary({ exp }: { exp: Experiment | null }) {
           </div>
         ))}
         {r.n_train !== undefined && <div className="metric alt"><div className="m-label">학습 / 테스트</div><div className="m-value small">{r.n_train} / {r.n_test}</div></div>}
+        {r.n_rows !== undefined && <div className="metric alt"><div className="m-label">사용한 행 · 열</div><div className="m-value small">{r.n_rows.toLocaleString()} · {r.n_encoded}</div></div>}
       </div>
+
+      {isUnsupervised(r.task) && <Unsupervised exp={exp} r={r} onNotify={onNotify} onDataset={onDataset} />}
 
       {exp?.tuning && <TuningView t={exp.tuning} />}
 
@@ -141,6 +145,107 @@ function Summary({ exp }: { exp: Experiment | null }) {
         </table>
       )}
       {r.versions && <p className="muted versions">실행 환경: {Object.entries(r.versions).map(([k, v]) => `${k} ${v}`).join(' · ')}</p>}
+    </div>
+  )
+}
+
+// ---------------------------------------------------------------- 비지도학습 (군집 · 이상치)
+const zColor = (z: number | null) => {
+  if (z == null) return undefined
+  const a = Math.min(Math.abs(z) / 2, 1) * 0.55
+  return z > 0 ? `rgba(61,90,254,${a})` : `rgba(209,73,91,${a})`
+}
+
+function Unsupervised({ exp, r, onNotify, onDataset }: { exp: Experiment; r: ExperimentResult; onNotify: (m: string) => void; onDataset: (p: DatasetPayload) => void }) {
+  const [busy, setBusy] = useState<'save' | 'load' | null>(null)
+  const anomaly = r.task === 'anomaly'
+  const prof = r.profile
+  const total = prof ? prof.sizes.reduce((a, b) => a + b, 0) : 0
+  const feats = (prof?.numeric ?? []).slice(0, 8)
+  const save = async () => {
+    setBusy('save')
+    try {
+      const { path } = await api.saveOutput(exp.id)
+      onNotify(`결과 CSV를 저장했습니다: ${path}`)
+      api.openPath(path).catch(() => {})
+    } catch (e) { onNotify((e as Error).message) } finally { setBusy(null) }
+  }
+  const load = async () => {
+    setBusy('load')
+    try {
+      onDataset(await api.outputDataset(exp.id))
+      onNotify(anomaly ? '이상치 표시가 붙은 데이터를 새 데이터셋으로 불러왔습니다.'
+        : '군집 번호가 붙은 데이터를 불러왔습니다. 군집을 타겟으로 의사결정나무를 준비해 두었습니다 — ▶ 실행으로 군집 규칙을 확인하세요.')
+    } catch (e) { onNotify((e as Error).message) } finally { setBusy(null) }
+  }
+  return (
+    <div className="unsup">
+      {prof && (
+        <table className="tbl cmp profile">
+          <thead>
+            <tr><th>{anomaly ? '구분' : '군집'}</th><th>행 수</th>{feats.map((f) => <th key={f.feature} title={f.feature}>{f.feature}</th>)}
+              {prof.categorical.slice(0, 2).map((c) => <th key={c.feature}>{c.feature} (최빈)</th>)}</tr>
+          </thead>
+          <tbody>
+            {prof.groups.map((g, i) => (
+              <tr key={g}>
+                <td><b>{g === '-1' ? '잡음 (-1)' : anomaly ? g : `${g}번`}</b></td>
+                <td>{prof.sizes[i].toLocaleString()} <span className="muted">({((prof.sizes[i] / total) * 100).toFixed(1)}%)</span></td>
+                {feats.map((f) => (
+                  <td key={f.feature} style={{ background: zColor(f.z[i]) }} title={`전체 평균 ${fmt(f.mean, 3)} · z ${fmt(f.z[i], 2)}`}>{fmt(f.group_mean[i], 3)}</td>
+                ))}
+                {prof.categorical.slice(0, 2).map((c) => {
+                  const t = c.top[i]
+                  return <td key={c.feature}>{t ? `${t.value} ${(t.share * 100).toFixed(0)}%` : '—'}</td>
+                })}
+              </tr>
+            ))}
+          </tbody>
+          <tfoot><tr><td colSpan={2 + feats.length + Math.min(2, prof.categorical.length)}>
+            칸 값 = 그 {anomaly ? '묶음' : '군집'}의 평균 · 파란색은 전체 평균보다 높음, 빨간색은 낮음 (진할수록 차이가 큼). 전체 평균과 가장 많이 다른 변수 순.
+          </td></tr></tfoot>
+        </table>
+      )}
+
+      {r.reference?.counts && r.reference.values && r.reference.clusters && (
+        <table className="tbl cmp">
+          <thead><tr><th>군집 ↓ · {r.reference.column} →</th>{r.reference.values.map((v) => <th key={v}>{v}</th>)}</tr></thead>
+          <tbody>
+            {r.reference.counts.map((row, i) => {
+              const mx = Math.max(...row)
+              return (
+                <tr key={i}><td><b>{r.reference!.clusters![i] < 0 ? '잡음' : `${r.reference!.clusters![i]}번`}</b></td>
+                  {row.map((v, j) => <td key={j} className={v === mx && v > 0 ? 'pm' : v === 0 ? 'muted' : ''}>{v}</td>)}</tr>
+              )
+            })}
+          </tbody>
+          <tfoot><tr><td colSpan={1 + r.reference.values.length}>정답 열과의 교차표 — 군집마다 한 칸에 몰려 있을수록 실제 구분과 잘 맞습니다 (정답은 학습에 쓰지 않음).</td></tr></tfoot>
+        </table>
+      )}
+
+      {r.top_anomalies && r.top_anomalies.length > 0 && (
+        <div className="top-anom">
+          <h4>이상 점수가 가장 높은 행 <span className="muted">— 실제로 이상한지 직접 확인해 보세요</span></h4>
+          <div className="tbl-scroll">
+            <table className="tbl cmp">
+              <thead><tr><th>행</th><th>이상 점수</th>{Object.keys(r.top_anomalies[0].values).map((k) => <th key={k}>{k}</th>)}</tr></thead>
+              <tbody>
+                {r.top_anomalies.map((a) => (
+                  <tr key={a.row}><td>{a.row}</td><td><b>{fmt(a.score, 3)}</b></td>
+                    {Object.values(a.values).map((v, j) => <td key={j}>{v == null ? '—' : typeof v === 'number' ? fmt(v, 4) : String(v)}</td>)}</tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {r.reference?.positive && <p className="muted">정답 열 {r.reference.column}에서 드문 값 “{r.reference.positive}”({r.reference.n_positive}행)을 실제 이상으로 보고 비교했습니다.</p>}
+        </div>
+      )}
+
+      <div className="output-actions">
+        <button onClick={save} disabled={!!busy}>{busy === 'save' ? '저장 중…' : '💾 결과 CSV 저장'}</button>
+        <button onClick={load} disabled={!!busy}>{busy === 'load' ? '불러오는 중…' : '📥 새 데이터셋으로 불러오기'}</button>
+        <span className="muted">원래 데이터에 {anomaly ? '이상치(0/1)·이상_점수' : '군집 번호'} 열을 붙인 데이터{anomaly ? '' : ' — 불러오면 군집을 타겟으로 의사결정나무를 학습해 군집 규칙을 볼 수 있습니다'}</span>
+      </div>
     </div>
   )
 }

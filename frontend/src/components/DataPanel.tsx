@@ -24,6 +24,9 @@ interface Props {
   cvFolds: number
   onCvFolds: (v: number) => void
   groupLevels: [number, number]
+  unsupTask: Task | null // 비지도학습(군집·이상치)이면 그 과제, 아니면 null
+  reference: string
+  onReference: (r: string) => void
   goalChat: ReactNode // 헤르메스에게 분석 목표 말하기
 }
 
@@ -40,6 +43,10 @@ export function DataPanel(p: Props) {
   const cols = p.payload?.profile.columns ?? []
   const targetCol = cols.find((c) => c.name === p.target)
   const n = p.payload?.profile.n_rows ?? 0
+  const unsup = !!p.unsupTask
+  const excluded = unsup ? p.reference : p.target // 피처 목록에서 빠지는 열
+  const exampleGroups = (['classification', 'regression', 'test', 'clustering', 'anomaly'] as Task[])
+    .map((t) => [t, p.examples.filter((ex) => ex.task === t)] as const).filter(([, xs]) => xs.length > 0)
 
   const onDrop = (e: React.DragEvent) => {
     e.preventDefault()
@@ -82,8 +89,10 @@ export function DataPanel(p: Props) {
         <span>예제 불러오기</span>
         <select value={p.payload?.example?.id ?? ''} onChange={(e) => e.target.value && p.onExample(e.target.value)}>
           <option value="">— 예제 선택 —</option>
-          {p.examples.map((ex) => (
-            <option key={ex.id} value={ex.id}>{ex.name} ({TASK_LABEL[ex.task]})</option>
+          {exampleGroups.map(([t, xs]) => (
+            <optgroup key={t} label={TASK_LABEL[t]}>
+              {xs.map((ex) => <option key={ex.id} value={ex.id}>{ex.name}</option>)}
+            </optgroup>
           ))}
         </select>
       </label>
@@ -110,16 +119,37 @@ export function DataPanel(p: Props) {
             {p.goalChat}
           </div>
 
-          <label className="field">
-            <span>{p.groupMode ? '비교할 값 (수치형)' : '타겟 (예측할 변수)'}</span>
-            <select value={p.target} onChange={(e) => p.onTarget(e.target.value)}>
-              {cols.map((c) => (
-                <option key={c.name} value={c.name}>{c.name} · {KIND_BADGE[c.kind]}</option>
-              ))}
-            </select>
-          </label>
+          {unsup ? (
+            <>
+              <div className="unsup-note">
+                <b>{TASK_LABEL[p.unsupTask!]} · 비지도학습</b> — 예측할 타겟 없이 선택한 피처만으로 {p.unsupTask === 'anomaly' ? '다른 행과 동떨어진 이상한 행' : '비슷한 행끼리의 묶음(군집)'}을 찾습니다.
+              </div>
+              <label className="field">
+                <span>정답 비교 열 <em className="muted">(선택 · 학습에는 안 씀)</em></span>
+                <select value={p.reference} onChange={(e) => p.onReference(e.target.value)}>
+                  <option value="">— 없음 —</option>
+                  {cols.filter((c) => (p.unsupTask === 'anomaly' ? c.unique === 2 : c.unique <= 50) && !c.id_like).map((c) => (
+                    <option key={c.name} value={c.name}>{c.name} · {c.unique}가지</option>
+                  ))}
+                </select>
+                <em className="muted small">
+                  {p.unsupTask === 'anomaly' ? '실제 이상 여부(값 2가지)가 있으면 골라 두세요. 찾은 이상치가 실제와 얼마나 맞는지(AUC·정밀도·재현율) 알려 줍니다.'
+                    : '실제 범주(품종·세그먼트 등)가 있으면 골라 두세요. 찾은 군집이 실제 구분과 얼마나 맞는지(ARI) 알려 줍니다.'}
+                </em>
+              </label>
+            </>
+          ) : (
+            <label className="field">
+              <span>{p.groupMode ? '비교할 값 (수치형)' : '타겟 (예측할 변수)'}</span>
+              <select value={p.target} onChange={(e) => p.onTarget(e.target.value)}>
+                {cols.map((c) => (
+                  <option key={c.name} value={c.name}>{c.name} · {KIND_BADGE[c.kind]}</option>
+                ))}
+              </select>
+            </label>
+          )}
 
-          {p.groupMode ? (
+          {unsup ? null : p.groupMode ? (
             <label className="field">
               <span>그룹 변수 ({p.groupLevels[0] === p.groupLevels[1] ? `수준 ${p.groupLevels[0]}개` : `수준 ${p.groupLevels[0]}~${p.groupLevels[1]}개`})</span>
               <select value={p.group ?? ''} onChange={(e) => p.onGroup(e.target.value)}>
@@ -148,12 +178,12 @@ export function DataPanel(p: Props) {
           {!p.groupMode && (
             <div className="field">
               <span>
-                피처 ({p.features.length}/{cols.length - 1})
-                <button className="link" onClick={() => p.onFeatures(cols.filter((c) => c.name !== p.target).map((c) => c.name))}>전체</button>
+                피처 ({p.features.length}/{cols.filter((c) => c.name !== excluded).length})
+                <button className="link" onClick={() => p.onFeatures(cols.filter((c) => c.name !== excluded && !c.id_like).map((c) => c.name))}>전체</button>
                 <button className="link" onClick={() => p.onFeatures([])}>해제</button>
               </span>
               <ul className="col-list">
-                {cols.filter((c) => c.name !== p.target).map((c) => (
+                {cols.filter((c) => c.name !== excluded).map((c) => (
                   <li key={c.name} className={c.id_like ? 'idlike' : ''}>
                     <label>
                       <input type="checkbox" checked={p.features.includes(c.name)} onChange={() => toggle(c.name)} />
@@ -168,7 +198,19 @@ export function DataPanel(p: Props) {
             </div>
           )}
 
-          {!p.groupMode && (
+          {unsup && (
+            <details className="field split">
+              <summary>전처리 설정 <span className="muted">— 전체 {n.toLocaleString()}행 사용 · 시드 {p.seed}</span></summary>
+              <label>
+                랜덤 시드
+                <input type="number" value={p.seed} onChange={(e) => p.onSeed(Math.trunc(+e.target.value))} />
+              </label>
+              <p className="muted">비지도학습은 정답이 없어 학습/테스트로 나누지 않고 전체 행을 씁니다. 결측치: 수치형은 중앙값, 범주형은 최빈값으로 대체.
+                범주형은 원-핫으로 바꾸고, 거리를 재므로 수치형은 표준화(평균 0, 표준편차 1)합니다.</p>
+            </details>
+          )}
+
+          {!p.groupMode && !unsup && (
             <details className="field split">
               <summary>전처리 · 분할 설정 <span className="muted">— 테스트 {Math.round(p.testSize * 100)}% · {p.cvFolds ? `${p.cvFolds}겹 교차검증` : '교차검증 끔'}</span></summary>
               <label>

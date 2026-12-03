@@ -6,7 +6,11 @@ import re
 LABEL = {"accuracy": "정확도", "f1_macro": "F1 (macro)", "roc_auc": "ROC AUC", "rmse": "RMSE", "mae": "MAE",
          "r2": "R²", "t": "t 통계량", "df": "자유도", "p_value": "p-value", "cohens_d": "Cohen's d",
          "F": "F 통계량", "df_num": "자유도 (분자)", "df_denom": "자유도 (분모)", "eta_squared": "eta²",
-         "U": "U 통계량", "rank_biserial": "순위이연 상관"}
+         "U": "U 통계량", "rank_biserial": "순위이연 상관", "n_clusters": "군집 수", "silhouette": "실루엣",
+         "calinski_harabasz": "Calinski-Harabasz", "davies_bouldin": "Davies-Bouldin", "inertia": "군집 내 제곱합",
+         "bic": "BIC", "noise_ratio": "잡음 비율", "ari": "정답 일치 (ARI)", "nmi": "정답 일치 (NMI)",
+         "n_anomalies": "이상치 수", "anomaly_rate": "이상치 비율", "average_precision": "평균 정밀도 (AP)",
+         "precision": "정밀도", "recall": "재현율"}
 
 
 def _num(v) -> float | None:
@@ -31,7 +35,41 @@ def norm_term(term: str) -> str:
     return re.sub(r"[\W_]+", "", t)
 
 
-def compare(algo: dict, py: dict, r: dict, same_split: bool) -> dict:
+def read_labels(py_path, r_path, task: str) -> dict | None:
+    """비지도학습: Python·R이 행마다 배정한 군집(또는 이상치 표시·점수)을 읽는다. 행 수가 다르면 비교하지 않는다."""
+    try:
+        py = py_path.read_text().split("\n")
+        r = r_path.read_text().split("\n")
+    except OSError:
+        return None
+    py, r = [x for x in py if x.strip()], [x for x in r if x.strip()]
+    if not py or len(py) != len(r):
+        return None
+    if task == "anomaly":
+        f = lambda rows: ([int(x.split()[0]) for x in rows], [float(x.split()[1]) for x in rows])  # noqa: E731
+        (pf, ps), (rf, rs) = f(py), f(r)
+        return {"task": task, "py_flag": pf, "r_flag": rf, "py_score": ps, "r_score": rs}
+    return {"task": task, "py": [int(x) for x in py], "r": [int(x) for x in r]}
+
+
+def agreement(labels: dict | None) -> dict | None:
+    """행별 결과가 두 언어에서 얼마나 같은지: 군집은 ARI(번호가 달라도 같은 묶음이면 1), 이상치는 표시 일치·점수 순위상관."""
+    if not labels:
+        return None
+    if labels["task"] == "anomaly":
+        from scipy.stats import spearmanr
+
+        pf, rf = labels["py_flag"], labels["r_flag"]
+        both, either = sum(a and b for a, b in zip(pf, rf)), sum(a or b for a, b in zip(pf, rf))
+        rho = spearmanr(labels["py_score"], labels["r_score"]).statistic
+        return {"flag_jaccard": both / either if either else 1.0, "score_spearman": float(rho) if math.isfinite(rho) else None,
+                "n": len(pf)}
+    from sklearn.metrics import adjusted_rand_score
+
+    return {"ari": float(adjusted_rand_score(labels["py"], labels["r"])), "n": len(labels["py"])}
+
+
+def compare(algo: dict, py: dict, r: dict, same_split: bool, labels: dict | None = None) -> dict:
     metrics = [_row(k, LABEL.get(k, k), py["metrics"].get(k), r.get("metrics", {}).get(k))
                for k in dict.fromkeys([*py["metrics"], *r.get("metrics", {})])]
     train = [_row(k, LABEL.get(k, k), (py.get("train_metrics") or {}).get(k), (r.get("train_metrics") or {}).get(k))
@@ -78,16 +116,18 @@ def compare(algo: dict, py: dict, r: dict, same_split: bool) -> dict:
         "coefficients": coefs,
         "n": {"python": [py.get("n_train"), n_py], "r": [r.get("n_train"), n_r]},
         "feature_importance": r.get("feature_importance") or [],
-        "verdict": _verdict(algo, metrics + extra + cv, coefs, same_split),
+        "agreement": (agr := agreement(labels)),
+        "verdict": _verdict(algo, metrics + extra + cv, coefs, same_split, agr),
     }
 
 
-def _verdict(algo: dict, metrics: list[dict], coefs: list[dict], same_split: bool) -> dict:
+def _verdict(algo: dict, metrics: list[dict], coefs: list[dict], same_split: bool, agr: dict | None = None) -> dict:
     pairs = [(m["python"], m["r"]) for m in metrics + coefs if m["python"] is not None and m["r"] is not None]
     missing = [c["label"] for c in coefs if c["python"] is None or c["r"] is None]
     exact = bool(pairs) and all(_close(a, b, 1e-6) for a, b in pairs) and not missing
     near = bool(pairs) and all(_close(a, b, 0.02) for a, b in pairs)
-    gaps = [abs(m["diff"]) for m in metrics if m["diff"] is not None and m["key"] in ("accuracy", "roc_auc", "r2", "f1_macro")]
+    gaps = [abs(m["diff"]) for m in metrics if m["diff"] is not None
+            and m["key"] in ("accuracy", "roc_auc", "r2", "f1_macro", "silhouette", "ari", "average_precision")]
     stats = algo["part"] == "statistics"
     points = []
     if exact:
@@ -104,6 +144,18 @@ def _verdict(algo: dict, metrics: list[dict], coefs: list[dict], same_split: boo
                       "다시 실행한 실험에서 비교하면 같은 테스트 행으로 비교됩니다.")
     elif algo["input_mode"] == "group":
         points.append("가설검정은 전체 데이터를 그대로 쓰므로 두 결과가 같아야 정상입니다.")
+    elif algo["input_mode"] == "unsupervised":
+        points.append("비지도학습은 데이터를 나누지 않고 **두 언어 모두 같은 전체 행**으로 실행했습니다.")
+        if agr and "ari" in agr:
+            a = agr["ari"]
+            points.append(f"행마다 배정된 군집을 맞춰 보면 **ARI {a:.4f}** — "
+                          + ("두 언어가 **완전히 같은 군집**으로 나눴습니다 (군집 번호만 다를 수 있음)." if a > 0.9999 else
+                             "거의 같은 군집입니다 (경계의 일부 행만 다름)." if a >= 0.9 else
+                             "큰 틀은 비슷하지만 배정이 꽤 다릅니다." if a >= 0.5 else "군집이 상당히 다릅니다."))
+        elif agr:
+            points.append(f"이상치 표시가 겹치는 정도(자카드) **{agr['flag_jaccard']:.3f}**"
+                          + (f", 이상 점수 순위 상관 **{agr['score_spearman']:.3f}**" if agr.get("score_spearman") is not None else "")
+                          + " (1 = 완전히 같음).")
     else:
         points.append("두 언어 모두 **같은 학습/테스트 행**으로 실행했습니다.")
     if not exact and same_split:
@@ -124,6 +176,15 @@ def _verdict(algo: dict, metrics: list[dict], coefs: list[dict], same_split: boo
                 "adaboost": "에이다부스트는 R(adabag)에 학습률이 없고 가중치 계산식(Zhu)만 같게 맞췄습니다. 트리 분할 동점 처리 차이로 조금 달라질 수 있습니다.",
                 "naive_bayes": "나이브 베이즈는 Python이 원-핫 열에도 정규분포를 가정하고, R(e1071)은 범주형을 빈도로 다뤄 범주형 피처가 많으면 차이가 커집니다.",
                 "mlp": "MLP는 R(nnet)이 은닉층 1개·로지스틱 활성화·BFGS 최적화만 지원해 구조부터 다릅니다. 차이가 큰 게 정상이며, 데이터가 작으면 R 쪽이 과적합되기 쉽습니다.",
+                "kmeans": "K-평균은 시작 중심을 고르는 방법(Python k-means++, R 무작위)과 갱신 방식(Lloyd vs Hartigan-Wong)이 달라, "
+                          "데이터가 뚜렷이 나뉘지 않으면 다른 국소 해에 도달할 수 있습니다. 행별 일치도(ARI)로 실제 차이를 보세요.",
+                "hierarchical": "계층적 군집은 난수가 없어 보통 같지만, 거리가 같은 쌍(동점)을 합치는 순서가 달라 경계 행이 바뀔 수 있습니다.",
+                "dbscan": "DBSCAN은 두 구현이 같은 정의(최소 이웃 수에 자기 자신 포함)를 쓰므로 보통 같습니다. "
+                          "경계 행이 두 군집 모두에 닿으면 어느 군집에 붙을지만 다를 수 있습니다.",
+                "gmm": "가우시안 혼합은 초기값(Python: K-평균, R mclust: 계층적 군집)과 공분산 안정화 방식이 달라 확률·BIC가 조금 다를 수 있습니다.",
+                "isolation_forest": "아이솔레이션 포레스트는 무작위 분할이라 언어마다 다른 트리가 만들어집니다. "
+                                    "같은 행을 이상으로 보는지(자카드)와 점수 순위 상관으로 비교하세요.",
+                "lof": "LOF는 같은 정의라 보통 같지만, 거리가 같은 이웃(동점)이 많으면 k번째 이웃이 달라져 점수가 조금 달라질 수 있습니다.",
                 "knn": "KNN은 R(kknn)이 원-핫 변수까지 표준화하고 거리가 같은 이웃을 다르게 처리해, 범주형 피처가 있으면 이웃이 조금 달라집니다.",
             }.get(algo["id"], "구현 라이브러리가 달라 약간의 차이가 생길 수 있습니다."))
             cv_gaps = [abs(m["diff"]) for m in metrics if m["diff"] is not None

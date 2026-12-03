@@ -87,8 +87,8 @@ def _load(example: str) -> str:
 def test_health_and_registry():
     assert client.get("/api/health").json()["status"] == "ok"
     parts = client.get("/api/registry").json()["parts"]
-    assert {p["id"] for p in parts} == {"statistics", "machine_learning", "neural_network"}
-    assert sum(len(p["algorithms"]) for p in parts) == 18
+    assert {p["id"] for p in parts} == {"statistics", "machine_learning", "neural_network", "unsupervised"}
+    assert sum(len(p["algorithms"]) for p in parts) == 24
 
 
 def test_profile_titanic():
@@ -1140,3 +1140,179 @@ def test_component_install_no_deadlock():
     if out["r"].get("started"):  # torch가 없는 환경이면 실제 설치가 시작되므로 테스트에서는 결과만 확인
         with components._lock:
             components._jobs.pop("torch", None)
+
+
+# ---------------------------------------------------------------- 2단계: 비지도학습 (군집 · 이상치 탐지)
+def _example_features(example):
+    body = client.post(f"/api/examples/{example}").json()
+    ex = body["example"]
+    feats = ex.get("features") or [c["name"] for c in body["profile"]["columns"] if not c["id_like"] and c["name"] != ex.get("target")]
+    return body["profile"]["dataset"]["id"], ex, feats
+
+
+UNSUP = [  # (예제, 알고리즘, 하이퍼파라미터 덮어쓰기, 기대 지표)
+    ("wine", "kmeans", {}, "ari"),
+    ("customers", "kmeans", {}, "ari"),
+    ("usarrests", "hierarchical", {}, "silhouette"),
+    ("faithful", "gmm", {}, "bic"),
+    ("quakes", "dbscan", {}, "noise_ratio"),
+    ("card_transactions", "isolation_forest", {}, "roc_auc"),
+    ("machine_sensors", "lof", {}, "roc_auc"),
+    ("wine", "hierarchical", {"linkage": "average", "n_clusters": 3}, "ari"),
+    ("wine", "gmm", {"covariance_type": "diag", "n_components": 3}, "ari"),
+    ("customers", "dbscan", {"eps": 0.9}, "ari"),
+    ("wine", "lof", {}, "n_anomalies"),
+]
+
+
+@pytest.mark.parametrize("example,algo,hp,metric", UNSUP)
+def test_unsupervised(example, algo, hp, metric):
+    ds, ex, feats = _example_features(example)
+    ref = ex.get("target") or ""
+    if algo == "lof" and example == "wine":
+        ref = ""  # 정답 열이 3가지라 이상치 탐지의 비교 열로는 못 씀
+    hyper = {**(ex.get("hyperparams") or {}), **hp} if ex["algorithm"] == algo else hp
+    exp = client.post("/api/experiments", json={"dataset_id": ds, "algorithm_id": algo, "target": ref, "features": feats,
+                                                "hyperparams": hyper}).json()
+    assert exp["status"] == "success", exp.get("error", "") + "\n" + exp.get("log", "")[-3000:]
+    r = exp["result"]
+    assert metric in r["metrics"], r["metrics"]
+    assert r["plots"]["scatter"]["x"] and r["profile"]["groups"]
+    assert exp["hermes"]["headline"] and exp["hermes"]["results"]
+    out = EXPERIMENTS_DIR / f"exp_{exp['id']:05d}" / "output.csv"
+    assert out.exists()
+    if r["task"] == "clustering":
+        assert r["metrics"]["n_clusters"] >= 2
+        if algo in ("kmeans", "gmm", "hierarchical"):
+            assert len(r["plots"]["k_scan"]["k"]) >= 2
+    else:
+        assert 0 < r["metrics"]["anomaly_rate"] < 0.5 and r["top_anomalies"] and r["plots"]["score_hist"]["counts"]
+    if not RSCRIPT:
+        return
+    rr = client.post(f"/api/experiments/{exp['id']}/r")
+    assert rr.status_code == 200, rr.text
+    r_run = rr.json()
+    assert r_run["status"] == "success", f"{r_run['error']}\n{r_run['log'][-3000:]}"
+    cmp_ = r_run["comparison"]
+    assert cmp_["same_split"] and cmp_["agreement"], cmp_
+    rows = {m["key"]: m for m in cmp_["metrics"]}
+    assert set(r["metrics"]) <= set(rows), (set(r["metrics"]), set(rows))
+    agr = cmp_["agreement"]
+    if algo in ("hierarchical", "dbscan"):  # 난수 없는 정의 → 같은 군집, 같은 지표
+        assert agr["ari"] > 0.999, agr
+        for k in ("silhouette", "calinski_harabasz", "davies_bouldin"):
+            if rows.get(k) and rows[k]["python"] is not None:
+                assert abs(rows[k]["diff"]) < 1e-6 * max(1, abs(rows[k]["python"])), rows[k]
+    elif algo == "lof":
+        assert agr["score_spearman"] > 0.999 and agr["flag_jaccard"] > 0.95, agr
+    elif algo == "isolation_forest":
+        assert agr["score_spearman"] > 0.8, agr
+    else:
+        assert agr["ari"] > 0.8, agr
+
+
+def test_unsupervised_spec_errors():
+    ds, ex, feats = _example_features("wine")
+    post = lambda **kw: client.post("/api/experiments/preview", json={"dataset_id": ds, "features": feats, **kw})  # noqa: E731
+    r = post(algorithm_id="kmeans", target="", features=[])
+    assert r.status_code == 400 and "피처" in r.json()["detail"]
+    r = post(algorithm_id="isolation_forest", target="cultivar")
+    assert r.status_code == 400 and "2가지" in r.json()["detail"]
+    r = post(algorithm_id="kmeans", target="", hyperparams={"n_clusters": 999})
+    assert r.status_code == 400
+    ok = post(algorithm_id="kmeans", target="")
+    assert ok.status_code == 200 and ok.json()["task"] == "clustering"
+    code = ok.json()["code"]
+    assert "REFERENCE = None" in code["python"] and "REFERENCE <- NULL" in code["r"] and "train_test_split" not in code["python"]
+    ds2 = client.post("/api/examples/california_housing").json()["profile"]["dataset"]["id"]
+    r = client.post("/api/experiments/preview", json={"dataset_id": ds2, "algorithm_id": "hierarchical", "target": "",
+                                                       "features": HOUSING})
+    assert r.status_code == 400 and "행 이하" in r.json()["detail"]
+
+
+def test_unsupervised_output_dataset_and_save():
+    ds, ex, feats = _example_features("customers")
+    exp = client.post("/api/experiments", json={"dataset_id": ds, "algorithm_id": "kmeans", "target": "segment",
+                                                "features": feats, "hyperparams": {"n_clusters": 5}}).json()
+    assert exp["status"] == "success"
+    saved = client.post(f"/api/experiments/{exp['id']}/output/save").json()["path"]
+    import pandas as pd
+
+    df = pd.read_csv(saved, encoding="utf-8-sig")
+    assert "군집" in df.columns and len(df) == 600 and set(df["군집"]) == {1, 2, 3, 4, 5}
+    body = client.post(f"/api/experiments/{exp['id']}/output/dataset").json()
+    assert body["from_experiment"]["column"] == "군집"
+    assert any(c["name"] == "군집" for c in body["profile"]["columns"])
+    # 군집 번호를 타겟으로 지도학습 (군집 규칙 설명)
+    tree = client.post("/api/experiments", json={"dataset_id": body["profile"]["dataset"]["id"], "algorithm_id": "decision_tree",
+                                                 "target": "군집", "features": ["age", "annual_income", "spending_score"],
+                                                 "hyperparams": {"max_depth": 4}}).json()
+    assert tree["status"] == "success" and tree["result"]["metrics"]["accuracy"] > 0.7
+    # 지도학습 실험에는 결과 데이터가 없다
+    assert client.post(f"/api/experiments/{tree['id']}/output/save").status_code == 404
+
+
+def test_new_examples_load():
+    for ex in client.get("/api/examples").json():
+        body = client.post(f"/api/examples/{ex['id']}").json()
+        assert body["profile"]["n_rows"] >= 10 and body["hermes"]["points"], ex["id"]
+
+
+def _upload_df(df, name="edge.csv"):
+    import io
+
+    buf = io.BytesIO(df.to_csv(index=False).encode("utf-8"))
+    return client.post("/api/datasets", files={"file": (name, buf, "text/csv")}).json()["profile"]["dataset"]["id"]
+
+
+def test_unsupervised_edge_cases_python_r_parity():
+    """리뷰에서 재현된 경우: 전부 결측인 피처, 최빈값 동률, T/F 열 — Python과 R이 같은 행렬로 같은 군집을 만들어야 한다."""
+    import numpy as np
+    import pandas as pd
+
+    rng = np.random.default_rng(0)
+    n = 60
+    df = pd.DataFrame({
+        "a": np.r_[rng.normal(0, 1, 30), rng.normal(5, 1, 30)],
+        "b": np.r_[rng.normal(0, 1, 30), rng.normal(5, 1, 30)],
+        "empty": [None] * n,
+        "cat": ["a"] * 20 + ["B"] * 20 + [None] * 20,
+        "tf": ["T", "F"] * 30,
+    })
+    ds = _upload_df(df)
+    prev = client.post("/api/experiments/preview", json={"dataset_id": ds, "algorithm_id": "hierarchical", "target": "",
+                                                          "features": ["a", "b", "empty", "cat", "tf"]}).json()
+    assert any("empty" in w for w in prev["warnings"])
+    r = client.post("/api/experiments/preview", json={"dataset_id": ds, "algorithm_id": "kmeans", "target": "", "features": ["empty"]})
+    assert r.status_code == 400
+    exp = client.post("/api/experiments", json={"dataset_id": ds, "algorithm_id": "hierarchical", "target": "",
+                                                "features": ["a", "b", "empty", "cat", "tf"], "hyperparams": {"n_clusters": 3}}).json()
+    assert exp["status"] == "success", exp.get("log", "")[-2000:]
+    assert exp["result"]["n_encoded"] == 2 + 2 + 2  # a, b + cat 원-핫 2 + tf 원-핫 2
+    if not RSCRIPT:
+        return
+    rr = client.post(f"/api/experiments/{exp['id']}/r").json()
+    assert rr["status"] == "success", rr["log"][-2000:]
+    assert rr["comparison"]["agreement"]["ari"] > 0.999, rr["comparison"]
+    # 군집 번호도 Python과 같게 (크기순)
+    py = (EXPERIMENTS_DIR / f"exp_{exp['id']:05d}" / "labels.txt").read_text().split()
+    rl = (EXPERIMENTS_DIR / f"exp_{exp['id']:05d}" / "r" / "labels.txt").read_text().split()
+    assert py == rl
+
+
+def test_unsupervised_distinct_rows_and_privacy():
+    import pandas as pd
+
+    from app import assistant
+
+    df = pd.DataFrame({"c": ["x", "y", "z"] * 20, "n": [1.0] * 60})
+    ds = _upload_df(df)
+    r = client.post("/api/experiments/preview", json={"dataset_id": ds, "algorithm_id": "kmeans", "target": "",
+                                                       "features": ["c", "n"], "hyperparams": {"n_clusters": 5}})
+    assert r.status_code == 400 and "3가지" in r.json()["detail"]
+    # 비서(LLM)에게는 범주 값·작은 묶음 없이 집계치만
+    ds2, ex, feats = _example_features("card_transactions")
+    exp = client.post("/api/experiments", json={"dataset_id": ds2, "algorithm_id": "isolation_forest", "target": "is_fraud",
+                                                "features": feats, "hyperparams": {"contamination": 0.02}}).json()
+    s = json.dumps(assistant._result_summary(exp["result"]), ensure_ascii=False)
+    assert "전자제품" not in s and "top_anomalies" not in s and "scatter" not in s and '"positive"' not in s

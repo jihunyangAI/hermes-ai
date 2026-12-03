@@ -25,6 +25,12 @@ def dataset_insights(prof: dict, target: str | None = None, task: str | None = N
     ids = [c["name"] for c in cols if c["id_like"]]
     if ids:
         points.append(f"ID처럼 보이는 열은 피처에서 기본 제외했습니다: {', '.join(f'`{i}`' for i in ids)}")
+    if task in ("clustering", "anomaly"):
+        what = "군집 찾기(비슷한 행끼리 묶기)" if task == "clustering" else "이상치 탐지"
+        points.append(f"예제 설정: 타겟 없이 {what}를 합니다 (비지도학습 — 학습/테스트 분할 없이 전체 행 사용)."
+                      + (f" `{target}` 열은 학습에 쓰지 않고, 결과를 실제 값과 맞춰 보는 정답 비교에만 씁니다." if target else ""))
+        return {"points": points, "recommended_algorithm": "kmeans" if task == "clustering" else "isolation_forest",
+                "suggested_target": target or prof["suggested_target"], "task": task}
     tgt = next(c for c in cols if c["name"] == (target or prof["suggested_target"]))
     task = task or tgt["task"]
     if target:
@@ -235,6 +241,120 @@ MAIN_METRIC = {"classification": ("roc_auc", "accuracy"), "regression": ("r2",)}
 METRIC_NAME = {"roc_auc": "ROC-AUC", "accuracy": "정확도", "r2": "R²"}
 
 
+# ---------------------------------------------------------------- 비지도학습 (군집 · 이상치)
+SIL_WORDS = ("뚜렷하게 구분됨", "어느 정도 구분됨", "약하게 구분됨 (군집이 겹침)")
+
+
+def _sil_level(s: float) -> str:
+    return SIL_WORDS[0] if s >= 0.5 else SIL_WORDS[1] if s >= 0.25 else SIL_WORDS[2]
+
+
+def _describe_group(r: dict, gi: int, top: int = 3) -> str:
+    """군집(또는 이상치 묶음) gi가 전체 평균과 가장 다른 변수 몇 개: 'income 높음(+1.2σ), age 낮음(−0.8σ)'."""
+    prof = r.get("profile") or {}
+    rows = [(f["feature"], f["z"][gi]) for f in prof.get("numeric", []) if f["z"][gi] is not None]
+    rows = sorted((x for x in rows if abs(x[1]) >= 0.3), key=lambda x: -abs(x[1]))[:top]
+    parts = [f"`{f}` {'높음' if z > 0 else '낮음'}({z:+.1f}σ)" for f, z in rows]
+    for c in prof.get("categorical", [])[:3]:
+        t = c["top"][gi]
+        if t and t["share"] >= 0.7 and len(parts) < top + 1:
+            parts.append(f"`{c['feature']}`={t['value']} {_pct(t['share'])}")
+    return ", ".join(parts) if parts else "전체 평균과 비슷함"
+
+
+def _cluster_points(algo_id: str, r: dict, hp: dict):
+    m, prof = r["metrics"], r.get("profile") or {}
+    points, issues, tries = [], [], []
+    k, n = m.get("n_clusters", 0), r.get("n_rows") or 0
+    sil = m.get("silhouette")
+    if sil is not None:
+        points.append(f"실루엣 점수 {sil:.3f} — 군집이 {_sil_level(sil)} (1에 가까울수록 자기 군집과 가깝고 다른 군집과 멂, 0 근처면 경계가 겹침).")
+    if "davies_bouldin" in m:
+        points.append(f"Davies-Bouldin {m['davies_bouldin']:.3f} (작을수록 군집이 촘촘하고 서로 떨어져 있음), "
+                      f"Calinski-Harabasz {m['calinski_harabasz']:.1f} (클수록 좋음).")
+    sizes = dict(zip(prof.get("groups", []), prof.get("sizes", [])))
+    real = {g: c for g, c in sizes.items() if g != "-1"}
+    if real:
+        points.append("군집 크기: " + ", ".join(f"{g}번 {c:,}행({_pct(c / n)})" for g, c in real.items()) + ".")
+        for gi, g in enumerate(prof["groups"]):
+            if g != "-1" and gi < 8:
+                points.append(f"군집 {g}: {_describe_group(r, gi)}")
+        small = [g for g, c in real.items() if c / n < 0.03]
+        if small and len(real) > 2:
+            issues.append({"issue": f"아주 작은 군집이 있습니다 ({', '.join(f'{g}번' for g in small)}: 3% 미만) → 이상치 몇 개가 따로 묶였을 수 있습니다.",
+                           "fix": "군집 수를 줄이거나, 이상치 탐지로 먼저 걸러 낸 뒤 군집화하세요"})
+        big = max(real.values())
+        if len(real) >= 2 and big / n > 0.8:
+            issues.append({"issue": f"한 군집에 {_pct(big / n)}가 몰렸습니다 → 데이터가 뚜렷이 나뉘지 않거나 변수 척도가 맞지 않을 수 있습니다.",
+                           "fix": "표준화를 켜고, 군집을 가르는 데 의미 있는 변수만 골라 보세요"})
+    if algo_id == "dbscan":
+        noise = m.get("noise_ratio", 0)
+        kd = (r.get("plots") or {}).get("kdist") or {}
+        sug = kd.get("suggest")
+        if k <= 1:
+            issues.append({"issue": f"군집이 {k}개만 나왔습니다 → eps가 너무 커서 모두 합쳐졌거나 너무 작아 대부분 잡음입니다.",
+                           "fix": f"k-거리 그래프가 꺾이는 eps ≈ {sug:.3g}로 바꿔 보세요" if sug else "eps를 바꿔 보세요"})
+        if noise > 0.3:
+            issues.append({"issue": f"잡음(-1)이 {_pct(noise)}로 많습니다 → eps가 작거나 최소 이웃 수가 큽니다.",
+                           "fix": f"eps를 {sug:.3g} 근처로 키우거나 최소 이웃 수를 줄이세요" if sug and sug > hp.get("eps", 0) else "eps를 키우거나 최소 이웃 수를 줄이세요"})
+        elif noise:
+            points.append(f"어느 군집에도 속하지 않는 잡음이 {_pct(noise)}입니다 (DBSCAN은 이들을 이상치로 남김).")
+        if sug and not (0.6 <= hp.get("eps", sug) / sug <= 1.6):
+            tries.append(f"eps를 k-거리 그래프가 꺾이는 {sug:.3g} 근처로 바꿔 다시 실행")
+    scan = (r.get("plots") or {}).get("k_scan")
+    if scan and any(v is not None for v in scan["silhouette"]):
+        best_k, best_s = max(((kk, s) for kk, s in zip(scan["k"], scan["silhouette"]) if s is not None), key=lambda x: x[1])
+        cur = hp.get("n_clusters") or hp.get("n_components")
+        if "bic" in scan:
+            bic_k = scan["k"][min(range(len(scan["bic"])), key=lambda i: scan["bic"][i])]
+            points.append(f"분포 수별 BIC(낮을수록 좋음)는 {bic_k}개에서 가장 낮고, 실루엣은 {best_k}개에서 가장 높습니다.")
+            if cur not in (bic_k, best_k):
+                tries.append(f"분포 수를 {bic_k}(BIC 최저) 또는 {best_k}(실루엣 최고)로 바꿔 비교")
+        else:
+            points.append(f"군집 수 2~{scan['k'][-1]}를 비교하면 실루엣이 k = {best_k}에서 가장 높습니다 ({best_s:.3f}).")
+            if cur != best_k and sil is not None and best_s - sil > 0.03:
+                tries.append(f"군집 수를 {best_k}로 바꿔 다시 실행 (실루엣 {sil:.3f} → {best_s:.3f})")
+    if "ari" in m:
+        ref = (r.get("reference") or {}).get("column", "정답")
+        lvl = "거의 일치" if m["ari"] >= 0.8 else "꽤 일치" if m["ari"] >= 0.5 else "부분적으로 일치" if m["ari"] >= 0.2 else "거의 무관"
+        points.append(f"정답 열 `{ref}`과(와) 비교: ARI {m['ari']:.3f}, NMI {m['nmi']:.3f} → 찾은 군집이 실제 구분과 {lvl}합니다"
+                      + (" (정답을 쓰지 않고도 같은 구조를 찾아냈습니다)." if m["ari"] >= 0.5 else "."))
+    tries.append("[새 데이터셋으로 불러오기]로 군집 번호가 붙은 데이터를 불러와, 군집을 타겟으로 의사결정나무를 학습해 군집 규칙 설명하기")
+    nxt = {"kmeans": "가우시안 혼합(GMM)", "gmm": "K-평균", "hierarchical": "K-평균", "dbscan": "K-평균"}[algo_id]
+    tries.append(f"같은 피처로 {nxt}와(과) 비교 — 실험 비교 탭에서 지표를 나란히 볼 수 있습니다")
+    return points, issues, tries
+
+
+def _anomaly_points(algo_id: str, r: dict, hp: dict):
+    m, prof = r["metrics"], r.get("profile") or {}
+    points, issues, tries = [], [], []
+    points.append(f"{m['n_anomalies']:,}행({_pct(m['anomaly_rate'])})을 이상치로 표시했습니다 — 이상치 비율(contamination) {hp.get('contamination')} 설정에 따라 "
+                  "점수가 높은 순서로 잘랐습니다.")
+    if m["n_anomalies"] == 0:
+        issues.append({"issue": "이상치가 하나도 표시되지 않았습니다 → 상위 점수가 모두 같아(같은 값을 가진 행이 많음) 기준선을 넘는 행이 없습니다.",
+                       "fix": "연속형 피처를 더 넣거나, LOF라면 이웃 수를 늘리세요. 아이솔레이션 포레스트와 비교해 보세요"})
+    if prof.get("groups"):
+        points.append(f"이상치의 특징: {_describe_group(r, 0)}.")
+    if "roc_auc" in m:
+        ref = r.get("reference") or {}
+        auc = m["roc_auc"]
+        points.append(f"정답 열 `{ref.get('column')}`(= {ref.get('positive')}을 이상으로 봄, {ref.get('n_positive')}행)과 비교: "
+                      f"ROC-AUC {auc:.3f} ({_level(auc, (0.9, 0.8, 0.7))}) — 이상 점수가 실제 이상을 위로 올리는 능력입니다.")
+        points.append(f"표시한 이상치 중 실제 이상 비율(정밀도) {_pct(m['precision'])}, 실제 이상 중 잡아낸 비율(재현율) {_pct(m['recall'])}.")
+        true_rate = (ref.get("n_positive") or 0) / max(r.get("n_rows") or 1, 1)
+        if true_rate and abs(m["anomaly_rate"] - true_rate) / true_rate > 0.5:
+            tries.append(f"이상치 비율을 실제 이상 비율({true_rate:.3g})에 가깝게 바꿔 다시 실행")
+        if m["recall"] < 0.5 and auc >= 0.8:
+            issues.append({"issue": "점수 순위는 좋은데(AUC 높음) 재현율이 낮습니다 → 이상치 비율이 너무 작아 실제 이상을 많이 놓쳤습니다.",
+                           "fix": "이상치 비율(contamination)을 높이세요"})
+        elif auc < 0.7:
+            issues.append({"issue": f"AUC {auc:.3f}로 실제 이상을 잘 가려내지 못합니다 → 이상이 지금 피처로는 드러나지 않거나 방법이 맞지 않습니다.",
+                           "fix": "이상과 관련 있을 피처를 추가하거나 다른 탐지 방법과 비교하세요"})
+    tries.append("이상 점수 상위 행을 직접 살펴보고 실제로 이상한지 확인하기 (결과 요약의 표)")
+    tries.append(f"같은 비율로 {'LOF' if algo_id == 'isolation_forest' else '아이솔레이션 포레스트'}와 비교")
+    return points, issues, tries
+
+
 def _cv_points(task: str, r: dict):
     """교차검증: 평균 ± 표준편차로 성능의 흔들림을 보고, 한 번의 테스트 점수가 운이었는지 판단."""
     cv = r.get("cv")
@@ -307,7 +427,28 @@ def _headline(spec, r: dict, issues: list) -> tuple[str, list[dict]]:
         badges.append({"label": label, "value": value, "tone": tone})
 
     tone = lambda x, cuts: "good" if x >= cuts[0] else "ok" if x >= cuts[1] else "bad"  # noqa: E731
-    if task == "test":
+    if task == "clustering":
+        sil = m.get("silhouette")
+        head = f"{name}로 {m.get('n_clusters', 0)}개 군집을 찾았습니다" + (f" (실루엣 {sil:.3f}, {_sil_level(sil)})." if sil is not None else ".")
+        badge("군집 수", str(m.get("n_clusters", 0)))
+        if sil is not None:
+            badge("실루엣", f"{sil:.3f}", tone(sil, (0.5, 0.25)))
+        if "noise_ratio" in m:
+            badge("잡음", _pct(m["noise_ratio"]), "bad" if m["noise_ratio"] > 0.3 else "ok")
+        if "ari" in m:
+            badge("정답 일치 ARI", f"{m['ari']:.3f}", tone(m["ari"], (0.8, 0.5)))
+            head += f" 정답 열과의 일치도는 ARI {m['ari']:.3f}입니다."
+    elif task == "anomaly":
+        head = f"{name}이(가) {m['n_anomalies']:,}행({_pct(m['anomaly_rate'])})을 이상치로 표시했습니다"
+        badge("이상치", f"{m['n_anomalies']:,}행 ({_pct(m['anomaly_rate'])})")
+        if "roc_auc" in m:
+            head += f" — 실제 라벨 대비 ROC-AUC {m['roc_auc']:.3f}, 재현율 {_pct(m['recall'])}."
+            badge("ROC-AUC", f"{m['roc_auc']:.3f}", tone(m["roc_auc"], (0.9, 0.8)))
+            badge("정밀도", _pct(m["precision"]), tone(m["precision"], (0.6, 0.3)))
+            badge("재현율", _pct(m["recall"]), tone(m["recall"], (0.7, 0.4)))
+        else:
+            head += "."
+    elif task == "test":
         t = r["test"]
         verdict = "차이가 있다고 볼 수 있습니다" if t["reject"] else "차이가 있다고 말할 근거가 부족합니다"
         head = f"{name} 결과: 유의수준 {t['alpha']:.0%}에서 그룹 간 {verdict} (p = {m['p_value']:.3g})."
@@ -396,7 +537,10 @@ def _why(spec, r: dict) -> dict:
     g = spec.algo.get("guide") or {}
     n = (r.get("n_train") or 0) + (r.get("n_test") or 0)
     ctx = []
-    if spec.task != "test":
+    if spec.task in ("clustering", "anomaly"):
+        ctx.append(f"이번 데이터: {r.get('n_rows') or 0:,}행, 피처 {len(spec.features)}개 (원-핫 후 {r.get('n_encoded', '?')}열), "
+                   f"{TASK_LABEL[spec.task]} — 타겟 없이 전체 행 사용")
+    elif spec.task != "test":
         ctx.append(f"이번 데이터: {n:,}행, 피처 {len(spec.features)}개, {TASK_LABEL[spec.task]} 문제")
     return {"how": g.get("how", spec.algo.get("description", "")), "strengths": g.get("strengths", []),
             "good_when": g.get("good_when", []), "context": ctx}
@@ -412,11 +556,15 @@ def explain(spec, result: dict, tuning: dict | None = None) -> dict:
         points, issues, tries = _mwu_points(result)
     elif a in ("ols", "logit"):
         points, issues, tries = _glm_points(a, result, spec.hyperparams)
+    elif spec.task == "clustering":
+        points, issues, tries = _cluster_points(a, result, spec.hyperparams)
+    elif spec.task == "anomaly":
+        points, issues, tries = _anomaly_points(a, result, spec.hyperparams)
     else:
         points, issues, tries = _ml_points(a, spec.task, result, spec.hyperparams)
     cp, ci, _ = _cv_points(spec.task, result)
     cv_tries = []
-    if not result.get("cv") and spec.task != "test" and (result.get("n_train") or 0) + (result.get("n_test") or 0) < 2000:
+    if not result.get("cv") and spec.task in ("classification", "regression") and (result.get("n_train") or 0) + (result.get("n_test") or 0) < 2000:
         cv_tries = ["교차검증(5겹)을 켜고 다시 실행 — 데이터가 많지 않아 테스트 점수가 분할 운에 흔들릴 수 있습니다"]
     tp, _, tt = _tuning_points(tuning, spec.algo) if tuning else ([], [], [])
     if spec.algo.get("template") == "ml" and not tuning:

@@ -70,6 +70,9 @@ SYSTEM_PROMPT = """너는 '헤르메스'다. 사용자의 PC에서 동작하는 
    - 시나리오는 2~4개, 목표에 가장 맞는 것부터. 서로 다른 관점(해석용 통계 모델 / 예측용 머신러닝 / 가설검정)을 섞는다.
    - 시나리오의 target·features·group은 columns의 이름만 쓴다. id_like 열과 타겟을 그대로 옮긴 듯한 열(누수)은 피처에서 뺀다.
      가설검정(input_mode=group) 시나리오는 features 대신 group을 쓰고, 수치형 target과 수준 수가 맞는 group을 고른다.
+     비지도학습(input_mode=unsupervised: 군집·이상치 탐지) 시나리오는 target 없이 features만 쓴다. 정답과 맞춰 볼 열이 있으면
+     target에 넣는다 (학습에는 안 쓰고 비교만 함; 이상치 탐지는 값이 2가지인 열만). 목표가 '고객을 몇 그룹으로 나누기',
+     '비슷한 것끼리 묶기', '이상한 거래·불량 찾기'처럼 예측할 타겟이 없으면 비지도학습을 쓴다.
    - hyperparams는 기본값에서 바꿀 것만 적는다. 행이 적으면(수천 행 이하) cv_folds 5를 권한다.
    - model_advice: 이 데이터·목표에 **쓸 수는 있지만 의미가 적은** 알고리즘마다 not_recommended를, 시나리오에 쓴 알고리즘에 recommended를 단다.
      이유는 목표와 연결해 한 문장으로. 데이터 형식상 아예 못 쓰는 알고리즘은 앱이 이미 막으므로 적지 않아도 된다.
@@ -139,7 +142,25 @@ def _result_summary(result: dict | None) -> dict | None:
     if not result:
         return None
     keep = {k: result.get(k) for k in ("task", "metrics", "train_metrics", "baseline", "model_stats", "classes",
-                                         "n_train", "n_test", "test", "cv") if result.get(k) is not None}
+                                         "n_train", "n_test", "test", "cv", "n_rows") if result.get(k) is not None}
+    ref = result.get("reference")
+    if ref:  # 정답 비교 열: 열 이름과 개수만 (범주 값 자체는 보내지 않음)
+        keep["reference"] = {"column": ref.get("column"), "n_positive": ref.get("n_positive"),
+                             "crosstab_counts": ref.get("counts")}
+    prof = result.get("profile")
+    if prof:
+        # 군집·이상치별 변수 평균의 z값과 최빈 범주의 비율 (집계치만). 5행 미만 묶음은 한 행을 되살릴 수 있어 빼고,
+        # 범주 값 자체는 보내지 않는다 (build_context와 같은 원칙)
+        big = [i for i, s in enumerate(prof["sizes"]) if s >= 5]
+        keep["group_profile"] = {
+            "groups": [prof["groups"][i] for i in big], "sizes": [prof["sizes"][i] for i in big],
+            "omitted_small_groups": len(prof["sizes"]) - len(big),
+            "numeric_z": {f["feature"]: [f["z"][i] for i in big] for f in prof.get("numeric", [])[:15]},
+            "categorical_top_share": {c["feature"]: [(c["top"][i] or {}).get("share") for i in big] for c in prof.get("categorical", [])[:5]},
+        }
+    scan = (result.get("plots") or {}).get("k_scan")
+    if scan:
+        keep["k_scan"] = scan
     if result.get("feature_importance"):
         keep["feature_importance_top15"] = result["feature_importance"][:15]
     if result.get("coefficients"):
@@ -237,9 +258,10 @@ def _scenario(a: dict, dataset_id: str | None, columns: list[str], current: dict
     if not isinstance(hp_in, dict) or set(hp_in) - {h["key"] for h in algo["hyperparameters"]}:
         return None
     group_mode = algo.get("input_mode") == "group"
+    unsupervised = algo.get("input_mode") == "unsupervised"
     raw_feats = a.get("features") if isinstance(a.get("features"), list) else []
     feats = [] if group_mode else [f for f in raw_feats if isinstance(f, str) and f in columns]
-    payload = {"dataset_id": dataset_id, "algorithm_id": algo["id"], "target": a.get("target"),
+    payload = {"dataset_id": dataset_id, "algorithm_id": algo["id"], "target": a.get("target") or ("" if unsupervised else None),
                "features": list(dict.fromkeys(feats)), "group": a.get("group") if group_mode else None,
                "hyperparams": hp_in, "cv_folds": a.get("cv_folds") or 0,
                "test_size": current.get("test_size", 0.2), "seed": current.get("seed", 42)}
@@ -293,7 +315,8 @@ def validate_actions(raw: list, current: dict | None, columns: list[str], datase
                 unknown = set(hp_in) - {h["key"] for h in algo["hyperparameters"]}
                 if unknown:
                     continue
-                algo_task = "test" if algo.get("input_mode") == "group" else task
+                algo_task = ("test" if algo.get("input_mode") == "group"
+                             else algo["tasks"][0] if algo.get("input_mode") == "unsupervised" else task)
                 if algo_task not in algo["tasks"]:
                     continue
                 base = dict(current.get("hyperparams") or {}) if kind == "set_hyperparams" else {}

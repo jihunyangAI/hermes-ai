@@ -1,0 +1,285 @@
+{% set is_anomaly = task == "anomaly" %}
+{% include "python/_header.j2" %}
+import json
+import os
+import sys
+
+import numpy as np
+import pandas as pd
+import sklearn
+from sklearn import metrics
+from sklearn.compose import ColumnTransformer
+from sklearn.decomposition import PCA
+from sklearn.impute import SimpleImputer
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import OneHotEncoder{{ ", StandardScaler" if hp.scale is not defined or hp.scale }}
+{% if algo.id == "kmeans" %}
+from sklearn.cluster import KMeans
+{% elif algo.id == "hierarchical" %}
+from scipy.cluster.hierarchy import dendrogram, fcluster, linkage
+from sklearn.cluster import AgglomerativeClustering
+{% elif algo.id == "dbscan" %}
+from sklearn.cluster import DBSCAN
+from sklearn.neighbors import NearestNeighbors
+{% elif algo.id == "gmm" %}
+from sklearn.mixture import GaussianMixture
+{% elif algo.id == "isolation_forest" %}
+from sklearn.ensemble import IsolationForest
+{% elif algo.id == "lof" %}
+from sklearn.neighbors import LocalOutlierFactor
+{% endif %}
+
+SEED = {{ seed }}
+FEATURES = {{ features|py }}
+REFERENCE = {{ (target or None)|py }}  # 정답 비교용 열: 학습에는 쓰지 않고 결과를 맞춰 보는 데만 씀 (없으면 None)
+
+# 1. 데이터 로드 -- 비지도학습은 타겟 없이 전체 행을 씁니다 (학습/테스트 분할 없음)
+df = pd.read_csv({{ dataset_file|py }}, encoding={{ encoding|py }}, sep={{ sep|py }})
+print(f"[진행 10%] 데이터 {len(df):,}행을 불러왔습니다", flush=True)
+X = df[FEATURES]
+
+# 2. 전처리: 수치형 = 중앙값으로 결측 대체{{ " + 표준화(평균 0, 표준편차 1)" if hp.scale is not defined or hp.scale }} / 범주형 = 최빈값 대체 + 원-핫 인코딩
+num_cols = {{ num_features|py }}  # 수치형 피처 (나머지는 범주형)
+cat_cols = [c for c in FEATURES if c not in num_cols]
+X = X.astype({c: float for c in num_cols} | {c: object for c in cat_cols})
+preprocess = ColumnTransformer(
+    [
+{% if hp.scale is not defined or hp.scale %}
+        ("num", Pipeline([("impute", SimpleImputer(strategy="median")), ("scale", StandardScaler())]), num_cols),
+{% else %}
+        ("num", SimpleImputer(strategy="median"), num_cols),
+{% endif %}
+        ("cat", Pipeline([
+            ("impute", SimpleImputer(strategy="most_frequent")),
+            ("onehot", OneHotEncoder(handle_unknown="ignore", sparse_output=False)),
+        ]), cat_cols),
+    ],
+    verbose_feature_names_out=False,
+)
+Z = np.asarray(preprocess.fit_transform(X), dtype=float)
+n = len(Z)
+print(f"[전처리] {n:,}행 × {Z.shape[1]}열 (원-핫 포함)")
+# 실루엣 점수는 행 쌍의 거리를 모두 재야 해서 큰 데이터는 일정 간격으로 고른 최대 5,000행으로 계산 (R 코드도 같은 행)
+SIL_ROWS = np.arange(0, n, int(np.ceil(n / 5000)))
+
+# 3. 모델 학습 (헤르메스 제어판에서 선택한 하이퍼파라미터)
+print("[진행 30%] 모델 학습", flush=True)
+{% if algo.id == "kmeans" %}
+model = KMeans(n_clusters={{ hp.n_clusters }}, n_init={{ hp.n_init }}, random_state=SEED)
+labels = model.fit_predict(Z)
+{% elif algo.id == "hierarchical" %}
+model = AgglomerativeClustering(n_clusters={{ hp.n_clusters }}, linkage={{ hp.linkage|py }})
+labels = model.fit_predict(Z)
+{% elif algo.id == "dbscan" %}
+model = DBSCAN(eps={{ hp.eps }}, min_samples={{ hp.min_samples }})
+labels = model.fit_predict(Z)  # -1 = 잡음 (어느 군집에도 속하지 않음)
+{% elif algo.id == "gmm" %}
+model = GaussianMixture(n_components={{ hp.n_components }}, covariance_type={{ hp.covariance_type|py }}, random_state=SEED)
+labels = model.fit(Z).predict(Z)
+proba = model.predict_proba(Z).max(axis=1)  # 배정된 군집에 속할 확률
+{% elif algo.id == "isolation_forest" %}
+model = IsolationForest(n_estimators={{ hp.n_estimators }}, max_samples=min({{ hp.max_samples }}, n),
+                        contamination={{ hp.contamination }}, random_state=SEED)
+flag = model.fit(Z).predict(Z) == -1  # True = 이상치
+score = -model.score_samples(Z)  # 이상 점수: 클수록 이상 (0~1, 평균 분할 깊이가 얕을수록 큼)
+{% elif algo.id == "lof" %}
+model = LocalOutlierFactor(n_neighbors={{ hp.n_neighbors }}, contamination={{ hp.contamination }})
+flag = model.fit_predict(Z) == -1  # True = 이상치
+score = -model.negative_outlier_factor_  # LOF: 1 근처 = 이웃과 밀도가 비슷, 클수록 이상
+{% endif %}
+
+{% if is_anomaly %}
+# 4. 평가: 표시된 이상치 수{{ "와 정답 열 대비 성능" if target }}
+print("[진행 60%] 평가", flush=True)
+result_metrics = {"n_anomalies": int(flag.sum()), "anomaly_rate": float(flag.mean())}
+print(f"이상치 {flag.sum():,}행 ({flag.mean():.1%}) · 이상 점수 기준값 {score[flag].min():.4f} 이상" if flag.any() else "이상치 없음")
+{% if target %}
+ref = df[REFERENCE]
+vc = ref.dropna().astype(str).value_counts()
+pos = sorted(vc.index[vc == vc.min()])[-1]  # 정답 열에서 드문 쪽을 '이상'으로 봄
+truth = (ref.notna() & (ref.astype(str) == pos)).to_numpy()
+result_metrics |= {
+    "roc_auc": float(metrics.roc_auc_score(truth, score)),  # 이상 점수가 실제 이상을 얼마나 위로 올리는지
+    "average_precision": float(metrics.average_precision_score(truth, score)),
+    "precision": float(metrics.precision_score(truth, flag, zero_division=0)),  # 표시한 것 중 실제 이상 비율
+    "recall": float(metrics.recall_score(truth, flag, zero_division=0)),  # 실제 이상 중 잡아낸 비율
+}
+print(f"정답 열 '{REFERENCE}' = {pos} 을(를) 이상으로 보고 비교: " + ", ".join(f"{k}={v:.4f}" for k, v in result_metrics.items() if k not in ("n_anomalies", "anomaly_rate")))
+{% endif %}
+{% else %}
+# 4. 군집 번호 정리: 큰 군집부터 1, 2, 3 … (잡음은 -1)
+ids, first, counts = np.unique(labels[labels >= 0], return_index=True, return_counts=True)
+order = sorted(range(len(ids)), key=lambda i: (-counts[i], first[i]))  # 크기순, 같으면 먼저 나온 군집부터
+renumber = {ids[i]: rank + 1 for rank, i in enumerate(order)}
+cluster = np.array([renumber.get(l, -1) for l in labels])
+mask = cluster > 0
+k = len(ids)
+print(f"[진행 60%] 평가: 군집 {k}개" + (f", 잡음 {(~mask).sum():,}행 ({(~mask).mean():.1%})" if (~mask).any() else ""), flush=True)
+print(pd.Series(cluster).value_counts().sort_index().rename("행 수").to_string())
+
+
+def internal_scores(Zm, lab):
+    """군집 품질 (정답 없이): 실루엣(클수록 좋음, -1~1), Calinski-Harabasz(클수록 좋음), Davies-Bouldin(작을수록 좋음)."""
+    if len(set(lab)) < 2 or len(set(lab)) >= len(lab):
+        return {}
+    sil = SIL_ROWS[mask[SIL_ROWS]]
+    out = {"calinski_harabasz": float(metrics.calinski_harabasz_score(Zm, lab)),
+           "davies_bouldin": float(metrics.davies_bouldin_score(Zm, lab))}
+    if len(set(cluster[sil])) >= 2:
+        out = {"silhouette": float(metrics.silhouette_score(Z[sil], cluster[sil]))} | out
+    return out
+
+
+result_metrics = {"n_clusters": k, **internal_scores(Z[mask], cluster[mask])}
+{% if algo.id == "kmeans" %}
+result_metrics["inertia"] = float(model.inertia_)  # 군집 내 제곱거리 합 (작을수록 촘촘)
+{% elif algo.id == "gmm" %}
+result_metrics["bic"] = float(model.bic(Z))  # 작을수록 좋음 (적합도 + 모수 개수 벌점)
+{% elif algo.id == "dbscan" %}
+result_metrics["noise_ratio"] = float((~mask).mean())
+{% endif %}
+{% if target %}
+ref = df[REFERENCE].astype(str).where(df[REFERENCE].notna())
+has = ref.notna().to_numpy()
+result_metrics["ari"] = float(metrics.adjusted_rand_score(ref[has], cluster[has]))  # 정답과의 일치도 (1 = 완전 일치, 0 = 무작위 수준)
+result_metrics["nmi"] = float(metrics.normalized_mutual_info_score(ref[has], cluster[has]))
+crosstab = pd.crosstab(cluster[has], ref[has].to_numpy(), rownames=["군집"], colnames=[REFERENCE])
+print(f"\n정답 열 '{REFERENCE}'와 비교 (ARI {result_metrics['ari']:.4f}, NMI {result_metrics['nmi']:.4f})\n{crosstab.to_string()}")
+{% endif %}
+{% endif %}
+print("지표:", ", ".join(f"{k}={v:.4f}" if isinstance(v, float) else f"{k}={v}" for k, v in result_metrics.items()))
+
+# 5. 시각화 · 해석용 자료
+print("[진행 75%] 시각화 자료", flush=True)
+result = {"task": {{ task|py }}, "metrics": result_metrics, "n_rows": n, "n_features": len(FEATURES),
+          "n_encoded": int(Z.shape[1]), "plots": {}}
+
+# 2차원 지도: 주성분 분석(PCA)으로 데이터를 두 축에 펼침 (점이 많으면 일정 간격으로 최대 3,000개)
+pts = np.arange(0, n, int(np.ceil(n / 3000)))
+if Z.shape[1] >= 2:
+    pca = PCA(n_components=2, random_state=SEED).fit(Z)
+    xy, explained = pca.transform(Z[pts]), pca.explained_variance_ratio_.tolist()
+else:
+    xy, explained = np.c_[Z[pts, 0], np.zeros(len(pts))], [1.0, 0.0]
+result["plots"]["scatter"] = {"x": xy[:, 0].round(4).tolist(), "y": xy[:, 1].round(4).tolist(), "explained": explained,
+{% if is_anomaly %}
+                              "group": flag[pts].astype(int).tolist(), "score": score[pts].round(4).tolist()}
+{% else %}
+                              "group": cluster[pts].tolist()}
+{% endif %}
+
+# 변수별 비교: 각 군집(또는 이상치)의 평균이 전체 평균보다 표준편차 몇 개만큼 다른지 (z)
+overall_mean, overall_std = df[num_cols].astype(float).mean(), df[num_cols].astype(float).std(ddof=0).replace(0, 1)
+{% if is_anomaly %}
+groups = {"이상치": flag, "정상": ~flag}
+{% else %}
+groups = {str(c): cluster == c for c in sorted(set(cluster), key=lambda c: (c < 0, c))}
+{% endif %}
+profile = {"groups": list(groups), "sizes": [int(m.sum()) for m in groups.values()], "numeric": [], "categorical": []}
+for c in num_cols:
+    means = [float(df.loc[m, c].astype(float).mean()) if m.any() else None for m in groups.values()]
+    z = [None if v is None or np.isnan(v) else float((v - overall_mean[c]) / overall_std[c]) for v in means]
+    profile["numeric"].append({"feature": c, "mean": overall_mean[c], "group_mean": means, "z": z})
+profile["numeric"].sort(key=lambda r: -max((abs(v) for v in r["z"] if v is not None), default=0))
+profile["numeric"] = profile["numeric"][:30]
+for c in cat_cols[:10]:
+    tops = []
+    for m in groups.values():
+        vc = df.loc[m, c].astype(str).where(df.loc[m, c].notna()).value_counts(normalize=True)
+        tops.append({"value": str(vc.index[0]), "share": float(vc.iloc[0])} if len(vc) else None)
+    profile["categorical"].append({"feature": c, "top": tops})
+result["profile"] = profile
+{% if target and not is_anomaly %}
+result["reference"] = {"column": REFERENCE, "clusters": [int(i) for i in crosstab.index],
+                       "values": [str(v) for v in crosstab.columns], "counts": crosstab.to_numpy().tolist()}
+{% elif target %}
+result["reference"] = {"column": REFERENCE, "positive": pos, "n_positive": int(truth.sum())}
+{% endif %}
+
+{% if is_anomaly %}
+# 이상 점수 분포와 이상치로 표시한 기준선
+counts, edges = np.histogram(score, bins=40)
+result["plots"]["score_hist"] = {"counts": counts.tolist(), "edges": edges.round(5).tolist(),
+                                 "threshold": float(score[flag].min()) if flag.any() else None}
+# 이상 점수가 가장 높은 행 (앱 화면에만 표시, 원본 행 번호는 CSV의 데이터 행 1부터)
+top = np.argsort(-score)[:15]
+def plain(v):
+    return None if pd.isna(v) else v.item() if hasattr(v, "item") else str(v)
+
+
+result["top_anomalies"] = [{"row": int(i) + 1, "score": float(score[i]), "values": {c: plain(df.iloc[i][c]) for c in FEATURES[:12]}}
+                           for i in top]
+{% elif algo.id in ("kmeans", "gmm", "hierarchical") %}
+# 군집 수 고르기: k를 바꿔 가며 같은 방법으로 다시 군집화해 점수 비교
+print("[진행 85%] 군집 수별 비교 (엘보·실루엣)", flush=True)
+scan = {"k": [], "silhouette": []}
+{% if algo.id == "kmeans" %}
+scan["inertia"] = []
+{% elif algo.id == "gmm" %}
+scan["bic"] = []
+{% else %}
+tree = linkage(Z, method={{ hp.linkage|py }})  # 나무는 한 번만 만들고 높이만 바꿔 자름
+{% endif %}
+sil_rows = SIL_ROWS[:: max(1, len(SIL_ROWS) // 2000)]  # 비교용은 최대 2,000행으로 빠르게
+for kk in range(2, min(10, n - 1) + 1):
+{% if algo.id == "kmeans" %}
+    m = KMeans(n_clusters=kk, n_init={{ hp.n_init }}, random_state=SEED).fit(Z)
+    lab = m.labels_
+    scan["inertia"].append(float(m.inertia_))
+{% elif algo.id == "gmm" %}
+    m = GaussianMixture(n_components=kk, covariance_type={{ hp.covariance_type|py }}, random_state=SEED).fit(Z)
+    lab = m.predict(Z)
+    scan["bic"].append(float(m.bic(Z)))
+{% else %}
+    lab = fcluster(tree, kk, criterion="maxclust")
+{% endif %}
+    scan["k"].append(kk)
+    scan["silhouette"].append(float(metrics.silhouette_score(Z[sil_rows], lab[sil_rows])) if len(set(lab[sil_rows])) > 1 else None)
+result["plots"]["k_scan"] = scan
+print("k별 실루엣:", ", ".join(f"{kk}={s:.3f}" for kk, s in zip(scan["k"], scan["silhouette"]) if s is not None))
+{% if algo.id == "hierarchical" %}
+d = dendrogram(tree, truncate_mode="lastp", p=30, no_plot=True)  # 마지막 30번의 합치기만 표시
+result["plots"]["dendrogram"] = {"icoord": d["icoord"], "dcoord": d["dcoord"], "labels": d["ivl"],
+                                 "cut": float((tree[-{{ hp.n_clusters }}, 2] + tree[-{{ hp.n_clusters }} + 1, 2]) / 2)}
+{% endif %}
+{% elif algo.id == "dbscan" %}
+# eps 고르기: 각 행에서 {{ hp.min_samples }}번째로 가까운 이웃(자기 포함)까지의 거리를 정렬한 k-거리 그래프. 급히 꺾이는 곳이 좋은 eps
+print("[진행 85%] k-거리 그래프", flush=True)
+kd = np.sort(NearestNeighbors(n_neighbors=min({{ hp.min_samples }}, n)).fit(Z).kneighbors(Z)[0][:, -1])
+xs, ys = np.linspace(0, 1, n), (kd - kd[0]) / ((kd[-1] - kd[0]) or 1)
+knee = int(np.argmax(xs - ys))  # 대각선에서 가장 멀리 아래로 처진 지점 (Kneedle)
+step = int(np.ceil(n / 400))
+result["plots"]["kdist"] = {"rank": list(range(0, n, step)), "dist": kd[::step].round(5).tolist(),
+                            "eps": {{ hp.eps }}, "suggest": float(kd[knee])}
+print(f"k-거리 그래프가 꺾이는 곳: eps ≈ {kd[knee]:.3f} (현재 {{ hp.eps }})")
+{% endif %}
+
+# 6. 결과 저장: 원래 데이터에 {{ "이상치 표시·이상 점수" if is_anomaly else "군집 번호" }} 열을 붙인 CSV
+out = df.copy()
+{% if is_anomaly %}
+out["이상치"] = flag.astype(int)
+out["이상_점수"] = score.round(6)
+{% else %}
+out["군집"] = cluster
+{% if algo.id == "gmm" %}
+out["군집_확률"] = proba.round(4)
+{% endif %}
+{% endif %}
+result["versions"] = {"python": sys.version.split()[0], "scikit-learn": sklearn.__version__, "pandas": pd.__version__}
+print("[진행 95%] 결과 정리", flush=True)
+
+# 헤르메스 결과 저장 -- 헤르메스 앱에서 실행할 때만 동작합니다 (직접 실행 시 무시됨)
+if os.environ.get("HERMES_RESULT"):
+    out_dir = os.path.dirname(os.environ["HERMES_RESULT"])
+    out.to_csv(os.path.join(out_dir, "output.csv"), index=False, encoding="utf-8-sig")
+    with open(os.path.join(out_dir, "labels.txt"), "w") as f:  # [R로 실행해 비교]에서 행별 결과를 맞춰 보는 데 씀
+{% if is_anomaly %}
+        f.write("\n".join(f"{int(a)} {s:.10g}" for a, s in zip(flag, score)) + "\n")
+{% else %}
+        f.write("\n".join(map(str, cluster)) + "\n")
+{% endif %}
+    with open(os.environ["HERMES_RESULT"], "w", encoding="utf-8") as f:
+        json.dump(result, f, ensure_ascii=False, default=float)
+else:
+    out.to_csv("hermes_{{ "anomaly" if is_anomaly else "cluster" }}_result.csv", index=False, encoding="utf-8-sig")
+    print("결과를 hermes_{{ "anomaly" if is_anomaly else "cluster" }}_result.csv 로 저장했습니다.")

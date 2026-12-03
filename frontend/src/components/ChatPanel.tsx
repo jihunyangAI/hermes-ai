@@ -116,7 +116,7 @@ export function ChatPanel(p: Props) {
                         <div className="scn-head"><span className="scn-no">{k + 1}</span><b>{a.title}</b></div>
                         <div className="scn-spec">
                           <span className="badge">{a.algorithm_name}</span>
-                          <span>{a.group ? `${a.target} ← 그룹 ${a.group}` : `${a.target} · ${TASK_LABEL[a.task ?? 'classification']}`}</span>
+                          <span>{a.group ? `${a.target} ← 그룹 ${a.group}` : a.target ? `${a.target} · ${TASK_LABEL[a.task ?? 'classification']}` : TASK_LABEL[a.task ?? 'clustering']}</span>
                           {!a.group && <span title={a.features?.join(', ')}>피처 {a.features?.length}개</span>}
                           {!!a.cv_folds && <span>{a.cv_folds}겹 CV</span>}
                           {a.hyperparams && Object.keys(a.hyperparams).length > 0 && (

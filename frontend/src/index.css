@@ -536,3 +536,18 @@ select:focus, input:focus { outline: 2px solid var(--brand-soft); border-color: 
 .requires-box .bad, .requires-box.bad { color: var(--bad); }
 .requires-progress { display: flex; align-items: center; gap: 8px; }
 .py-only { margin-top: 4px; }
+
+/* ---------------------------------------------------------------- 비지도학습 (군집 · 이상치) */
+.unsup-note { background: #f3f5ff; border: 1px solid #dfe4ff; border-radius: 8px; padding: 8px 10px; font-size: 12px; line-height: 1.55; margin-bottom: 10px; }
+.unsup-note b { color: var(--brand); }
+.field em.small { display: block; font-size: 10.5px; margin-top: 4px; line-height: 1.45; font-style: normal; }
+.unsup { margin-top: 6px; }
+.unsup .profile th { max-width: 90px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.unsup h4 { margin: 12px 0 6px; font-size: 12.5px; }
+.tbl-scroll { overflow-x: auto; max-height: 320px; }
+.tbl-scroll .tbl { white-space: nowrap; }
+.output-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 12px 0 6px; padding: 10px; background: #f8f9fc; border: 1px solid #eef0f6; border-radius: 8px; }
+.output-actions button { padding: 6px 12px; border-radius: 6px; border: 1px solid var(--brand); background: #fff; color: var(--brand); font-weight: 600; cursor: pointer; }
+.output-actions button:hover:not(:disabled) { background: var(--brand-soft); }
+.output-actions button:disabled { opacity: 0.5; cursor: default; }
+.output-actions .muted { font-size: 11px; flex-basis: 100%; }

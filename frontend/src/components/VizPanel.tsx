@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
-import type { DatasetPayload, Experiment, ExperimentSummary } from '../api'
-import { METRIC_LABEL, PRIMARY_METRIC, fmt } from '../api'
+import type { DatasetPayload, Experiment, ExperimentSummary, Task } from '../api'
+import { METRIC_LABEL, PRIMARY_METRIC, TASK_LABEL, fmt, isUnsupervised } from '../api'
 import { PALETTE, Plot } from '../Plot'
 
 type Tab = 'data' | 'model' | 'compare'
@@ -8,6 +8,7 @@ type Tab = 'data' | 'model' | 'compare'
 interface Props {
   payload: DatasetPayload | null
   target: string
+  task: Task
   experiment: Experiment | null
   history: ExperimentSummary[]
   algoName: (id: string) => string
@@ -31,7 +32,7 @@ export function VizPanel(p: Props) {
       <div className="viz-body">
         {p.tab === 'data' && <DataViz payload={p.payload} target={p.target} />}
         {p.tab === 'model' && p.experiment && <ModelViz exp={p.experiment} />}
-        {p.tab === 'compare' && <CompareViz history={p.history} target={p.target} algoName={p.algoName} onPick={p.onPick} current={p.experiment?.id} />}
+        {p.tab === 'compare' && <CompareViz history={p.history} target={p.target} task={p.task} algoName={p.algoName} onPick={p.onPick} current={p.experiment?.id} />}
       </div>
     </section>
   )
@@ -233,29 +234,168 @@ function ModelViz({ exp }: { exp: Experiment }) {
       </div>,
     )
   }
+  cards.push(...unsupervisedCards(exp))
   return <div className="viz-grid">{cards}</div>
 }
 
+// ---------------------------------------------------------------- 비지도학습 그래프
+function unsupervisedCards(exp: Experiment): React.ReactNode[] {
+  const r = exp.result!
+  const pl = r.plots
+  const cards: React.ReactNode[] = []
+  const anomaly = r.task === 'anomaly'
+  if (pl.scatter) {
+    const sc = pl.scatter
+    const ids = [...new Set(sc.group)].sort((a, b) => (a < 0 ? 1 : b < 0 ? -1 : a - b))
+    const traces = ids.map((g, i) => {
+      const idx = sc.group.map((v, j) => (v === g ? j : -1)).filter((j) => j >= 0)
+      const name = anomaly ? (g ? '이상치' : '정상') : g < 0 ? '잡음 (-1)' : `군집 ${g}`
+      const color = anomaly ? (g ? PALETTE[3] : '#b8bccb') : g < 0 ? '#9aa0b4' : PALETTE[i % PALETTE.length]
+      return {
+        type: 'scattergl', mode: 'markers', name, x: idx.map((j) => sc.x[j]), y: idx.map((j) => sc.y[j]),
+        text: sc.score ? idx.map((j) => `이상 점수 ${fmt(sc.score![j], 3)}`) : undefined,
+        marker: { size: anomaly && g ? 7 : 5, color, opacity: anomaly && !g ? 0.35 : 0.65, symbol: g < 0 ? 'x' : 'circle' },
+        hovertemplate: `${name}<br>PC1 %{x:.2f} · PC2 %{y:.2f}${sc.score ? '<br>%{text}' : ''}<extra></extra>`,
+      }
+    })
+    const ev = sc.explained.map((e) => `${(e * 100).toFixed(0)}%`)
+    cards.push(
+      <div className="card wide" key="scatter">
+        <div className="card-head"><h3>{anomaly ? '이상치 위치' : '군집 지도'} · 주성분 2D</h3></div>
+        <Plot height={340} data={traces} layout={{ xaxis: { title: { text: `PC1 (분산 ${ev[0]})` } }, yaxis: { title: { text: `PC2 (분산 ${ev[1]})` } } }} />
+        <p className="muted">모든 피처를 주성분 분석(PCA)으로 두 축에 펼친 지도입니다. 두 축이 설명하는 분산이 작으면 실제로는 떨어진 {anomaly ? '점' : '군집'}이 겹쳐 보일 수 있습니다.</p>
+      </div>,
+    )
+  }
+  const prof = r.profile
+  if (prof && prof.numeric.length) {
+    const feats = prof.numeric.slice(0, 14)
+    const glabels = prof.groups.map((g) => (anomaly ? g : g === '-1' ? '잡음' : `군집 ${g}`))
+    cards.push(
+      <div className="card" key="profile">
+        <div className="card-head"><h3>{anomaly ? '이상치 vs 정상' : '군집별 특징'} · 평균의 z값</h3></div>
+        <Plot height={Math.max(220, 70 + feats.length * 22)} data={[{
+          type: 'heatmap', x: glabels, y: feats.map((f) => f.feature), z: feats.map((f) => f.z),
+          zmid: 0, colorscale: [[0, '#d1495b'], [0.5, '#f7f7f9'], [1, '#3d5afe']],
+          text: feats.map((f) => f.z.map((v) => fmt(v, 1))), texttemplate: glabels.length <= 8 ? '%{text}' : '',
+          hovertemplate: '%{y} · %{x}<br>z = %{z:.2f}<extra></extra>',
+        }]} layout={{ margin: { l: 110, r: 10, t: 10, b: 40 }, yaxis: { autorange: 'reversed' }, xaxis: { type: 'category' } }} />
+        <p className="muted">전체 평균보다 표준편차 몇 개만큼 높은지(파랑) 낮은지(빨강).</p>
+      </div>,
+    )
+    if (!anomaly) {
+      cards.push(
+        <div className="card" key="sizes">
+          <div className="card-head"><h3>군집 크기</h3></div>
+          <Plot height={240} data={[{
+            type: 'bar', x: glabels, y: prof.sizes, marker: { color: prof.groups.map((g, i) => (g === '-1' ? '#9aa0b4' : PALETTE[i % PALETTE.length])) },
+            text: prof.sizes.map(String), textposition: 'auto', hovertemplate: '%{x}: %{y}행<extra></extra>',
+          }]} layout={{ xaxis: { type: 'category' }, margin: { l: 44, r: 10, t: 10, b: 40 } }} />
+        </div>,
+      )
+    }
+  }
+  if (pl.k_scan) {
+    const ks = pl.k_scan
+    const cur = Number(exp.hyperparams.n_clusters ?? exp.hyperparams.n_components)
+    const second = ks.bic ? { y: ks.bic, name: 'BIC (낮을수록 좋음)' } : ks.inertia ? { y: ks.inertia, name: '군집 내 제곱합 (엘보)' } : null
+    cards.push(
+      <div className="card" key="kscan">
+        <div className="card-head"><h3>군집 수 고르기</h3></div>
+        <Plot height={270} data={[
+          { type: 'scatter', mode: 'lines+markers', x: ks.k, y: ks.silhouette, name: '실루엣 (높을수록 좋음)', line: { color: PALETTE[0], width: 2.5 } },
+          ...(second ? [{ type: 'scatter', mode: 'lines+markers', x: ks.k, y: second.y, name: second.name, yaxis: 'y2', line: { color: PALETTE[1], width: 2, dash: 'dot' } }] : []),
+        ]} layout={{
+          xaxis: { title: { text: '군집 수 k' }, dtick: 1 }, yaxis: { title: { text: '실루엣' } },
+          ...(second ? { yaxis2: { overlaying: 'y', side: 'right', showgrid: false, tickformat: '.3s' } } : {}),
+          shapes: Number.isFinite(cur) ? [{ type: 'line', x0: cur, x1: cur, yref: 'paper', y0: 0, y1: 1, line: { color: PALETTE[3], dash: 'dash' } }] : [],
+          margin: { l: 52, r: 56, t: 52, b: 44 },
+        }} />
+        <p className="muted">빨간 점선 = 현재 군집 수. {ks.bic ? 'BIC가 가장 낮은 곳이나 ' : ks.inertia ? '제곱합 곡선이 꺾이는(엘보) 곳이나 ' : ''}실루엣이 가장 높은 k가 후보입니다.</p>
+      </div>,
+    )
+  }
+  if (pl.dendrogram) {
+    const d = pl.dendrogram
+    cards.push(
+      <div className="card wide" key="dendro">
+        <div className="card-head"><h3>덴드로그램 (마지막 30번의 합치기)</h3></div>
+        <Plot height={300} data={[
+          ...d.icoord.map((xs, i) => ({ type: 'scatter', mode: 'lines', x: xs, y: d.dcoord[i], line: { color: '#5b6178', width: 1.2 }, hoverinfo: 'skip', showlegend: false })),
+        ]} layout={{
+          xaxis: { tickvals: d.labels.map((_, i) => 5 + i * 10), ticktext: d.labels, tickangle: -60, tickfont: { size: 9 }, showgrid: false },
+          yaxis: { title: { text: '합칠 때의 거리' } },
+          shapes: [{ type: 'line', xref: 'paper', x0: 0, x1: 1, y0: d.cut, y1: d.cut, line: { color: PALETTE[3], dash: 'dash' } }],
+          margin: { l: 56, r: 10, t: 10, b: 70 },
+        }} />
+        <p className="muted">아래에서 위로 가까운 묶음끼리 합쳐집니다. 빨간 점선 높이에서 자르면 지금의 군집 수가 됩니다. 아래 숫자는 행 번호(0부터), 괄호 안 숫자는 미리 합쳐진 행 수입니다.</p>
+      </div>,
+    )
+  }
+  if (pl.kdist) {
+    const kd = pl.kdist
+    cards.push(
+      <div className="card" key="kdist">
+        <div className="card-head"><h3>k-거리 그래프 (eps 고르기)</h3></div>
+        <Plot height={270} data={[
+          { type: 'scatter', mode: 'lines', x: kd.rank, y: kd.dist, name: 'k번째 이웃까지 거리', line: { color: PALETTE[0], width: 2 } },
+        ]} layout={{
+          xaxis: { title: { text: '행 (거리 순 정렬)' } }, yaxis: { title: { text: '거리' } },
+          shapes: [
+            { type: 'line', xref: 'paper', x0: 0, x1: 1, y0: kd.eps, y1: kd.eps, line: { color: PALETTE[3], dash: 'dash' } },
+            { type: 'line', xref: 'paper', x0: 0, x1: 1, y0: kd.suggest, y1: kd.suggest, line: { color: PALETTE[2], dash: 'dot' } },
+          ],
+          showlegend: false,
+        }} />
+        <p className="muted">빨간 점선 = 현재 eps {fmt(kd.eps, 3)} · 초록 점선 = 곡선이 꺾이는 추천값 {fmt(kd.suggest, 3)}. 선 아래 행은 군집, 위로 튀는 행은 잡음이 됩니다.</p>
+      </div>,
+    )
+  }
+  if (pl.score_hist) {
+    const h = pl.score_hist
+    const mids = h.counts.map((_, i) => (h.edges[i] + h.edges[i + 1]) / 2)
+    cards.push(
+      <div className="card" key="score">
+        <div className="card-head"><h3>이상 점수 분포</h3></div>
+        <Plot height={270} data={[{
+          type: 'bar', x: mids, y: h.counts, width: h.edges[1] - h.edges[0],
+          marker: { color: mids.map((m) => (h.threshold != null && m >= h.threshold ? PALETTE[3] : PALETTE[0])), line: { color: '#fff', width: 1 } },
+          hovertemplate: '점수 %{x:.3g}: %{y}행<extra></extra>',
+        }]} layout={{
+          bargap: 0, xaxis: { title: { text: '이상 점수 (클수록 이상)' } }, yaxis: { title: { text: '행 수' }, type: 'log' },
+          shapes: h.threshold != null ? [{ type: 'line', x0: h.threshold, x1: h.threshold, yref: 'paper', y0: 0, y1: 1, line: { color: PALETTE[3], dash: 'dash' } }] : [],
+          margin: { l: 50, r: 10, t: 10, b: 44 },
+        }} />
+        <p className="muted">빨간 점선 오른쪽(빨간 막대)이 이상치로 표시된 행입니다. 세로축은 로그 눈금입니다.</p>
+      </div>,
+    )
+  }
+  return cards
+}
+
 // ---------------------------------------------------------------- 실험 비교
-function CompareViz({ history, target, algoName, onPick, current }: {
-  history: ExperimentSummary[]; target: string; algoName: (id: string) => string; onPick: (id: number) => void; current?: number
+function CompareViz({ history, target, task: curTask, algoName, onPick, current }: {
+  history: ExperimentSummary[]; target: string; task: Task; algoName: (id: string) => string; onPick: (id: number) => void; current?: number
 }) {
+  const unsup = isUnsupervised(curTask)
   const rows = useMemo(() => {
-    const ok = history.filter((h) => h.status === 'success' && h.target === target && h.metrics)
-    const task = ok.find((h) => h.id === current)?.task ?? ok[0]?.task
+    // 지도학습은 같은 타겟끼리, 비지도학습은 같은 과제(군집/이상치)끼리 비교
+    const ok = history.filter((h) => h.status === 'success' && h.metrics && (unsup ? h.task === curTask : h.target === target))
+    const task = unsup ? curTask : ok.find((h) => h.id === current)?.task ?? ok[0]?.task
     return ok.filter((h) => h.task === task).slice(0, 20).reverse()
-  }, [history, target, current])
-  if (rows.length === 0) return <Empty text="같은 타겟으로 성공한 실험이 쌓이면 여기서 비교합니다." />
+  }, [history, target, current, unsup, curTask])
+  if (rows.length === 0) return <Empty text={unsup ? `${TASK_LABEL[curTask]} 실험이 쌓이면 여기서 비교합니다.` : '같은 타겟으로 성공한 실험이 쌓이면 여기서 비교합니다.'} />
   const task = rows[rows.length - 1].task
-  const metricKeys = Object.keys(rows[rows.length - 1].metrics ?? {}).filter((k) => task !== 'test' || k === 'p_value')
+  const UNSCALED = ['rmse', 'mae', 'calinski_harabasz', 'inertia', 'bic', 'n_clusters', 'n_anomalies'] // 0~1 막대와 함께 그리기 어려운 지표
+  const metricKeys = [...new Set(rows.flatMap((h) => Object.keys(h.metrics ?? {})))].filter((k) => task !== 'test' || k === 'p_value')
   const primary = PRIMARY_METRIC[task]
   // 같은 알고리즘을 여러 번 돌려도 구분되도록 번호와 실행 날짜를 함께 표시
   const labels = rows.map((h) => `#${h.id} ${algoName(h.algorithm_id).replace(/ \(.*\)$/, '')} · ${runDate(h.created_at, true)}`)
   return (
     <div className="viz-grid">
       <div className="card wide">
-        <div className="card-head"><h3>실험별 성능 · 타겟 {target}</h3></div>
-        <Plot height={380} data={metricKeys.filter((k) => k !== 'rmse' && k !== 'mae').map((k, i) => ({
+        <div className="card-head"><h3>실험별 성능 · {unsup ? TASK_LABEL[task] : `타겟 ${target}`}</h3></div>
+        <Plot height={380} data={metricKeys.filter((k) => !UNSCALED.includes(k)).map((k, i) => ({
           type: 'bar', name: METRIC_LABEL[k] ?? k, x: labels, y: rows.map((h) => h.metrics?.[k] ?? null),
           marker: { color: PALETTE[i], line: { width: rows.map((h) => (h.id === current ? 2 : 0)), color: '#1b1f3b' } },
           hovertemplate: '%{x}<br>%{fullData.name}: %{y:.4f}<extra></extra>',

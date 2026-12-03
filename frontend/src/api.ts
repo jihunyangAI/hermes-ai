@@ -1,6 +1,7 @@
 // 헤르메스 엔진 API 클라이언트와 타입
 
-export type Task = 'regression' | 'classification' | 'test'
+export type Task = 'regression' | 'classification' | 'test' | 'clustering' | 'anomaly'
+export const isUnsupervised = (t: Task | undefined | null) => t === 'clustering' || t === 'anomaly'
 
 export interface HyperParam {
   search?: (number | string | boolean)[] // 자동 탐색 후보
@@ -34,7 +35,8 @@ export interface Algorithm {
   r_support?: boolean // false = Python 전용 (R 코드 없음)
   name: string
   tasks: Task[]
-  input_mode: 'features' | 'group'
+  input_mode: 'features' | 'group' | 'unsupervised'
+  max_rows?: number // 이 행 수를 넘으면 쓸 수 없음 (메모리·시간)
   group_levels?: [number, number]
   binary_only: boolean
   description: string
@@ -78,8 +80,10 @@ export interface Example {
   name: string
   file: string
   task: Task
-  target: string
+  target: string | null // 비지도학습: 정답 비교 열 (없으면 null)
   group?: string
+  features?: string[]
+  hyperparams?: Record<string, number | string | boolean>
   algorithm: string
   description: string
   source: string
@@ -97,6 +101,7 @@ export interface DatasetPayload {
   preview: { columns: string[]; data: unknown[][] }
   hermes: { points: string[]; recommended_algorithm: string; suggested_target: string; task: Task }
   example?: Example
+  from_experiment?: { id: number; task: Task; column: string; features: string[] } // 실험 결과로 만든 데이터셋
 }
 
 export interface Commentary {
@@ -142,7 +147,24 @@ export interface ExperimentResult {
     residuals?: { predicted: number[]; residual: number[] }
     groups?: Record<string, number[]>
     loss_curve?: { loss: number[]; val_score: number[] | null; val_metric: string }
+    // 비지도학습
+    scatter?: { x: number[]; y: number[]; explained: number[]; group: number[]; score?: number[] }
+    score_hist?: { counts: number[]; edges: number[]; threshold: number | null }
+    k_scan?: { k: number[]; silhouette: (number | null)[]; inertia?: number[]; bic?: number[] }
+    dendrogram?: { icoord: number[][]; dcoord: number[][]; labels: string[]; cut: number }
+    kdist?: { rank: number[]; dist: number[]; eps: number; suggest: number }
   }
+  n_rows?: number
+  n_features?: number
+  n_encoded?: number
+  profile?: {
+    groups: string[]
+    sizes: number[]
+    numeric: { feature: string; mean: number; group_mean: (number | null)[]; z: (number | null)[] }[]
+    categorical: { feature: string; top: ({ value: string; share: number } | null)[] }[]
+  }
+  reference?: { column: string; clusters?: number[]; values?: string[]; counts?: number[][]; positive?: string; n_positive?: number }
+  top_anomalies?: { row: number; score: number; values: Record<string, string | number | boolean | null> }[]
   coef_nonzero?: { nonzero: number; total: number }
   versions?: Record<string, string>
   cv?: {
@@ -226,6 +248,7 @@ export interface RRun {
     coefficients: CompareRow[]
     n: { python: (number | null)[]; r: (number | null)[] }
     feature_importance: { feature: string; value: number }[]
+    agreement?: { ari?: number; flag_jaccard?: number; score_spearman?: number | null; n: number } | null
     verdict: { level: 'match' | 'close' | 'differ'; points: string[] }
   } | null
   log: string
@@ -343,6 +366,8 @@ export const api = {
   pickFolder: (initial: string | null) =>
     request<{ path: string | null }>('/settings/pick-folder', { ...json({ initial }), method: 'POST' }),
   runProgress: () => request<RunProgress>('/run/progress'),
+  saveOutput: (id: number) => request<{ path: string }>(`/experiments/${id}/output/save`, { method: 'POST' }),
+  outputDataset: (id: number) => request<DatasetPayload>(`/experiments/${id}/output/dataset`, { method: 'POST' }),
   runR: (id: number) => request<RRun>(`/experiments/${id}/r`, { method: 'POST' }),
   cancelRun: () => request<{ cancelled: boolean }>('/experiments/cancel', { method: 'POST' }),
   chatHistory: (datasetId: string) =>
@@ -479,18 +504,36 @@ export const METRIC_LABEL: Record<string, string> = {
   eta_squared: 'eta²',
   U: 'U 통계량',
   rank_biserial: '순위이연 상관',
+  n_clusters: '군집 수',
+  silhouette: '실루엣',
+  calinski_harabasz: 'Calinski-Harabasz',
+  davies_bouldin: 'Davies-Bouldin',
+  inertia: '군집 내 제곱합',
+  bic: 'BIC',
+  noise_ratio: '잡음 비율',
+  ari: '정답 일치 (ARI)',
+  nmi: '정답 일치 (NMI)',
+  n_anomalies: '이상치 수',
+  anomaly_rate: '이상치 비율',
+  average_precision: '평균 정밀도 (AP)',
+  precision: '정밀도',
+  recall: '재현율',
 }
 
 export const PRIMARY_METRIC: Record<Task, string> = {
   classification: 'accuracy',
   regression: 'r2',
   test: 'p_value',
+  clustering: 'silhouette',
+  anomaly: 'roc_auc',
 }
 
 export const TASK_LABEL: Record<Task, string> = {
   regression: '회귀',
   classification: '분류',
   test: '가설검정',
+  clustering: '군집',
+  anomaly: '이상치 탐지',
 }
 
 export function fmt(v: number | null | undefined, digits = 4): string {

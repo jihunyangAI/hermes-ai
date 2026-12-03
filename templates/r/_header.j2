@@ -1,6 +1,6 @@
 # ==============================================================================
 # Hermes 실험 #{{ exp_no }} : {{ algo.name }}  (R 버전)
-#   데이터 : {{ dataset_file|oneline }}   타겟 : {{ target|oneline }}   문제 유형 : {{ task_label }}
+#   데이터 : {{ dataset_file|oneline }}   {% if algo.input_mode == "unsupervised" %}정답 비교 열 : {{ (target or "(없음)")|oneline }}{% else %}타겟 : {{ target|oneline }}{% endif %}   문제 유형 : {{ task_label }}
 #   생성   : 헤르메스 (Hermes AI Data Scientist) · {{ created }}
 #
 # Python 버전과 같은 설정을 R로 옮긴 코드입니다. 데이터 분할 난수와 구현 라이브러리가

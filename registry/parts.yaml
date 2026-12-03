@@ -8,3 +8,6 @@
 - id: neural_network
   name: 신경망
   description: 은닉층을 쌓은 신경망 — 비선형 관계 학습, 손실 곡선
+- id: unsupervised
+  name: 비지도학습
+  description: 타겟 없이 데이터 구조 찾기 — 군집(비슷한 행끼리 묶기)과 이상치 탐지

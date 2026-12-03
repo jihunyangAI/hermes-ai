@@ -1,6 +1,6 @@
 # ==============================================================================
 # Hermes 실험 #{{ exp_no }} : {{ algo.name }}
-#   데이터 : {{ dataset_file|oneline }}   타겟 : {{ target|oneline }}   문제 유형 : {{ task_label }}
+#   데이터 : {{ dataset_file|oneline }}   {% if algo.input_mode == "unsupervised" %}정답 비교 열 : {{ (target or "(없음)")|oneline }}{% else %}타겟 : {{ target|oneline }}{% endif %}   문제 유형 : {{ task_label }}
 #   생성   : 헤르메스 (Hermes AI Data Scientist) · {{ created }}
 #
 # 이 코드는 헤르메스 앱에서 실제로 실행된 코드와 동일합니다.

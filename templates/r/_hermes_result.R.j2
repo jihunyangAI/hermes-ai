@@ -33,6 +33,13 @@ local({
               n_train = nrow(train), n_test = nrow(test),
               feature_importance = lapply(seq_along(head(importance, 20)), function(i)
                 list(feature = names(importance)[i], value = as.numeric(importance[i]))))
+{% elif algo.template == "cluster" %}
+  res <- list(metrics = result_metrics, n_rows = n)
+{% if algo.tasks[0] == "anomaly" %}
+  writeLines(paste(as.integer(flag), format(score, digits = 10)), file.path(dirname(Sys.getenv("HERMES_RESULT")), "labels.txt"))
+{% else %}
+  writeLines(as.character(ifelse(labels > 0, labels, -1)), file.path(dirname(Sys.getenv("HERMES_RESULT")), "labels.txt"))
+{% endif %}
 {% elif algo.id == "ols" %}
   if (exists("coef_table")) {
     ct <- coef_table
@@ -70,7 +77,7 @@ local({
     res$cv <- list(folds = CV_FOLDS, scores = lapply(seq_len(nrow(cv_scores)), function(i) num(cv_scores[i, ])),
                    mean = num(colMeans(cv_scores)), std = num(apply(cv_scores, 2, sd)))
   }
-  pkg ={{ {"decision_tree": "rpart", "random_forest": "ranger", "xgboost": "xgboost", "lightgbm": "lightgbm", "svm": "e1071", "knn": "kknn", "linear_model": "glmnet", "extra_trees": "ranger", "gradient_boosting": "gbm", "adaboost": "adabag", "naive_bayes": "e1071", "mlp": "nnet"}.get(algo.id, "stats")|r }}
+  pkg ={{ {"decision_tree": "rpart", "random_forest": "ranger", "xgboost": "xgboost", "lightgbm": "lightgbm", "svm": "e1071", "knn": "kknn", "linear_model": "glmnet", "extra_trees": "ranger", "gradient_boosting": "gbm", "adaboost": "adabag", "naive_bayes": "e1071", "mlp": "nnet", "dbscan": "dbscan", "lof": "dbscan", "gmm": "mclust", "isolation_forest": "isotree"}.get(algo.id, "stats")|r }}
   res$versions <- setNames(list(paste(R.version$major, R.version$minor, sep = "."), as.character(packageVersion(pkg))),
                            c("R", pkg))
   con <- file(Sys.getenv("HERMES_RESULT"), open = "w", encoding = "UTF-8")

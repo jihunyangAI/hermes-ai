@@ -7,6 +7,7 @@ import os
 import shutil
 import tempfile
 import threading
+from datetime import date
 from pathlib import Path
 
 from starlette.middleware.trustedhost import TrustedHostMiddleware
@@ -231,7 +232,9 @@ def run_r_compare(exp_id: int):
         "result": run.result,
         # 가설검정은 데이터를 나누지 않으므로 항상 같은 데이터로 비교
         "comparison": rcompare.compare(algo, exp["result"], run.result,
-                                       test_rows.exists() or algo["input_mode"] == "group") if run.ok else None,
+                                       test_rows.exists() or algo["input_mode"] in ("group", "unsupervised"),
+                                       rcompare.read_labels(exp_dir / "labels.txt", exp_dir / "r" / "labels.txt", exp["task"]))
+        if run.ok else None,
         "log": run.stdout + ("\n--- stderr ---\n" + run.stderr if run.stderr.strip() else ""),
         "runtime_sec": round(run.runtime_sec, 2),
         "created_at": store.now(),
@@ -281,6 +284,45 @@ def _refresh_commentary(exp: dict) -> None:
         log.exception("실험 %s 해설 재생성 실패", exp["id"])
         exp["hermes"] = {**(exp["hermes"] or {"points": [], "suggestions": []}), "v": hermes.VERSION}
     store.set_hermes(exp["id"], exp["hermes"])
+
+
+# ------------------------------------------------------------------ 비지도학습 결과 (군집 번호·이상 점수를 붙인 데이터)
+def _output_csv(exp_id: int) -> Path:
+    path = EXPERIMENTS_DIR / f"exp_{exp_id:05d}" / "output.csv"
+    if not path.exists():
+        raise HTTPException(404, "이 실험에는 저장할 결과 데이터가 없습니다 (군집·이상치 탐지 실험만 해당).")
+    return path
+
+
+@app.post("/api/experiments/{exp_id}/output/save")
+def save_output(exp_id: int):
+    """원래 데이터 + 군집 번호(또는 이상치 표시·점수) CSV를 소스 폴더\results\날짜에 저장."""
+    exp = get_experiment(exp_id)
+    src = _output_csv(exp_id)
+    ds = store.get_dataset(exp["dataset_id"])
+    folder = settings.source_root() / "results" / date.today().isoformat()
+    folder.mkdir(parents=True, exist_ok=True)
+    stem = f"{exp['algorithm_id']}_{sources.data_name(ds) if ds else exp['dataset_id']}_exp{exp_id}"
+    dest, i = folder / f"{stem}.csv", 2
+    while dest.exists():
+        dest, i = folder / f"{stem}_{i}.csv", i + 1
+    shutil.copyfile(src, dest)
+    return {"path": str(dest)}
+
+
+@app.post("/api/experiments/{exp_id}/output/dataset")
+def output_as_dataset(exp_id: int):
+    """결과 데이터를 새 데이터셋으로 등록해 바로 불러온다 (예: 군집 번호를 타겟으로 지도학습)."""
+    exp = get_experiment(exp_id)
+    src = _output_csv(exp_id)
+    ds = store.get_dataset(exp["dataset_id"])
+    base = (ds or {}).get("name") or "data"
+    name = f"{base} + {get_algorithm(exp['algorithm_id'])['name']} 결과 (실험 #{exp_id}).csv"
+    new = datasets.save_upload(src, name)
+    payload = _dataset_payload(new)
+    payload["from_experiment"] = {"id": exp_id, "task": exp["task"], "column": "이상치" if exp["task"] == "anomaly" else "군집",
+                                  "features": exp["features"]}
+    return payload
 
 
 # ------------------------------------------------------------------ 모델 저장 · 예측

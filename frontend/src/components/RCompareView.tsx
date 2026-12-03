@@ -1,5 +1,5 @@
 import type { CompareRow, Experiment } from '../api'
-import { METRIC_LABEL, fmt } from '../api'
+import { METRIC_LABEL, fmt, isUnsupervised } from '../api'
 import { RunProgress } from './RunProgress'
 
 interface Props {
@@ -106,7 +106,7 @@ export function RCompareView({ exp, stale, running, busy, onRun }: Props) {
         <ul>{c.verdict.points.map((t, i) => <li key={i} dangerouslySetInnerHTML={{ __html: bold(t) }} />)}</ul>
       </div>
 
-      <h4>테스트 성능{c.metrics.some((m) => m.key.startsWith('ci_')) ? ' · 검정 결과' : ''}</h4>
+      <h4>{exp && isUnsupervised(exp.task) ? '지표 (전체 행)' : '테스트 성능'}{c.metrics.some((m) => m.key.startsWith('ci_')) ? ' · 검정 결과' : ''}</h4>
       <Table rows={c.metrics} head="지표" />
 
       {c.cv?.length > 0 && (<><h4>교차검증 평균 (같은 조각)</h4><Table rows={c.cv} head="지표" /></>)}

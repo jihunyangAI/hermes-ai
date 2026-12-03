@@ -1,0 +1,69 @@
+id: hierarchical
+part: unsupervised
+name: 계층적 군집
+order: 2
+tasks: [clustering]
+input_mode: unsupervised
+max_rows: 10000
+description: 가장 가까운 행·군집끼리 차례로 합쳐 나무(덴드로그램)를 만든 뒤, 원하는 군집 수에서 자릅니다. 1만 행 이하에 씁니다.
+template: cluster
+hyperparameters:
+  - key: n_clusters
+    label: 군집 수
+    type: int
+    widget: slider
+    default: 3
+    min: 2
+    max: 20
+    step: 1
+    map: { python: n_clusters, r: "cutree(k)" }
+  - key: linkage
+    label: 연결 방법
+    type: enum
+    options: [ward, complete, average, single]
+    default: ward
+    help: "ward: 합쳤을 때 군집 내 분산이 가장 적게 느는 쌍을 합침 (가장 많이 씀)"
+    map: { python: linkage, r: "hclust(method)" }
+  - key: scale
+    label: 수치형 표준화
+    type: bool
+    default: true
+    help: 단위가 다른 변수가 거리 계산을 독차지하지 않게 평균 0·표준편차 1로 맞춥니다.
+    map: { python: StandardScaler, r: "(직접 표준화)" }
+references:
+  - { type: paper, title: "Hierarchical Grouping to Optimize an Objective Function", authors: "J. H. Ward", year: 1963, doi: "10.1080/01621459.1963.10500845" }
+  - { type: doc, title: "scikit-learn Hierarchical clustering", url: "https://scikit-learn.org/stable/modules/clustering.html#hierarchical-clustering" }
+  - { type: doc, title: "stats::hclust (R)", url: "https://stat.ethz.ch/R-manual/R-devel/library/stats/html/hclust.html" }
+guide:
+  how: 처음에는 행 하나하나가 군집입니다. 가장 가까운 두 군집을 하나로 합치는 일을 반복해 모든 행이 한 군집이 될 때까지 나무를 만들고, 원하는 군집 수가 되는 높이에서 나무를 자릅니다.
+  strengths:
+  - 군집이 합쳐지는 순서(나무)로 군집 사이의 관계를 볼 수 있습니다
+  - 시작점에 따른 무작위성이 없어 결과가 항상 같습니다
+  good_when:
+  - 행이 수천 개 이하이고 군집의 위계(큰 그룹 안의 작은 그룹)가 궁금할 때
+  - 미국 주·국가처럼 개체 수가 적고 하나하나 해석할 때
+  weaknesses:
+  - issue: 모든 행 쌍의 거리를 계산해 행이 많으면 느리고 메모리를 많이 씁니다
+    fix: 1만 행이 넘으면 K-평균을 쓰세요
+  - issue: 한 번 합친 군집은 다시 나누지 않습니다
+    fix: K-평균 결과와 비교해 보세요
+  tries:
+  - 연결 방법을 ward·average·complete로 바꿔 비교
+  - 엘보·실루엣 그래프에서 군집 수 고르기
+  params:
+    n_clusters:
+      meaning: 나무를 잘라 얻을 군집의 수
+      up: 더 잘게 나눕니다
+      down: 크게 묶습니다
+    linkage:
+      meaning: 두 군집 사이의 거리를 재는 방법
+      options:
+        ward: 'ward: 합쳤을 때 군집 내 분산 증가가 가장 작은 쌍부터 (둥근 군집, 기본)'
+        complete: 'complete: 두 군집에서 가장 먼 두 행의 거리 (조밀한 군집)'
+        average: 'average: 모든 행 쌍 거리의 평균 (중간)'
+        single: 'single: 가장 가까운 두 행의 거리 (사슬처럼 길게 이어지기 쉬움)'
+    scale:
+      meaning: 수치형 변수를 표준화할지
+      options:
+        'True': '켬: 모든 변수가 거리 계산에 비슷하게 기여합니다 (권장)'
+        'False': '끔: 값의 범위가 큰 변수가 군집을 좌우합니다'

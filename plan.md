@@ -168,7 +168,7 @@
 - **공통 옵션**: Hold-out(기본 8:2) 또는 K-fold 교차검증(k 선택), 랜덤 시드 고정
 
 ### 4.4 확장 예정 파트 (로드맵)
-- 비지도 학습: K-means, 계층적 군집, DBSCAN, PCA
+- 비지도 학습: K-means, 계층적 군집, DBSCAN, GMM, 이상치 탐지(Isolation Forest·LOF) — **구현 완료 (모델 확장 2단계)**. PCA 등 차원축소는 3단계
 - 시계열: ARIMA, Prophet, ETS
 - 딥러닝: 표 데이터용 MLP/TabNet
 - 생존분석: Kaplan-Meier, Cox 회귀

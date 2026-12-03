@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Algorithm, ChatAction, DatasetPayload, Example, Experiment, ExperimentSpec, ExperimentSummary, Part, RRun, Task } from './api'
-import { TASK_LABEL, api, fmt } from './api'
+import { TASK_LABEL, api, fmt, isUnsupervised } from './api'
 import { DataPanel } from './components/DataPanel'
 import { ModelPanel } from './components/ModelPanel'
 import { ResultPanel } from './components/ResultPanel'
@@ -26,6 +26,7 @@ export default function App() {
   const [payload, setPayload] = useState<DatasetPayload | null>(null)
   const [loading, setLoading] = useState(false)
   const [target, setTarget] = useState('')
+  const [reference, setReference] = useState('') // 비지도학습: 정답 비교 열 ('' = 없음)
   const [task, setTask] = useState<Task>('classification')
   const [features, setFeatures] = useState<string[]>([])
   const [group, setGroup] = useState<string | null>(null)
@@ -56,9 +57,16 @@ export default function App() {
   const allAlgos = useMemo(() => parts.flatMap((p) => p.algorithms), [parts])
   const algo = allAlgos.find((a) => a.id === algoId)
   const groupMode = algo?.input_mode === 'group'
-  const effectiveTask: Task = groupMode ? 'test' : task
+  const unsupervised = algo?.input_mode === 'unsupervised'
+  const effectiveTask: Task = groupMode ? 'test' : unsupervised ? algo.tasks[0] : task
   const cols = payload?.profile.columns ?? []
   const targetCol = cols.find((c) => c.name === target)
+
+  // 이상치 탐지의 정답 비교 열은 값이 2가지(정상/이상)여야 한다 → 맞지 않으면 비움
+  useEffect(() => {
+    if (effectiveTask !== 'anomaly' || !reference) return
+    if (cols.find((c) => c.name === reference)?.unique !== 2) setReference('')
+  }, [effectiveTask, reference, cols])
 
   // ---------------------------------------------------------- 초기 로드
   useEffect(() => {
@@ -105,12 +113,30 @@ export default function App() {
     const columns = p.profile.columns
     const t = ex?.target ?? p.hermes.suggested_target
     const col = columns.find((c) => c.name === t)
+    const unsup = isUnsupervised(ex?.task)
     setTarget(t)
-    setTask(ex && ex.task !== 'test' ? ex.task : col?.task ?? 'classification')
-    setFeatures(columns.filter((c) => c.name !== t && !c.id_like && c.name !== ex?.group).map((c) => c.name))
+    setReference(unsup ? ex?.target ?? '' : '')
+    setTask(ex && (ex.task === 'classification' || ex.task === 'regression') ? ex.task : col?.task ?? 'classification')
+    const derived = ['군집', '군집_확률', '이상치', '이상_점수'] // 실험 결과로 붙은 열은 기본 피처에서 뺌
+    setFeatures(ex?.features ?? columns.filter((c) => c.name !== t && !c.id_like && c.name !== ex?.group
+      && !(p.from_experiment && derived.includes(c.name))).map((c) => c.name))
     setGroup(ex?.group ?? null)
+    // 실험 결과로 만든 데이터셋: 군집 번호를 타겟으로 지도학습 (군집 규칙 설명)
+    const fe = p.from_experiment
+    if (fe && fe.task === 'clustering' && columns.some((c) => c.name === fe.column)) {
+      setTarget(fe.column)
+      setTask('classification')
+      setFeatures(fe.features.filter((f) => columns.some((c) => c.name === f))) // 군집을 만든 피처로 규칙 설명
+      const dt = allAlgos.find((x) => x.id === 'decision_tree')
+      if (dt) selectAlgo(dt)
+      refreshHistory(p.profile.dataset.id)
+      return
+    }
     const a = allAlgos.find((x) => x.id === (ex?.algorithm ?? p.hermes.recommended_algorithm))
-    if (a) selectAlgo(a)
+    if (a) {
+      selectAlgo(a)
+      if (ex?.hyperparams) setHp({ ...defaultsOf(a), ...ex.hyperparams })
+    }
     refreshHistory(p.profile.dataset.id)
   }, [allAlgos, selectAlgo, refreshHistory])
 
@@ -136,7 +162,10 @@ export default function App() {
   }
 
   const availability = (a: Algorithm): string | null => {
-    if (!payload || !targetCol) return null
+    if (!payload) return null
+    if (a.max_rows && payload.profile.n_rows > a.max_rows) return `${a.max_rows.toLocaleString()}행 이하 전용`
+    if (a.input_mode === 'unsupervised') return null // 타겟 없이 피처만 씀
+    if (!targetCol) return null
     if (a.input_mode === 'group') {
       if (targetCol.kind !== 'numeric') return '수치형 타겟 필요'
       const [lo, hi] = a.group_levels ?? [2, 2]
@@ -152,12 +181,13 @@ export default function App() {
 
   // ---------------------------------------------------------- 스펙 & 코드 미리보기
   const spec: ExperimentSpec | null = useMemo(() => {
-    if (!payload || !target || !algo) return null
+    if (!payload || !algo || (!target && !unsupervised)) return null
     return {
-      dataset_id: payload.profile.dataset.id, algorithm_id: algo.id, target, task: effectiveTask,
-      features: groupMode ? [] : features, group: groupMode ? group : null, hyperparams: hp, test_size: testSize, seed, cv_folds: cvFolds,
+      dataset_id: payload.profile.dataset.id, algorithm_id: algo.id, target: unsupervised ? reference : target, task: effectiveTask,
+      features: groupMode ? [] : features, group: groupMode ? group : null, hyperparams: hp, test_size: testSize, seed,
+      cv_folds: unsupervised ? 0 : cvFolds,
     }
-  }, [payload, target, algo, effectiveTask, groupMode, features, group, hp, testSize, seed, cvFolds])
+  }, [payload, target, reference, algo, unsupervised, effectiveTask, groupMode, features, group, hp, testSize, seed, cvFolds])
   const chat = useChat(payload?.profile.dataset.id ?? null, experiment?.id ?? null, spec ?? {})
   const advice = useMemo(() => latestAdvice(chat.msgs), [chat.msgs])
   const specKey = spec ? JSON.stringify(spec) : ''
@@ -220,8 +250,9 @@ export default function App() {
     const a = allAlgos.find((x) => x.id === exp.algorithm_id)
     if (a) { setAlgoId(a.id); setPartId(a.part) }
     setHp(exp.hyperparams)
-    setTarget(exp.target)
-    if (exp.task !== 'test') setTask(exp.task)
+    if (isUnsupervised(exp.task)) setReference(exp.target)
+    else setTarget(exp.target)
+    if (exp.task === 'classification' || exp.task === 'regression') setTask(exp.task)
     setFeatures(exp.features)
     setGroup(exp.group_col)
     setTestSize(exp.test_size)
@@ -264,7 +295,7 @@ export default function App() {
       setTuning(false)
     }
   }
-  const tuneBlocked = running ? '실행 중입니다' : previewError ?? (!spec ? '데이터와 모델을 먼저 고르세요' : null)
+  const tuneBlocked = running ? '실행 중입니다' : unsupervised ? '비지도학습은 자동 탐색 대신 결과의 군집 수 비교 그래프를 참고하세요' : previewError ?? (!spec ? '데이터와 모델을 먼저 고르세요' : null)
 
   const closeSettings = useCallback(() => setShowSettings(false), [])
   const algoName = (id: string) => allAlgos.find((a) => a.id === id)?.name ?? id
@@ -288,26 +319,29 @@ export default function App() {
   }
   const applyScenario = (a: ChatAction, andRun: boolean): boolean => {
     const al = allAlgos.find((x) => x.id === a.algorithm_id)
-    if (!al || !payload || !a.target) return false
+    const isUnsup = al?.input_mode === 'unsupervised'
+    if (!al || !payload || (!a.target && !isUnsup)) return false
     if (andRun && running) { notify('다른 실험이 실행 중입니다. 끝난 뒤 다시 누르세요.'); return false }
     const isGroup = al.input_mode === 'group'
-    const nextTask: Task = isGroup ? task : (a.task as Task) ?? task
+    const supTask: Task = isGroup || isUnsup || !a.task || isUnsupervised(a.task) || a.task === 'test' ? task : a.task
+    const nextTask: Task = isUnsup ? al.tasks[0] : supTask
     const nextHp = { ...defaultsOf(al), ...(a.hyperparams ?? {}) }
-    const feats = isGroup ? features : a.features ?? []
+    const feats = isGroup ? features : (a.features ?? []).filter((f) => !isUnsup || f !== a.target)
     setAlgoId(al.id)
     setPartId(al.part)
     setHp(nextHp)
-    setTarget(a.target)
-    if (!isGroup) setTask(nextTask)
+    if (isUnsup) setReference(a.target ?? '')
+    else setTarget(a.target!)
+    setTask(supTask)
     setFeatures(feats)
     setGroup(isGroup ? a.group ?? null : group)
-    setCvFolds(a.cv_folds ?? 0)
+    setCvFolds(isUnsup ? 0 : a.cv_folds ?? 0)
     if (andRun) {
       // 상태 반영을 기다리지 않고 같은 내용의 스펙으로 바로 실행 (키 순서는 spec useMemo와 동일)
       runSpec({
-        dataset_id: payload.profile.dataset.id, algorithm_id: al.id, target: a.target, task: isGroup ? 'test' : nextTask,
+        dataset_id: payload.profile.dataset.id, algorithm_id: al.id, target: isUnsup ? a.target ?? '' : a.target!, task: isGroup ? 'test' : nextTask,
         features: isGroup ? [] : feats, group: isGroup ? a.group ?? null : null, hyperparams: nextHp,
-        test_size: testSize, seed, cv_folds: a.cv_folds ?? 0,
+        test_size: testSize, seed, cv_folds: isUnsup ? 0 : a.cv_folds ?? 0,
       })
     } else {
       notify(`시나리오 '${a.title}' 설정을 적용했습니다. ▶ 실행으로 결과를 확인하세요.`)
@@ -320,7 +354,7 @@ export default function App() {
     chat.send(
       `이 실험과 비슷한 문제를 다룬 레퍼런스를 찾아줘. Kaggle(대회·노트북·데이터셋), GitHub 저장소, 논문을 각각 2~3개씩. `
         + `각 자료마다 링크, 이 실험과의 관련성, 바로 시도해 볼 만한 아이디어(피처 엔지니어링·알고리즘·하이퍼파라미터 범위)를 정리하고, `
-        + `적용할 만한 설정 변경이 있으면 제안해줘. 현재: ${algo?.name ?? ''}, 타겟 ${target}, ${TASK_LABEL[effectiveTask]}.`,
+        + `적용할 만한 설정 변경이 있으면 제안해줘. 현재: ${algo?.name ?? ''}, ${unsupervised ? `피처 ${features.length}개` : `타겟 ${target}`}, ${TASK_LABEL[effectiveTask]}.`,
     )
   }
   const canRun = !!spec && !previewError && !running
@@ -351,7 +385,7 @@ export default function App() {
               {groupByDay(history).map(([day, items]) => (
                 <optgroup key={day} label={day}>
                   {items.map((h) => (
-                    <option key={h.id} value={h.id}>{h.created_at.slice(11, 16)} · #{h.id} {algoName(h.algorithm_id)} · {h.target}{h.tuned ? ' · 🎯탐색' : ''} {h.status === 'error' ? '· 실패' : ''}</option>
+                    <option key={h.id} value={h.id}>{h.created_at.slice(11, 16)} · #{h.id} {algoName(h.algorithm_id)} · {isUnsupervised(h.task) ? TASK_LABEL[h.task] + (h.target ? ` (정답 ${h.target})` : '') : h.target}{h.tuned ? ' · 🎯탐색' : ''} {h.status === 'error' ? '· 실패' : ''}</option>
                   ))}
                 </optgroup>
               ))}
@@ -377,6 +411,8 @@ export default function App() {
           examples={examples} payload={payload} loading={loading} onUpload={upload} onExample={loadExample}
           target={target} onTarget={changeTarget} task={task} onTask={setTask}
           groupMode={groupMode} group={group} onGroup={setGroup}
+          unsupTask={unsupervised ? effectiveTask : null} reference={reference}
+          onReference={(r) => { setReference(r); if (r) setFeatures((fs) => fs.filter((f) => f !== r)) }}
           features={features} onFeatures={setFeatures}
           testSize={testSize} onTestSize={setTestSize} seed={seed} onSeed={setSeed} cvFolds={cvFolds} onCvFolds={setCvFolds} groupLevels={algo?.group_levels ?? [2, 2]}
           goalChat={
@@ -390,7 +426,7 @@ export default function App() {
           onResetHp={() => algo && setHp(defaultsOf(algo))} task={effectiveTask} onTune={tune} tuneBlocked={tuneBlocked}
         />
         <VizPanel
-          payload={payload} target={target} experiment={experiment} history={history} algoName={algoName}
+          payload={payload} target={unsupervised ? reference : target} task={effectiveTask} experiment={experiment} history={history} algoName={algoName}
           tab={vizTab} onTab={setVizTab} onPick={pickExperiment}
         />
         <ResultPanel
@@ -398,7 +434,7 @@ export default function App() {
           algo={algo} running={running} tab={resTab} onTab={setResTab}
           datasetId={payload?.profile.dataset.id ?? null} chat={chat} algoName={algoName}
           onApply={applyAction} onScenario={applyScenario} onAskReferences={askReferences}
-          onRRun={onRRun} onNotify={notify} tuning={tuning}
+          onRRun={onRRun} onNotify={notify} tuning={tuning} onDataset={applyDataset}
         />
       </main>
 

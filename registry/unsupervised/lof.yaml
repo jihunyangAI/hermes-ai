@@ -1,0 +1,69 @@
+id: lof
+part: unsupervised
+name: 국소 이상치 요인 (LOF)
+order: 6
+tasks: [anomaly]
+input_mode: unsupervised
+max_rows: 50000
+description: 각 행 주변의 밀도를 이웃들의 밀도와 비교해, 이웃보다 유난히 듬성한 곳에 있는 행을 이상치로 봅니다.
+template: cluster
+hyperparameters:
+  - key: contamination
+    label: 이상치 비율
+    type: float
+    widget: slider
+    default: 0.05
+    min: 0.001
+    max: 0.5
+    step: 0.005
+    help: LOF 점수가 높은 순으로 이 비율만큼을 이상치로 표시합니다.
+    map: { python: contamination, r: "quantile 기준" }
+  - key: n_neighbors
+    label: 이웃 수 k
+    type: int
+    widget: number
+    default: 20
+    min: 2
+    max: 500
+    help: 밀도를 잴 때 볼 가까운 이웃의 수 (원 논문 권장 10~50).
+    map: { python: n_neighbors, r: "minPts (= k + 1, 자기 자신 포함)" }
+  - key: scale
+    label: 수치형 표준화
+    type: bool
+    default: true
+    help: 거리 기반이므로 단위가 다른 변수는 표준화하는 것이 좋습니다.
+    map: { python: StandardScaler, r: "(직접 표준화)" }
+references:
+  - { type: paper, title: "LOF: Identifying Density-Based Local Outliers", authors: "M. M. Breunig, H.-P. Kriegel, R. T. Ng, J. Sander", year: 2000, doi: "10.1145/342009.335388" }
+  - { type: doc, title: "scikit-learn Local Outlier Factor", url: "https://scikit-learn.org/stable/modules/outlier_detection.html#local-outlier-factor" }
+  - { type: doc, title: "dbscan::lof (R)", url: "https://cran.r-project.org/package=dbscan" }
+guide:
+  how: 행마다 가장 가까운 k개 이웃까지의 거리로 '국소 밀도'를 재고, 이웃들의 밀도와 비교합니다. 이웃보다 내 주변이 훨씬 듬성하면 LOF가 1보다 크게 나와 이상치로 봅니다.
+  strengths:
+  - 밀도가 다른 무리가 섞여 있어도 각 무리 기준으로 이상을 찾습니다
+  - 점수(LOF)가 '이웃보다 몇 배 듬성한지'로 해석됩니다
+  good_when:
+  - 정상 데이터가 여러 무리로 나뉘어 있을 때
+  - 센서·측정값처럼 거리 개념이 자연스러운 수치형 데이터
+  weaknesses:
+  - issue: 모든 행의 이웃을 찾아 큰 데이터에서 느립니다
+    fix: 5만 행이 넘으면 아이솔레이션 포레스트를 쓰세요
+  - issue: 이웃 수 k에 따라 결과가 달라집니다
+    fix: k를 10·20·50으로 바꿔 비교하세요
+  tries:
+  - 이웃 수를 바꿔 이상치 목록이 얼마나 바뀌는지 보기
+  - 아이솔레이션 포레스트와 같은 비율로 비교
+  params:
+    contamination:
+      meaning: 이상치로 표시할 행의 비율
+      up: 더 많은 행을 이상치로 표시합니다
+      down: 확실한 것만 표시합니다
+    n_neighbors:
+      meaning: 밀도를 잴 때 쓰는 이웃 수
+      up: 넓게 보고 작은 이상 무리를 놓칠 수 있습니다
+      down: 좁게 보고 잡음에 민감해집니다
+    scale:
+      meaning: 수치형 변수를 표준화할지
+      options:
+        'True': '켬: 모든 변수가 거리 계산에 비슷하게 기여합니다 (권장)'
+        'False': '끔: 값의 범위가 큰 변수가 이상치를 좌우합니다'

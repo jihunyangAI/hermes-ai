@@ -32,3 +32,107 @@
   algorithm: ttest
   description: 자동차 32종의 연비와 사양. 변속기(am, 0=자동/1=수동)에 따른 연비 차이 t-검정, 선형회귀에 적합합니다.
   source: "Henderson & Velleman (1981), R datasets"
+- id: breast_cancer
+  name: 유방암 진단 (위스콘신)
+  file: breast_cancer.csv
+  task: classification
+  target: diagnosis
+  algorithm: random_forest
+  description: 세포 핵 이미지에서 잰 30개 특징으로 악성(malignant)·양성(benign)을 분류합니다. 변수끼리 상관이 높아 차원축소·특성 선택 연습에도 좋습니다.
+  source: "UCI Breast Cancer Wisconsin (Diagnostic) (CC BY 4.0), scikit-learn 내장"
+- id: digits
+  name: 손글씨 숫자 (8×8)
+  file: digits.csv
+  task: classification
+  target: digit
+  algorithm: mlp
+  description: 손글씨 숫자 1,797장의 8×8 픽셀 밝기(0~16) 64개로 0~9를 맞힙니다. 신경망·차원축소(t-SNE) 시각화에 좋습니다.
+  source: "UCI Optical Recognition of Handwritten Digits (CC BY 4.0), scikit-learn 내장"
+- id: diabetes
+  name: 당뇨병 진행 예측
+  file: diabetes.csv
+  task: regression
+  target: progression
+  algorithm: linear_model
+  description: 당뇨병 환자 442명의 나이·BMI·혈압·혈액 검사 6가지로 1년 뒤 질병 진행 정도를 예측합니다. Lasso 등 규제·특성 선택 연습용.
+  source: "Efron, Hastie, Johnstone & Tibshirani (2004) Least Angle Regression, scikit-learn 내장"
+- id: swiss
+  name: 스위스 출산율 (1888)
+  file: swiss.csv
+  task: regression
+  target: Fertility
+  algorithm: ols
+  description: 1888년 스위스 47개 주의 출산율과 사회경제 지표(농업 종사·교육·가톨릭 비율 등). 선형회귀 해석의 고전 예제입니다.
+  source: "Mosteller & Tukey (1977), R datasets"
+- id: airquality
+  name: 뉴욕 대기질 (오존)
+  file: airquality.csv
+  task: regression
+  target: Ozone
+  algorithm: random_forest
+  description: 1973년 5~9월 뉴욕의 오존 농도와 일사량·풍속·기온. 결측치가 많아(오존 24%) 결측 처리 연습에 좋습니다.
+  source: "Chambers et al. (1983), R datasets"
+- id: wine
+  name: 와인 품종 군집
+  file: wine.csv
+  task: clustering
+  target: cultivar
+  algorithm: kmeans
+  hyperparams: { n_clusters: 3 }
+  description: 이탈리아 와인 178병의 화학 성분 13가지. 품종(cultivar)을 모른다고 치고 군집을 찾은 뒤 실제 품종과 맞춰 봅니다.
+  source: "UCI Wine (CC BY 4.0), scikit-learn 내장"
+- id: customers
+  name: 쇼핑몰 고객 세분화
+  file: customers.csv
+  task: clustering
+  target: segment
+  algorithm: kmeans
+  hyperparams: { n_clusters: 5 }
+  description: 고객 600명의 나이·소득·지출 점수·방문 빈도·온라인 비중으로 고객 군집을 찾습니다. 합성 데이터라 실제 세그먼트(segment)와 맞춰 볼 수 있습니다.
+  source: "헤르메스 합성 데이터 (examples/make_examples.py, 시드 고정)"
+- id: usarrests
+  name: 미국 주별 강력범죄
+  file: usarrests.csv
+  task: clustering
+  target: null
+  algorithm: hierarchical
+  hyperparams: { n_clusters: 4 }
+  description: 1973년 미국 50개 주의 인구 10만 명당 살인·폭행·강간 체포 수와 도시 인구 비율. 계층적 군집으로 비슷한 주를 묶어 봅니다.
+  source: "McNeil (1977), R datasets"
+- id: faithful
+  name: 올드 페이스풀 간헐천
+  file: faithful.csv
+  task: clustering
+  target: null
+  algorithm: gmm
+  hyperparams: { n_components: 2 }
+  description: 옐로스톤 간헐천 분출 272번의 분출 시간과 다음 분출까지 대기 시간. 짧은·긴 분출 두 무리가 뚜렷해 가우시안 혼합 입문용입니다.
+  source: "Härdle (1991), R datasets"
+- id: quakes
+  name: 피지 지진 위치
+  file: quakes.csv
+  task: clustering
+  target: null
+  features: [lat, long]
+  algorithm: dbscan
+  hyperparams: { eps: 0.3, min_samples: 10 }
+  description: 1964년 이후 피지 근처 지진 1,000건의 위도·경도·깊이·규모. 위치로 DBSCAN을 돌리면 지진이 모이는 판 경계가 드러납니다.
+  source: "Harvard PRIM-H project, R datasets"
+- id: card_transactions
+  name: 카드 부정 거래 탐지
+  file: card_transactions.csv
+  task: anomaly
+  target: is_fraud
+  algorithm: isolation_forest
+  hyperparams: { contamination: 0.02 }
+  description: 카드 거래 5,000건(금액·시간·거리·24시간 거래 수·가맹점·해외 여부). 부정 거래 2%를 라벨 없이 찾아낸 뒤 실제 라벨(is_fraud)과 맞춰 봅니다.
+  source: "헤르메스 합성 데이터 (examples/make_examples.py, 시드 고정)"
+- id: machine_sensors
+  name: 설비 센서 이상 탐지
+  file: machine_sensors.csv
+  task: anomaly
+  target: fault
+  algorithm: lof
+  hyperparams: { contamination: 0.03 }
+  description: 설비 센서 2,000회 측정(회전수·온도·진동·압력·전력). 정상 운전이 저부하·고부하 두 모드라 국소 밀도로 보는 LOF가 잘 맞습니다. 실제 고장 라벨(fault)과 비교합니다.
+  source: "헤르메스 합성 데이터 (examples/make_examples.py, 시드 고정)"

@@ -1,0 +1,71 @@
+id: dbscan
+part: unsupervised
+name: DBSCAN (밀도 기반 군집)
+order: 3
+tasks: [clustering]
+input_mode: unsupervised
+max_rows: 50000
+description: 데이터가 촘촘히 모인 곳을 군집으로 잡고, 어디에도 속하지 않는 행은 잡음(-1)으로 남깁니다. 군집 수를 미리 정하지 않습니다.
+template: cluster
+hyperparameters:
+  - key: eps
+    label: 이웃 반경 eps
+    type: float
+    widget: number
+    default: 0.5
+    min: 0.001
+    max: 100
+    help: 이 거리 안에 있는 행을 이웃으로 봅니다. 결과의 [k-거리 그래프]에서 꺾이는 지점을 고르면 좋습니다.
+    map: { python: eps, r: eps }
+  - key: min_samples
+    label: 최소 이웃 수
+    type: int
+    widget: number
+    default: 5
+    min: 2
+    max: 200
+    help: 반경 안에 자기 자신을 포함해 이만큼 있어야 군집의 핵심 행이 됩니다.
+    map: { python: min_samples, r: minPts }
+  - key: scale
+    label: 수치형 표준화
+    type: bool
+    default: true
+    help: 표준화하면 eps가 '표준편차 단위' 거리가 됩니다.
+    map: { python: StandardScaler, r: "(직접 표준화)" }
+references:
+  - { type: paper, title: "A Density-Based Algorithm for Discovering Clusters in Large Spatial Databases with Noise", authors: "M. Ester, H.-P. Kriegel, J. Sander, X. Xu", year: 1996, url: "https://dl.acm.org/doi/10.5555/3001460.3001507" }
+  - { type: doc, title: "scikit-learn DBSCAN", url: "https://scikit-learn.org/stable/modules/clustering.html#dbscan" }
+  - { type: doc, title: "dbscan (R)", url: "https://cran.r-project.org/package=dbscan" }
+guide:
+  how: 반경 eps 안에 이웃이 min_samples개 이상인 행을 '핵심'으로 보고, 핵심끼리 이웃이면 같은 군집으로 이어 붙입니다. 핵심의 이웃이지만 스스로는 핵심이 아닌 행은 가장자리로 붙고, 어디에도 닿지 않는 행은 잡음이 됩니다.
+  strengths:
+  - 군집 수를 미리 정하지 않아도 됩니다
+  - 휘어지거나 길쭉한 모양의 군집도 찾습니다
+  - 잡음(이상치)을 따로 걸러 냅니다
+  good_when:
+  - 지도 위 위치처럼 밀도가 의미 있는 데이터
+  - 군집 모양을 모르거나 이상치가 섞여 있을 때
+  weaknesses:
+  - issue: eps에 아주 민감합니다 (조금만 바뀌어도 군집이 합쳐지거나 모두 잡음이 됨)
+    fix: k-거리 그래프의 꺾이는 지점으로 eps를 고르세요
+  - issue: 군집마다 밀도가 크게 다르면 한 eps로 모두 잡기 어렵습니다
+    fix: 가우시안 혼합(GMM)과 비교하세요
+  - issue: 변수가 많으면 거리가 비슷해져 밀도 차이가 흐려집니다
+    fix: 중요한 변수만 고르거나 차원을 줄인 뒤 쓰세요
+  tries:
+  - k-거리 그래프가 추천하는 eps로 다시 실행
+  - min_samples를 늘려 잡음에 덜 민감하게 만들기
+  params:
+    eps:
+      meaning: 이웃으로 보는 반경
+      up: 군집이 커지고 합쳐지며 잡음이 줄어듭니다
+      down: 군집이 잘게 쪼개지고 잡음이 늘어납니다
+    min_samples:
+      meaning: 핵심 행이 되기 위한 최소 이웃 수
+      up: 더 촘촘한 곳만 군집이 되고 잡음이 늘어납니다
+      down: 작은 무리도 군집이 됩니다
+    scale:
+      meaning: 수치형 변수를 표준화할지
+      options:
+        'True': '켬: eps가 표준편차 단위가 됩니다 (권장)'
+        'False': '끔: eps가 원래 단위의 거리입니다'

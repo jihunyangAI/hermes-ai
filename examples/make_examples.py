@@ -1,0 +1,142 @@
+"""헤르메스 내장 예제 데이터 만들기 (개발용 -- 결과 CSV는 저장소에 들어 있으므로 다시 만들 때만 실행).
+
+    cd backend && uv run python ../examples/make_examples.py
+
+- scikit-learn 내장 데이터: wine, breast_cancer, digits, diabetes
+- R datasets 패키지: USArrests, faithful, quakes, swiss, airquality (Rscript 필요)
+- 합성 데이터(시드 고정): 쇼핑몰 고객, 카드 거래, 설비 센서
+"""
+
+import shutil
+import subprocess
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+from sklearn import datasets as skd
+
+OUT = Path(__file__).resolve().parent
+
+
+def save(df: pd.DataFrame, name: str) -> None:
+    df.to_csv(OUT / name, index=False, encoding="utf-8")
+    print(f"{name}: {df.shape[0]}행 × {df.shape[1]}열")
+
+
+# ---------------------------------------------------------------- scikit-learn 내장 (UCI · Efron et al.)
+wine = skd.load_wine(as_frame=True)
+df = wine.data.rename(columns={"od280/od315_of_diluted_wines": "od280_od315"})
+df["cultivar"] = wine.target + 1  # 포도 품종 1·2·3
+save(df, "wine.csv")
+
+bc = skd.load_breast_cancer(as_frame=True)
+df = bc.data.copy()
+df.columns = [c.replace(" ", "_") for c in df.columns]
+df["diagnosis"] = np.where(bc.target == 0, "malignant", "benign")  # scikit-learn: 0 = 악성
+save(df, "breast_cancer.csv")
+
+dg = skd.load_digits(as_frame=True)
+df = dg.data.astype(int)
+df.columns = [f"px_{int(c.split('_')[1]):d}_{int(c.split('_')[2]):d}" for c in df.columns]  # pixel_r_c → px_r_c
+df["digit"] = dg.target
+save(df, "digits.csv")
+
+db = skd.load_diabetes(as_frame=True, scaled=False)
+df = db.data.rename(columns={"s1": "tc", "s2": "ldl", "s3": "hdl", "s4": "tch", "s5": "ltg", "s6": "glu"})
+df["sex"] = df["sex"].astype(int).map({1: "s1", 2: "s2"})  # 원자료의 성별 코드 1/2 (어느 쪽이 여성인지 원자료에 명시 없음 → 범주로만 둠)
+df["progression"] = db.target  # 1년 뒤 질병 진행 정도
+save(df, "diabetes.csv")
+
+# ---------------------------------------------------------------- R datasets
+rscript = shutil.which("Rscript") or next((str(p) for p in Path("C:/Program Files/R").glob("R-*/bin/Rscript.exe")), None)
+if rscript:
+    r_code = """
+    us <- data.frame(state = rownames(USArrests), USArrests, row.names = NULL)
+    write.csv(us, "usarrests.csv", row.names = FALSE)
+    write.csv(faithful, "faithful.csv", row.names = FALSE)
+    write.csv(quakes, "quakes.csv", row.names = FALSE)
+    sw <- data.frame(province = rownames(swiss), swiss, row.names = NULL, check.names = FALSE)
+    names(sw) <- gsub("[.]", "_", names(sw))
+    write.csv(sw, "swiss.csv", row.names = FALSE, fileEncoding = "UTF-8")
+    write.csv(airquality, "airquality.csv", row.names = FALSE, na = "")
+    """
+    script = OUT / "_export_r.R"
+    script.write_text(r_code, encoding="utf-8")
+    try:
+        subprocess.run([rscript, script.name], cwd=OUT, check=True)
+    finally:
+        script.unlink()
+    for f in ("usarrests.csv", "faithful.csv", "quakes.csv", "swiss.csv", "airquality.csv"):
+        print(f, pd.read_csv(OUT / f).shape)
+else:
+    print("Rscript가 없어 R 예제는 건너뜁니다.")
+
+# ---------------------------------------------------------------- 합성 데이터 (시드 고정)
+rng = np.random.default_rng(2026)
+
+# 쇼핑몰 고객 세분화: 5개 세그먼트
+segs = [  # 이름, 수, 나이(평균,sd), 연소득 만원, 지출점수, 월 방문, 온라인 비중
+    ("알뜰 청년", 140, (26, 4), (2800, 500), (35, 10), (3, 1.2), (0.75, 0.1)),
+    ("VIP 중년", 90, (47, 6), (9500, 1500), (85, 7), (9, 2), (0.35, 0.12)),
+    ("실속 가족", 160, (40, 5), (5600, 900), (50, 9), (6, 1.5), (0.45, 0.12)),
+    ("트렌드 소비", 110, (30, 4), (4200, 800), (82, 8), (11, 2.5), (0.8, 0.08)),
+    ("절약 시니어", 100, (63, 6), (4800, 1100), (22, 8), (2, 0.8), (0.15, 0.08)),
+]
+rows = []
+for name, k, age, inc, spend, visit, online in segs:
+    rows.append(pd.DataFrame({
+        "age": rng.normal(*age, k).clip(18, 85).round().astype(int),
+        "gender": rng.choice(["F", "M"], k),
+        "annual_income": rng.normal(*inc, k).clip(1200).round(-1).astype(int),
+        "spending_score": rng.normal(*spend, k).clip(1, 100).round().astype(int),
+        "visits_per_month": rng.normal(*visit, k).clip(0).round(1),
+        "online_share": rng.normal(*online, k).clip(0, 1).round(2),
+        "segment": name,
+    }))
+df = pd.concat(rows).sample(frac=1, random_state=1).reset_index(drop=True)
+df.insert(0, "customer_id", [f"C{i:04d}" for i in range(1, len(df) + 1)])
+df.loc[rng.choice(len(df), 12, replace=False), "annual_income"] = np.nan  # 소득 미응답
+save(df, "customers.csv")
+
+# 카드 거래 이상 탐지: 2% 부정 거래
+n, n_fraud = 5000, 100
+normal = pd.DataFrame({
+    "amount": np.exp(rng.normal(10.2, 0.8, n - n_fraud)).round(-2),  # 원
+    "hour": rng.choice(24, n - n_fraud, p=np.r_[np.full(7, 0.006), np.full(17, (1 - 0.042) / 17)]),
+    "distance_km": np.abs(rng.normal(4, 4, n - n_fraud)).round(1),
+    "tx_last_24h": rng.poisson(2, n - n_fraud),
+    "merchant": rng.choice(["마트", "식당", "카페", "온라인", "교통", "주유"], n - n_fraud, p=[.25, .2, .15, .2, .12, .08]),
+    "foreign": (rng.random(n - n_fraud) < 0.02).astype(int),
+    "is_fraud": 0,
+})
+fraud = pd.DataFrame({
+    "amount": np.exp(rng.normal(12.3, 0.9, n_fraud)).round(-2),
+    "hour": rng.choice([0, 1, 2, 3, 4, 5, 23], n_fraud),
+    "distance_km": np.abs(rng.normal(60, 40, n_fraud)).round(1),
+    "tx_last_24h": rng.poisson(9, n_fraud),
+    "merchant": rng.choice(["온라인", "전자제품", "귀금속"], n_fraud, p=[.5, .3, .2]),
+    "foreign": (rng.random(n_fraud) < 0.45).astype(int),
+    "is_fraud": 1,
+})
+df = pd.concat([normal, fraud]).sample(frac=1, random_state=2).reset_index(drop=True)
+df.insert(0, "tx_id", [f"T{i:05d}" for i in range(1, len(df) + 1)])
+save(df, "card_transactions.csv")
+
+# 설비 센서 이상 탐지: 정상 운전 2개 모드(저부하·고부하) + 3% 고장 징후
+def mode(k, rpm, load):
+    r = rng.normal(rpm, 60, k)
+    temp = 40 + 0.012 * r + 18 * load + rng.normal(0, 1.5, k)
+    return pd.DataFrame({"rpm": r.round(), "temperature": temp.round(2),
+                         "vibration": (0.8 + 0.0004 * r + rng.normal(0, 0.08, k)).round(3),
+                         "pressure": (5 + 2.2 * load + rng.normal(0, 0.15, k)).round(3),
+                         "power_kw": (12 + 0.004 * r + 25 * load + rng.normal(0, 0.8, k)).round(2), "fault": 0})
+ok = pd.concat([mode(1100, 1500, 0.3), mode(840, 2400, 0.8)])
+bad = pd.concat([mode(30, 1500, 0.3), mode(30, 2400, 0.8)])  # 고장 징후: 각 운전 모드에서 몇 가지 값만 어긋남
+kind = rng.integers(0, 3, len(bad))
+bad.loc[kind == 0, "temperature"] += rng.uniform(5, 10, (kind == 0).sum()).round(2)  # 과열 (회전수·부하에 비해 온도가 높음)
+bad.loc[kind == 1, "vibration"] += rng.uniform(0.3, 0.7, (kind == 1).sum()).round(3)  # 베어링 마모로 진동 증가
+bad.loc[kind == 2, "power_kw"] += rng.uniform(4, 8, (kind == 2).sum()).round(2)  # 마찰로 전력 과다
+bad["fault"] = 1
+df = pd.concat([ok, bad]).sample(frac=1, random_state=3).reset_index(drop=True)
+df.insert(0, "timestamp", pd.date_range("2026-03-01", periods=len(df), freq="15min").strftime("%Y-%m-%d %H:%M"))
+save(df, "machine_sensors.csv")

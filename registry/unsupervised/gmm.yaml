@@ -1,0 +1,70 @@
+id: gmm
+part: unsupervised
+name: 가우시안 혼합 (GMM)
+order: 4
+tasks: [clustering]
+input_mode: unsupervised
+description: 데이터가 여러 개의 정규분포(타원 모양 덩어리)가 섞여 만들어졌다고 보고, 각 행이 어느 분포에서 왔을 확률을 계산합니다.
+template: cluster
+hyperparameters:
+  - key: n_components
+    label: 군집(분포) 수
+    type: int
+    widget: slider
+    default: 3
+    min: 2
+    max: 20
+    step: 1
+    help: 결과의 BIC 그래프(낮을수록 좋음)로 비교해 고를 수 있습니다.
+    map: { python: n_components, r: G }
+  - key: covariance_type
+    label: 분포 모양 (공분산)
+    type: enum
+    options: [full, tied, diag, spherical]
+    default: full
+    help: "full: 군집마다 자유로운 타원 / tied: 모든 군집이 같은 타원 / diag: 축에 나란한 타원 / spherical: 원"
+    map: { python: covariance_type, r: "modelNames (VVV/EEE/VVI/VII)" }
+  - key: scale
+    label: 수치형 표준화
+    type: bool
+    default: true
+    help: 단위가 다른 변수를 평균 0·표준편차 1로 맞춥니다.
+    map: { python: StandardScaler, r: "(직접 표준화)" }
+references:
+  - { type: paper, title: "Maximum Likelihood from Incomplete Data via the EM Algorithm", authors: "A. P. Dempster, N. M. Laird, D. B. Rubin", year: 1977, doi: "10.1111/j.2517-6161.1977.tb01600.x" }
+  - { type: paper, title: "mclust 5: Clustering, Classification and Density Estimation Using Gaussian Finite Mixture Models", authors: "L. Scrucca et al.", year: 2016, doi: "10.32614/RJ-2016-021" }
+  - { type: doc, title: "scikit-learn Gaussian mixture models", url: "https://scikit-learn.org/stable/modules/mixture.html" }
+guide:
+  how: 군집마다 평균과 공분산을 가진 정규분포를 두고, ① 각 행이 각 분포에서 왔을 확률을 계산하고 ② 그 확률로 분포의 평균·공분산을 다시 추정하는 일(EM 알고리즘)을 반복합니다. 행은 확률이 가장 높은 군집에 배정됩니다.
+  strengths:
+  - 타원 모양·크기가 다른 군집도 찾습니다 (K-평균은 둥근 군집만)
+  - 행마다 군집 소속 확률이 있어 '애매한' 행을 알 수 있습니다
+  - BIC로 군집 수를 통계적으로 비교할 수 있습니다
+  good_when:
+  - 군집이 겹쳐 있거나 타원 모양일 때
+  - 소속 확률(불확실성)이 필요할 때
+  weaknesses:
+  - issue: 변수가 많고 행이 적으면 공분산 추정이 불안정합니다
+    fix: covariance_type을 diag나 spherical로 바꾸세요
+  - issue: 시작점에 따라 다른 결과가 나올 수 있습니다
+    fix: K-평균 결과와 비교해 보세요
+  tries:
+  - BIC 그래프에서 가장 낮은 분포 수로 다시 실행
+  - covariance_type을 바꿔 비교
+  params:
+    n_components:
+      meaning: 섞여 있다고 볼 정규분포의 수
+      up: 더 잘게 나누지만 과적합 위험이 커집니다
+      down: 크게 묶습니다
+    covariance_type:
+      meaning: 각 분포(군집)의 모양 제약
+      options:
+        full: 'full: 군집마다 방향·크기가 자유로운 타원 (가장 유연)'
+        tied: 'tied: 모든 군집이 같은 모양의 타원'
+        diag: 'diag: 축에 나란한 타원 (변수끼리 상관 무시)'
+        spherical: 'spherical: 원 모양 (K-평균과 비슷)'
+    scale:
+      meaning: 수치형 변수를 표준화할지
+      options:
+        'True': '켬: 변수 단위 차이를 없앱니다 (권장)'
+        'False': '끔: 원래 단위로 분포를 추정합니다'

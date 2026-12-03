@@ -1,0 +1,70 @@
+id: isolation_forest
+part: unsupervised
+name: 아이솔레이션 포레스트 (이상치)
+order: 5
+tasks: [anomaly]
+input_mode: unsupervised
+description: 무작위 분할을 반복할 때 유난히 빨리 홀로 떨어지는 행을 이상치로 봅니다. 큰 데이터에서도 빠릅니다.
+template: cluster
+hyperparameters:
+  - key: contamination
+    label: 이상치 비율
+    type: float
+    widget: slider
+    default: 0.05
+    min: 0.001
+    max: 0.5
+    step: 0.005
+    help: 점수가 높은 순으로 이 비율만큼을 이상치로 표시합니다 (예상 이상치 비율).
+    map: { python: contamination, r: "quantile 기준" }
+  - key: n_estimators
+    label: 트리 수
+    type: int
+    widget: slider
+    default: 200
+    min: 10
+    max: 1000
+    step: 10
+    map: { python: n_estimators, r: ntrees }
+  - key: max_samples
+    label: 트리당 표본 수
+    type: int
+    widget: number
+    default: 256
+    min: 16
+    max: 100000
+    help: 트리마다 이만큼의 행만 뽑아 분할합니다 (원 논문 기본 256).
+    map: { python: max_samples, r: sample_size }
+references:
+  - { type: paper, title: "Isolation Forest", authors: "F. T. Liu, K. M. Ting, Z.-H. Zhou", year: 2008, doi: "10.1109/ICDM.2008.17" }
+  - { type: doc, title: "scikit-learn Novelty and Outlier Detection", url: "https://scikit-learn.org/stable/modules/outlier_detection.html" }
+  - { type: doc, title: "isotree (R)", url: "https://cran.r-project.org/package=isotree" }
+guide:
+  how: 무작위로 변수와 분할값을 골라 데이터를 계속 나누는 트리를 여러 개 만듭니다. 이상한 행은 다른 행과 떨어져 있어 적은 분할만으로 홀로 남으므로, 평균 분할 깊이가 얕을수록 이상 점수가 높습니다.
+  strengths:
+  - 큰 데이터·많은 변수에서도 빠릅니다
+  - 거리 계산이 없어 변수 단위(표준화)에 영향을 덜 받습니다
+  good_when:
+  - 거래·로그처럼 행이 많은 데이터에서 드문 이상을 찾을 때
+  - 이상이 한두 변수의 극단값으로 드러날 때
+  weaknesses:
+  - issue: 이상치 비율(contamination)을 사람이 정해야 합니다
+    fix: 점수 분포 그래프를 보고 꼬리가 시작되는 곳에 맞추세요
+  - issue: 정상 무리 사이에 숨은 '국소적' 이상은 놓칠 수 있습니다
+    fix: LOF와 비교하세요
+  tries:
+  - 이상치 비율을 바꿔 가며 표시되는 행 확인
+  - LOF와 같은 비율로 비교해 둘 다 잡은 행 살펴보기
+  params:
+    contamination:
+      meaning: 이상치로 표시할 행의 비율
+      up: 더 많은 행을 이상치로 표시합니다 (놓침↓, 오탐↑)
+      down: 확실한 것만 표시합니다 (오탐↓, 놓침↑)
+    n_estimators:
+      meaning: 만들 트리의 수
+      up: 점수가 안정되지만 느려집니다
+      down: 빠르지만 점수가 흔들립니다
+    max_samples:
+      meaning: 트리 하나에 쓰는 행 수
+      up: 큰 구조를 보지만 이상치가 정상에 묻힐 수 있습니다
+      down: 빠르고 이상치가 잘 떨어지지만 점수가 흔들립니다
