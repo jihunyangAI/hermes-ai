@@ -964,3 +964,4 @@ hermes/
 - 이 PC 자체가 "Python 여러 개 + R이 PATH에 없음"이라는 대표적인 사용자 환경이므로, 환경 점검 마법사의 첫 번째 테스트 케이스로 쓴다.
 
 - [x] 대화 AI 선택: 맨 위 🤖 모델 표시·변경 — Claude Code / ChatGPT(Codex CLI) / Gemini(Antigravity CLI) (로그인 CLI 방식, 제공자별 세션, 답변마다 모델 표시, Codex 셸·파일 도구 차단, 엔진 Host 검사)
+- [x] 모델 저장·예측: 실험 실행 때 model.joblib 저장(sklearn 파이프라인 / statsmodels), zip 내보내기, 새 CSV 예측(자식 프로세스, 결과 CSV·미리보기·정답 있으면 성능)

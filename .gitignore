@@ -9,5 +9,7 @@ __pycache__/
 # 실행할 때 자동 저장되는 소스·데이터 사본 (사용자 결과물)
 /python/
 /R/
+/models/
+/predictions/
 .Rhistory
 .omc/

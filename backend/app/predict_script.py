@@ -1,0 +1,218 @@
+"""헤르메스 모델로 새 데이터 예측하기.
+
+사용법 (헤르메스 밖에서 직접 실행할 때):
+    python predict.py model.joblib 새데이터.csv [결과.csv]
+
+- 새 데이터에는 학습 때 쓴 피처 열이 있어야 합니다 (열 이름 같게). 타겟 열은 없어도 됩니다.
+- 결과 CSV = 원래 열 + 예측_<타겟> (+ 분류면 클래스별 확률_<클래스>).
+- 새 데이터에 타겟 열이 있으면 성능(정확도·RMSE 등)도 계산해 보여 줍니다.
+- 필요 패키지: 학습 때와 같은 버전의 scikit-learn / statsmodels / xgboost / lightgbm, pandas, joblib
+"""
+
+import json
+import os
+import sys
+
+import joblib
+import numpy as np
+import pandas as pd
+
+ENCODINGS = ("utf-8-sig", "cp949", "euc-kr", "latin-1")
+
+
+def read_csv(path, encoding=None, sep=None):
+    if encoding:
+        return pd.read_csv(path, encoding=encoding, sep=sep or ",")
+    for enc in ENCODINGS:
+        try:
+            return pd.read_csv(path, encoding=enc, sep=sep, engine="python" if sep is None else "c")
+        except UnicodeDecodeError:
+            continue
+    raise ValueError("파일 인코딩을 알 수 없습니다.")
+
+
+def canon(v):
+    """값 비교용 표준 문자열: True/False, 1.0 -> '1', 앞뒤 공백 제거. 학습 범주와 새 데이터 값을 맞출 때 쓴다."""
+    if v is None or (not isinstance(v, str) and pd.isna(v)):
+        return None
+    if isinstance(v, (bool, np.bool_)):
+        return "True" if v else "False"
+    if isinstance(v, (int, float, np.integer, np.floating)):
+        f = float(v)
+        return str(int(f)) if f.is_integer() else repr(f)
+    s = str(v).strip()
+    try:  # 문자 '1.0'과 숫자 1을 같게
+        f = float(s)
+        return str(int(f)) if f.is_integer() and "e" not in s.lower() else s
+    except ValueError:
+        return {"true": "True", "false": "False"}.get(s.lower(), s)
+
+
+def _train_categories(bundle):
+    """범주형 피처별 학습 때 범주(원래 값 그대로). sklearn: 원-핫 인코더, statsmodels: 더미 열 이름."""
+    cats = {}
+    cat_cols = [c for c in bundle["features"] if c not in set(bundle["num_cols"])]
+    if bundle["kind"] == "sklearn":
+        try:
+            enc = bundle["model"].named_steps["preprocess"].named_transformers_["cat"].named_steps["onehot"]
+            for c, values in zip(cat_cols, enc.categories_):
+                cats[c] = list(values)
+        except (KeyError, AttributeError):
+            pass
+    else:
+        for c in cat_cols:
+            cats[c] = [d[len(c) + 1:] for d in bundle["design_columns"] if d.startswith(c + "_")]
+    return cats
+
+
+def prepare(bundle, df):
+    """학습 때와 같은 모양의 피처 표를 만든다. (표, 경고 목록)"""
+    warnings = []
+    feats, num_cols = bundle["features"], set(bundle["num_cols"])
+    missing = [c for c in feats if c not in df.columns]
+    if missing and bundle["kind"] == "statsmodels":
+        raise ValueError(f"새 데이터에 학습 때 쓴 열이 없습니다: {', '.join(missing)}")
+    train_cats = _train_categories(bundle)
+    X = pd.DataFrame(index=df.index)
+    for c in feats:
+        if c not in df.columns:
+            X[c] = np.nan  # 모델의 결측 처리(중앙값·최빈값)로 채워진다
+        elif c in num_cols:
+            col = df[c].map(lambda v: float(v) if isinstance(v, (bool, np.bool_)) else v)
+            X[c] = pd.to_numeric(col, errors="coerce").astype(float)
+            bad = int(X[c].isna().sum() - df[c].isna().sum())
+            if bad > 0:
+                warnings.append(f"'{c}' 열에 숫자가 아닌 값 {bad}개가 있어 비어 있는 값으로 처리했습니다.")
+        else:
+            known = {canon(v): v for v in train_cats.get(c, [])}
+            # 새 값을 학습 때 범주 그대로(자료형까지)로 바꾼다. 처음 보는 값은 표준 문자열로 둔다
+            X[c] = df[c].map(lambda v: None if canon(v) is None else known.get(canon(v), canon(v))).astype(object)
+            if known:
+                unseen = sorted({canon(v) for v in df[c] if canon(v) is not None and canon(v) not in known})
+                if unseen and bundle["kind"] == "sklearn":
+                    n = int(df[c].map(lambda v: canon(v) is not None and canon(v) not in known).sum())
+                    warnings.append(f"'{c}' 열에 학습 때 없던 값 {len(unseen)}종({', '.join(unseen[:5])}) {n}행 — "
+                                    "이 값은 모델이 모르는 범주로 처리됩니다.")
+    if missing:
+        warnings.append(f"새 데이터에 없는 열 {len(missing)}개({', '.join(missing[:5])})는 학습 데이터 기준값(중앙값·최빈값)으로 채웠습니다. "
+                        "예측이 부정확할 수 있습니다.")
+    return X, warnings
+
+
+def _free(out, name):
+    """이미 있는 열 이름이면 뒤에 번호를 붙인다 (예측 결과 파일을 다시 예측할 때)."""
+    new, n = name, 1
+    while new in out.columns:
+        n += 1
+        new = f"{name}_{n}"
+    return new
+
+
+def predict(bundle, df):
+    """(결과 표, 요약 dict)"""
+    task, target, classes = bundle["task"], bundle["target"], bundle.get("classes")
+    X, warnings = prepare(bundle, df)
+    out = df.copy()
+    pred_col = _free(out, f"예측_{target}")
+    n_skipped = 0
+    if bundle["kind"] == "sklearn":
+        model = bundle["model"]
+        if task == "classification":
+            idx = model.predict(X)
+            out[pred_col] = [classes[int(i)] for i in idx]
+            proba = model.predict_proba(X)
+            # 확률 열은 모델이 학습한 클래스 순서대로 (학습 분할에 없던 희귀 클래스는 확률 열이 없다)
+            for j, k in enumerate(model.classes_):
+                out[_free(out, f"확률_{classes[int(k)]}")] = np.round(proba[:, j], 4)
+            if len(model.classes_) < len(classes):
+                lost = [classes[i] for i in range(len(classes)) if i not in set(int(k) for k in model.classes_)]
+                warnings.append(f"학습 데이터에 없던 클래스({', '.join(lost)})는 예측되지 않습니다.")
+        else:
+            out[pred_col] = model.predict(X)
+    else:  # statsmodels: 더미 변수 설계행렬을 학습 때 열 순서대로 맞춘다 (모든 피처가 있어야 예측)
+        import statsmodels.api as sm
+
+        ok = X.notna().all(axis=1)
+        n_skipped = int((~ok).sum())
+        if n_skipped:
+            warnings.append(f"피처가 비어 있는 {n_skipped}행은 예측하지 않았습니다 (통계 모델은 결측을 채우지 않음).")
+        design = pd.get_dummies(X[ok], dtype=float)
+        cols = [c for c in bundle["design_columns"] if c != "const"]
+        unknown = sorted(set(design.columns) - set(cols) - set(bundle["features"]))
+        if unknown:
+            warnings.append(f"학습 때 기준 범주였거나 없던 값 {len(unknown)}종({', '.join(unknown[:5])})은 기준 범주로 처리했습니다.")
+        design = design.reindex(columns=cols, fill_value=0.0)
+        if "const" in bundle["design_columns"]:
+            design = sm.add_constant(design, has_constant="add")[bundle["design_columns"]]
+        values = np.asarray(bundle["model"].predict(design), dtype=float) if len(design) else np.array([])
+        if task == "classification":
+            p1 = pd.Series(np.nan, index=X.index)
+            p1[ok] = values
+            out[pred_col] = np.where(p1.isna(), None, np.where(p1 >= bundle.get("threshold", 0.5), classes[1], classes[0]))
+            out[_free(out, f"확률_{classes[0]}")] = np.round(1 - p1, 4)
+            out[_free(out, f"확률_{classes[1]}")] = np.round(p1, 4)
+        else:
+            col = pd.Series(np.nan, index=X.index)
+            col[ok] = values
+            out[pred_col] = col
+
+    summary = {"n_rows": int(len(df)), "n_predicted": int(out[pred_col].notna().sum()), "warnings": warnings,
+               "pred_column": pred_col, "task": task, "target": target}
+    valid = out[pred_col].notna()
+    if task == "classification":
+        summary["distribution"] = {str(k): int(v) for k, v in out.loc[valid, pred_col].value_counts().items()}
+    else:
+        p = pd.to_numeric(out.loc[valid, pred_col], errors="coerce")
+        summary["stats"] = {"mean": float(p.mean()), "min": float(p.min()), "max": float(p.max())} if len(p) else {}
+    # 새 데이터에 정답(타겟)이 있으면 성능도 계산 (1 / 1.0 / '1'을 같게 비교)
+    if target in df.columns:
+        from sklearn import metrics
+
+        if task == "classification":
+            truth = df[target].map(canon)
+            m = valid & truth.notna()
+            if m.any():
+                summary["score"] = {"accuracy": float((truth[m] == out.loc[m, pred_col].map(canon)).mean())}
+        else:
+            truth = pd.to_numeric(df[target], errors="coerce")
+            m = valid & truth.notna()
+            if m.any():
+                pr = pd.to_numeric(out.loc[m, pred_col])
+                summary["score"] = {"rmse": float(metrics.root_mean_squared_error(truth[m], pr)),
+                                    "r2": float(metrics.r2_score(truth[m], pr)) if m.sum() > 1 else None}
+        if "score" in summary:
+            summary["score"]["n"] = int(m.sum())
+    return out, summary
+
+
+def main(argv):
+    if len(argv) < 3:
+        print(__doc__)
+        return 2
+    model_path, data_path = argv[1], argv[2]
+    out_path = argv[3] if len(argv) > 3 else os.path.splitext(data_path)[0] + "_예측.csv"
+    bundle = joblib.load(model_path)
+    if not isinstance(bundle, dict) or bundle.get("hermes_model") != 1:
+        raise ValueError("헤르메스 모델 파일이 아닙니다.")
+    df = read_csv(data_path, os.environ.get("HERMES_ENCODING"), os.environ.get("HERMES_SEP"))
+    print(f"[진행 30%] 새 데이터 {len(df):,}행으로 예측합니다", flush=True)
+    out, summary = predict(bundle, df)
+    out.to_csv(out_path, index=False, encoding="utf-8-sig")  # 엑셀에서 한글이 깨지지 않도록
+    print(f"[진행 90%] 예측 완료: {out_path}", flush=True)
+    for w in summary["warnings"]:
+        print("주의:", w)
+    if os.environ.get("HERMES_RESULT"):
+        new_cols = [c for c in out.columns if c not in set(df.columns)]
+        head = out.loc[:, new_cols + list(df.columns[:40])].head(50)  # 미리보기: 예측 열 + 원래 열 앞 40개, 50행
+        preview = head.astype(object).where(head.notna(), None)
+        summary["columns"] = [str(c) for c in head.columns]
+        summary["preview"] = preview.values.tolist()
+        with open(os.environ["HERMES_RESULT"], "w", encoding="utf-8") as f:
+            json.dump(summary, f, ensure_ascii=False, default=str)
+    else:
+        print(json.dumps({k: v for k, v in summary.items() if k != "warnings"}, ensure_ascii=False, default=str, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

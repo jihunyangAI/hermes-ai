@@ -20,3 +20,39 @@ if os.environ.get("HERMES_RESULT"):
         f.write("\n".join(f"{i + 1} {k}" for i, k in cv_fold.items()) + "\n")  # 행 번호, 검증 조각 번호
 {% endif %}
 {% endif %}
+{% if algo.template in ("ml", "glm") %}
+
+# 학습된 모델 저장 -- 헤르메스의 [모델 저장]·[예측하기]에 쓰입니다 (직접 실행하면 이 폴더에 hermes_model.joblib로 저장)
+_model_file = os.path.join(os.path.dirname(os.environ["HERMES_RESULT"]), "model.joblib") if os.environ.get("HERMES_RESULT") \
+    else "hermes_model.joblib"
+try:
+    import joblib
+
+{% if algo.template == "glm" %}
+    model.remove_data()  # 학습 데이터 사본은 빼고 계수·통계만 저장
+{% endif %}
+    joblib.dump({
+        "hermes_model": 1,
+        "kind": {{ "sklearn"|py if algo.template == "ml" else "statsmodels"|py }},
+        "algorithm_id": {{ algo.id|py }}, "algorithm": {{ algo.name|py }}, "task": {{ task|py }},
+        "target": TARGET, "features": FEATURES,
+{% if algo.template == "ml" %}
+        "num_cols": num_cols, "cat_cols": cat_cols,
+{% else %}
+        "num_cols": [c for c in FEATURES if pd.api.types.is_numeric_dtype(df[c]) or pd.api.types.is_bool_dtype(df[c])],
+        "design_columns": [str(c) for c in X_train.columns],
+{% if algo.id == "logit" %}
+        "threshold": THRESHOLD,
+{% endif %}
+{% endif %}
+        "classes": {{ "classes" if (is_clf or algo.id == "logit") else "None" }},
+        "metrics": result["metrics"], "n_train": len(X_train), "versions": result["versions"],
+        "created": {{ created|py }},
+        "model": model,
+    }, _model_file + ".tmp", compress=3)
+    os.replace(_model_file + ".tmp", _model_file)  # 다 쓴 뒤에만 이름을 바꿔, 반쯤 쓴 파일이 남지 않게
+except Exception as e:  # noqa: BLE001 -- 모델 저장이 실패해도 실험 결과는 남긴다
+    print("모델 파일 저장 실패:", e)
+    if os.path.exists(_model_file + ".tmp"):
+        os.remove(_model_file + ".tmp")
+{% endif %}

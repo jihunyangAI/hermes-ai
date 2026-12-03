@@ -766,3 +766,104 @@ def test_assistant_model_select_and_session_switch(monkeypatch, tmp_path):
     assert "--resume" not in log2["argv"]
     client.post("/api/assistant/model", json={"provider": "claude", "model": "sonnet"})
     assistant._status_cache = None
+
+
+def _predict(exp_id, frame, name="new.csv"):
+    import io
+
+    buf = io.BytesIO(frame.to_csv(index=False).encode("utf-8"))
+    return client.post(f"/api/experiments/{exp_id}/predict", files={"file": (name, buf, "text/csv")})
+
+
+@pytest.mark.parametrize("algo,hp", [("random_forest", FAST), ("logit", {"link": "logit"})])
+def test_model_export_and_predict_classification(algo, hp):
+    import zipfile
+
+    import pandas as pd
+
+    from app import datasets
+
+    ds = _load("titanic")
+    exp = client.post("/api/experiments", json={"dataset_id": ds, "algorithm_id": algo, "target": "survived",
+                                                "features": TITANIC, "hyperparams": hp}).json()
+    assert exp["status"] == "success" and exp["has_model"] is True
+    # 모델 저장: zip 안에 모델·예측 스크립트·설명서
+    path = client.post(f"/api/experiments/{exp['id']}/model/export").json()["path"]
+    with zipfile.ZipFile(path) as z:
+        assert {"model.joblib", "predict.py", "README.txt", "model_info.json"} <= set(z.namelist())
+    # 예측: 타겟 없는 새 데이터 (+ 일부 행은 결측)
+    df = datasets.read_dataset(store.get_dataset(ds)).head(40).copy()
+    new = df.drop(columns=["survived"])
+    r = _predict(exp["id"], new)
+    assert r.status_code == 200, r.text
+    out = r.json()
+    assert out["n_rows"] == 40 and out["pred_column"] == "예측_survived"
+    assert "예측_survived" in out["columns"] and "확률_1" in out["columns"]
+    assert sum(out["distribution"].values()) == out["n_predicted"] and "score" not in out
+    saved = pd.read_csv(out["path"], encoding="utf-8-sig", dtype=str)
+    assert len(saved) == 40 and set(saved["예측_survived"].dropna().astype(str)) <= {"0", "1"}
+    # 정답 열이 있으면 성능도 계산
+    scored = _predict(exp["id"], df).json()
+    assert 0.5 < scored["score"]["accuracy"] <= 1 and scored["score"]["n"] > 0
+    # 필요한 열이 빠진 데이터
+    r = _predict(exp["id"], new.drop(columns=["fare"]))
+    if algo == "logit":
+        assert r.status_code == 400 and "fare" in r.json()["detail"]
+    else:
+        assert r.status_code == 200 and any("fare" in w for w in r.json()["warnings"])
+
+
+def test_model_predict_regression_and_no_model():
+    from app import datasets
+
+    ds = _load("mtcars")
+    exp = client.post("/api/experiments", json={"dataset_id": ds, "algorithm_id": "ols", "target": "mpg",
+                                                "features": ["wt", "hp", "cyl"]}).json()
+    assert exp["has_model"]
+    df = datasets.read_dataset(store.get_dataset(ds))
+    out = _predict(exp["id"], df).json()
+    assert out["stats"]["min"] > 0 and out["score"]["r2"] > 0.5
+    exp2 = client.post("/api/experiments", json={"dataset_id": ds, "algorithm_id": "anova", "target": "mpg", "group": "cyl"}).json()
+    assert exp2["has_model"] is False
+    r = client.post(f"/api/experiments/{exp2['id']}/model/export")
+    assert r.status_code == 400 and "모델" in r.json()["detail"]
+    assert client.post("/api/open-folder", json={"path": r"C:\Windows"}).status_code == 400
+
+
+def test_predict_script_edge_cases():
+    """예측 스크립트 단위 시험: 참/거짓 범주, 학습 분할에 없던 클래스, 정답 열 자료형 차이."""
+    import numpy as np
+    import pandas as pd
+    from sklearn.compose import ColumnTransformer
+    from sklearn.impute import SimpleImputer
+    from sklearn.linear_model import LogisticRegression
+    from sklearn.pipeline import Pipeline
+    from sklearn.preprocessing import OneHotEncoder
+
+    from app import predict_script as ps
+
+    # 학습: flag는 빈칸이 섞여 object(True/False) → 범주형, 클래스 'c'는 학습 분할에 없음
+    train = pd.DataFrame({"x": np.arange(40.0), "flag": [True, False, None, True] * 10})
+    y = np.array([0, 1] * 20)
+    classes = ["a", "b", "c"]
+    pre = ColumnTransformer([("num", SimpleImputer(strategy="median"), ["x"]),
+                             ("cat", Pipeline([("impute", SimpleImputer(strategy="most_frequent")),
+                                               ("onehot", OneHotEncoder(handle_unknown="ignore"))]), ["flag"])])
+    model = Pipeline([("preprocess", pre), ("model", LogisticRegression())]).fit(train.astype({"flag": object}), y)
+    bundle = {"hermes_model": 1, "kind": "sklearn", "task": "classification", "target": "label", "features": ["x", "flag"],
+              "num_cols": ["x"], "cat_cols": ["flag"], "classes": classes, "model": model}
+    new = pd.DataFrame({"x": [1.0, 2.0, 3.0], "flag": [True, False, True], "label": ["a", "b", "a"]})  # 빈칸 없는 bool
+    X, warns = ps.prepare(bundle, new)
+    assert list(X["flag"]) == [True, False, True] and not any("flag" in w for w in warns)
+    out, summary = ps.predict(bundle, new)
+    assert {"확률_a", "확률_b"} <= set(out.columns) and "확률_c" not in out.columns
+    assert any("c" in w and "예측되지" in w for w in summary["warnings"])
+    assert summary["score"]["n"] == 3
+    # 처음 보는 범주는 경고
+    _, warns = ps.prepare(bundle, pd.DataFrame({"x": [1.0], "flag": ["maybe"]}))
+    assert any("학습 때 없던 값" in w for w in warns)
+    # 정답 비교: 1 / 1.0 / '1' 같게
+    assert ps.canon(1) == ps.canon(1.0) == ps.canon("1.0") == "1" and ps.canon("TRUE") == ps.canon(True) == "True"
+    # 같은 이름 열이 이미 있으면 번호를 붙인다
+    again, _ = ps.predict(bundle, out.drop(columns=["label"]))
+    assert "예측_label_2" in again.columns

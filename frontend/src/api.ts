@@ -171,6 +171,7 @@ export interface Experiment {
   runtime_sec: number
   created_at: string
   saved_files?: { python: string; r: string; data_python?: string } // 실행 직후 응답에만 포함
+  has_model?: boolean // 학습된 모델 파일이 있어 [모델 저장]·[예측하기]를 쓸 수 있음
   r_run?: RRun | null
   tuning?: Tuning | null
 }
@@ -253,6 +254,23 @@ export interface ExperimentSpec {
   cv_folds: number
 }
 
+export interface Prediction {
+  n_rows: number
+  n_predicted: number
+  pred_column: string
+  task: Task
+  target: string
+  warnings: string[]
+  distribution?: Record<string, number>
+  stats?: { mean: number; min: number; max: number }
+  score?: { accuracy?: number; rmse?: number; r2?: number | null; n: number }
+  columns: string[]
+  preview: (string | number | boolean | null)[][]
+  path: string
+  file_name: string
+  runtime_sec: number
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`/api${path}`, init)
   if (!res.ok) {
@@ -292,6 +310,13 @@ export const api = {
   experiments: (datasetId: string) => request<ExperimentSummary[]>(`/experiments?dataset_id=${encodeURIComponent(datasetId)}`),
   experiment: (id: number) => request<Experiment>(`/experiments/${id}`),
   codeUrl: (id: number, lang: 'python' | 'r') => `/api/experiments/${id}/code/${lang}`,
+  exportModel: (id: number) => request<{ path: string }>(`/experiments/${id}/model/export`, { method: 'POST' }),
+  predict: (id: number, file: File) => {
+    const fd = new FormData()
+    fd.append('file', file)
+    return request<Prediction>(`/experiments/${id}/predict`, { method: 'POST', body: fd })
+  },
+  openPath: (path: string) => request<{ ok: boolean }>('/open-folder', json({ path })),
   settings: () => request<Settings>('/settings'),
   saveSettings: (s: { source_dir: string | null; save_csv: boolean }) =>
     request<Settings>('/settings', { ...json(s), method: 'PUT' }),

@@ -510,3 +510,22 @@ select:focus, input:focus { outline: 2px solid var(--brand-soft); border-color: 
 .mp-foot { margin: 10px 0 0; font-size: 10.5px; color: var(--muted); line-height: 1.5; }
 .msg-model { margin-top: 6px; font-size: 10.5px; color: #a08a55; text-align: right; }
 .chat-note { font-size: 11px; color: #6b5a2a; background: #fff8e6; border: 1px dashed #f0d9a6; border-radius: 6px; padding: 4px 8px; }
+
+/* 모델 저장 · 예측 */
+.model-box { margin-top: 14px; border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; background: #fbfbff; }
+.model-box.muted-box { background: #f7f7f9; }
+.model-box.muted-box p { margin: 6px 0 0; font-size: 12px; }
+.mb-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; font-size: 13px; }
+.mb-head .muted { font-size: 11.5px; }
+.mb-btns { display: flex; gap: 8px; margin-top: 10px; }
+.mb-help { font-size: 11.5px; margin: 8px 0 0; line-height: 1.5; }
+.mb-saved { font-size: 12px; margin: 8px 0 0; }
+.mb-saved code { background: #eef0fb; padding: 1px 5px; border-radius: 4px; }
+.pred-result { margin-top: 12px; border-top: 1px dashed var(--line); padding-top: 10px; }
+.pred-head { font-size: 12.5px; }
+.pred-score { color: #1f7a3d; font-weight: 600; }
+.warn-line { font-size: 11.5px; color: #8a5a00; margin-top: 4px; }
+.pred-table { overflow: auto; max-height: 340px; margin-top: 8px; border: 1px solid var(--line); border-radius: 8px; }
+.pred-table table { margin: 0; font-size: 11.5px; white-space: nowrap; }
+.pred-table th { position: sticky; top: 0; background: #f1f2fa; }
+.pred-col { background: #eef6ff; font-weight: 600; }

@@ -71,6 +71,24 @@ def session():
             _session.update(active=False, cancelled=False)
 
 
+class Busy(Exception):
+    pass
+
+
+@contextmanager
+def exclusive():
+    """다른 실행이 없을 때만 시작한다 (확인과 점유를 한 번에). 실행 중이면 Busy."""
+    with _lock:
+        if _session["active"] or (_current["proc"] is not None and _current["proc"].poll() is None):
+            raise Busy
+        _session.update(active=True, cancelled=False)
+    try:
+        yield
+    finally:
+        with _lock:
+            _session.update(active=False, cancelled=False)
+
+
 def session_cancelled() -> bool:
     with _lock:
         return _session["cancelled"]

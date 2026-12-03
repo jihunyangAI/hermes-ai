@@ -4,6 +4,7 @@ import type { Chat } from '../useChat'
 import { METRIC_LABEL, api, fmt } from '../api'
 import { highlight } from '../highlight'
 import { ChatPanel } from './ChatPanel'
+import { ModelPredict } from './ModelPredict'
 import { RCompareView } from './RCompareView'
 import { RunProgress } from './RunProgress'
 
@@ -71,6 +72,7 @@ export function ResultPanel(p: Props) {
         />
         {p.running && p.tab !== 'chat' && <RunProgress label={p.tuning ? '헤르메스가 하이퍼파라미터를 탐색하고 있습니다 (끝나면 최적값으로 실험을 실행합니다)' : '헤르메스가 실험 중입니다'} />}
         {!p.running && p.tab === 'summary' && <Summary exp={exp} />}
+        {!p.running && p.tab === 'summary' && exp && !p.stale && <ModelPredict key={exp.id} exp={exp} running={p.running} onNotify={p.onNotify} />}
         {!p.running && (p.tab === 'python' || p.tab === 'r') && (
           <CodeView lang={p.tab} code={code?.[p.tab] ?? null} expId={showPreview ? undefined : exp?.id} error={showPreview ? p.previewError : null} isPreview={showPreview} />
         )}

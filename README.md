@@ -46,6 +46,7 @@ npm run build    :: 설치 파일 → desktop\src-tauri\target\release\bundle\ns
 | 하이퍼파라미터 자동 탐색 | 머신러닝 모델에서 [🎯 자동 탐색] → 후보 조합을 학습 데이터 교차검증으로 비교하고 최적값으로 실행 (테스트 데이터는 탐색에 쓰지 않음) |
 | 헤르메스와 대화 | PC에 로그인된 AI CLI로 답변 — API 키 불필요. 맨 위 🤖에서 **Claude Code**(Sonnet/Opus/Haiku) · **ChatGPT**(Codex CLI, `npm i -g @openai/codex` + `codex login`) · **Gemini**(Antigravity CLI `agy`, `winget install Google.AntigravityCLI` + Google 로그인 — 개인 계정의 Gemini CLI 로그인은 Google이 지원 종료) 중 선택. 모든 AI는 웹 검색만 쓰고 파일 읽기·명령 실행 도구는 꺼 둠. 결과 해설·질문, 웹 검색 레퍼런스(Kaggle·GitHub·논문), 설정 변경안 [적용]. 원본 행은 보내지 않음 |
 | 기록 | 실험마다 설정·결과·코드를 로컬 SQLite에 저장, 다시 불러오기 |
+| 모델 저장 · 예측 | 실행한 머신러닝·회귀 모델을 [💾 모델 저장] → `models\날짜\*.zip`(model.joblib + predict.py + 사용법). [🔮 새 데이터로 예측하기] → CSV를 올리면 예측값(분류는 클래스별 확률)을 붙인 `predictions\날짜\*_예측_expN.csv` 저장·미리보기. 새 데이터에 타겟 열이 있으면 성능도 계산. 통계 검정(t-검정·ANOVA 등)은 해당 없음 |
 
 실행한 소스 자동 저장: `python\날짜\알고리즘_데이터.py`, `R\날짜\알고리즘_데이터.R` (같은 날 재실행 시 `_2`, `_3`…). 기본 위치: `start.bat`은 프로젝트 폴더, 설치본은 `문서\Hermes`
 

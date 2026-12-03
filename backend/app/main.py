@@ -14,7 +14,7 @@ from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import assistant, codegen, datasets, hermes, providers, rcompare, runner, settings, sources, store
+from . import assistant, codegen, datasets, hermes, modelio, providers, rcompare, runner, settings, sources, store
 from .config import EXPERIMENTS_DIR, FRONTEND_DIST, MAX_UPLOAD_MB
 from .registry import SpecError, get_algorithm, load_registry
 
@@ -107,9 +107,12 @@ def preview_code(payload: dict):
 
 @app.post("/api/experiments")
 def run_experiment(payload: dict):
-    if runner.busy():
-        raise HTTPException(409, "다른 실행이 진행 중입니다. 끝난 뒤 다시 시도하세요.")
-    return _run_and_store(codegen.build_spec(payload))
+    spec = codegen.build_spec(payload)
+    try:
+        with runner.exclusive():
+            return _run_and_store(spec)
+    except runner.Busy:
+        raise HTTPException(409, "다른 실행이 진행 중입니다. 끝난 뒤 다시 시도하세요.") from None
 
 
 @app.post("/api/experiments/tune")
@@ -166,6 +169,7 @@ def _run_and_store(spec: codegen.Spec, tuning: dict | None = None) -> dict:
     shutil.rmtree(final_dir, ignore_errors=True)
     workdir.rename(final_dir)
     exp = store.get_experiment(exp_id)
+    exp["has_model"] = modelio.has_model(exp_id)
     exp["saved_files"] = sources.save(spec.algo["id"], spec.dataset, code, Path(spec.dataset["path"]))
     return exp
 
@@ -224,6 +228,7 @@ def get_experiment(exp_id: int):
         raise HTTPException(404, "실험을 찾을 수 없습니다.")
     if exp["status"] == "success" and exp["result"] and (exp["hermes"] or {}).get("v") != hermes.VERSION:
         _refresh_commentary(exp)
+    exp["has_model"] = modelio.has_model(exp_id)
     return exp
 
 
@@ -241,6 +246,51 @@ def _refresh_commentary(exp: dict) -> None:
         log.exception("실험 %s 해설 재생성 실패", exp["id"])
         exp["hermes"] = {**(exp["hermes"] or {"points": [], "suggestions": []}), "v": hermes.VERSION}
     store.set_hermes(exp["id"], exp["hermes"])
+
+
+# ------------------------------------------------------------------ 모델 저장 · 예측
+@app.post("/api/experiments/{exp_id}/model/export")
+def export_model(exp_id: int):
+    """학습된 모델(+예측 스크립트·설명서)을 zip으로 소스 폴더\\models에 저장."""
+    exp = get_experiment(exp_id)
+    ds = store.get_dataset(exp["dataset_id"])
+    return {"path": modelio.export(exp, ds)}
+
+
+@app.post("/api/experiments/{exp_id}/predict")
+async def predict_new(exp_id: int, file: UploadFile = File(...)):
+    """새 CSV를 올리면 이 실험의 모델로 예측해 결과 CSV를 저장하고 미리보기를 돌려준다."""
+    exp = get_experiment(exp_id)
+    if not (file.filename or "").lower().endswith((".csv", ".tsv", ".txt")):
+        raise HTTPException(400, "CSV 파일만 올릴 수 있습니다.")
+    try:
+        with runner.exclusive():  # 예측하는 동안 실험 실행·다른 예측은 막는다
+            return await _predict_upload(exp, file)
+    except runner.Busy:
+        raise HTTPException(409, "다른 실행이 진행 중입니다. 끝난 뒤 다시 시도하세요.") from None
+
+
+async def _predict_upload(exp: dict, file: UploadFile) -> dict:
+    with tempfile.NamedTemporaryFile(delete=False, suffix=".csv") as tmp:
+        tmp_path = Path(tmp.name)
+    try:
+        size = 0
+        with tmp_path.open("wb") as out:
+            while chunk := await file.read(1 << 20):
+                size += len(chunk)
+                if size > MAX_UPLOAD_MB << 20:
+                    raise HTTPException(400, f"파일이 너무 큽니다 (최대 {MAX_UPLOAD_MB}MB).")
+                out.write(chunk)
+        enc, sep = datasets.sniff(tmp_path)
+        return await asyncio.to_thread(modelio.predict, exp, tmp_path, file.filename or "data.csv", enc, sep)
+    finally:
+        tmp_path.unlink(missing_ok=True)
+
+
+@app.post("/api/open-folder")
+def open_folder(payload: dict):
+    modelio.open_folder(str(payload.get("path") or ""))
+    return {"ok": True}
 
 
 @app.get("/api/experiments/{exp_id}/code/{lang}")
