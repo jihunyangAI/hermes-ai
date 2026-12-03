@@ -967,3 +967,6 @@ hermes/
 - [x] 모델 저장·예측: 실험 실행 때 model.joblib 저장(sklearn 파이프라인 / statsmodels), zip 내보내기, 새 CSV 예측(자식 프로세스, 결과 CSV·미리보기·정답 있으면 성능)
 - [x] 코드 탭 [▶ 콘솔에서 실행]: Python(`python -i`) / R(Rterm + .First에서 source) 새 콘솔 창, 실험 폴더의 console_python·console_r에 코드·데이터 사본
 - [x] R 탭 [RStudio로 열기]: 실험 폴더 hermes_expN_R을 .Rproj로 열고 .Rprofile 훅(rstudio.sessionInit)으로 experiment.R을 편집기에 표시
+- [x] 다른 웹사이트발 변경 요청 차단 (SameOriginGuard: Origin·Sec-Fetch-Site)
+- [x] 실험 기록 목록 날짜별 묶음 + 시각
+- [x] 결과 요약 아래 [헤르메스에게 더 묻기] (추천 질문 + 직접 입력 → 대화 탭)

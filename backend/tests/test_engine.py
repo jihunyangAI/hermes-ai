@@ -925,3 +925,42 @@ def test_open_rstudio(monkeypatch, tmp_path):
     assert cmd == [str(fake), str(proj)] and kw["cwd"] == folder and proj.suffix == ".Rproj"
     assert (folder / "experiment.R").read_text(encoding="utf-8") == exp["code_r"]
     assert (folder / "titanic.csv").exists() and "navigateToFile" in (folder / ".Rprofile").read_text(encoding="ascii")
+
+
+def test_cross_site_requests_blocked():
+    """다른 웹사이트에서 보낸 변경 요청(POST 등)은 403. 헤르메스 화면·출처 없는 요청·조회는 통과."""
+    url = "/api/experiments/999999/console/python"
+    for headers in ({"Origin": "https://evil.example"}, {"Origin": "null"}, {"Sec-Fetch-Site": "cross-site"},
+                    {"Origin": "http://127.0.0.1.evil.example:8765"}, {"Origin": "http://["},
+                    {"Origin": "http://127.0.0.1:8888", "Host": "127.0.0.1:8765"},  # 같은 PC의 다른 로컬 서버(Jupyter 등)
+                    {"Sec-Fetch-Site": "same-site"}, {"Origin": "http://testserver", "Sec-Fetch-Site": "cross-site"}):
+        r = client.post(url, headers=headers)
+        assert r.status_code == 403, headers
+        assert "다른 웹사이트" in r.json()["detail"]
+    for headers in ({}, {"Origin": "http://testserver", "Sec-Fetch-Site": "same-origin"},
+                    {"Origin": "http://127.0.0.1:51234", "Host": "127.0.0.1:51234"},  # 설치판 화면
+                    {"Origin": "http://127.0.0.1:5173", "Host": "127.0.0.1:5173"}):  # 개발용 vite 프록시
+        assert client.post(url, headers=headers).status_code == 404, headers  # 통과 후 '없는 실험'
+    assert client.get("/api/health", headers={"Origin": "https://evil.example"}).status_code == 200
+
+
+def test_open_rstudio_keeps_edits_and_user_profile(monkeypatch, tmp_path):
+    """RStudio에서 고친 experiment.R은 다시 열어도 보존, 사용자 R_PROFILE_USER는 프로젝트 .Rprofile이 읽는다."""
+    from app import console
+
+    ds = _load("titanic")
+    exp = client.post("/api/experiments", json={"dataset_id": ds, "algorithm_id": "decision_tree", "target": "survived",
+                                                "features": TITANIC, "hyperparams": {"max_depth": 2}}).json()
+    monkeypatch.setattr(console.subprocess, "Popen", lambda cmd, **kw: None)
+    monkeypatch.setattr(console, "find_rstudio", lambda: str(tmp_path / "rstudio.exe"))
+    monkeypatch.setenv("R_PROFILE_USER", r"C:\내 설정\my.Rprofile")
+    r = client.post(f"/api/experiments/{exp['id']}/rstudio").json()
+    folder = Path(r["folder"])
+    assert r["kept_edits"] is False
+    prof = (folder / ".Rprofile").read_text(encoding="ascii")
+    assert f'p <- "{console._r_str(r"C:\내 설정\my.Rprofile")}"' in prof and "{user_profile}" not in prof and prof.isascii()
+    (folder / "experiment.R").write_text("# 내가 고친 코드\n", encoding="utf-8")
+    r = client.post(f"/api/experiments/{exp['id']}/rstudio").json()
+    assert r["kept_edits"] is True
+    assert (folder / "experiment.R").read_text(encoding="utf-8") == "# 내가 고친 코드\n"
+    assert not list(folder.glob("*.tmp"))

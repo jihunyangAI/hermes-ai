@@ -314,6 +314,13 @@ export default function App() {
     }
     return true
   }
+  const askAboutResult = (question: string) => {
+    if (!experiment) return
+    setResTab('chat')
+    if (chat.busy) { notify('헤르메스가 답변 중입니다. 답변이 끝난 뒤 다시 눌러 주세요.'); return }
+    const note = stale ? ' (참고: 이 실험 뒤에 화면의 설정을 바꿨고 아직 실행하지 않았음. 답은 이 실험 결과 기준으로, 설정 변경 제안은 지금 화면 설정에 적용된다는 점을 감안해 줘)' : ''
+    chat.send(`[실험 #${experiment.id} · ${algoName(experiment.algorithm_id)}] ${question}${note}`)
+  }
   const askReferences = () => {
     setResTab('chat')
     if (chat.busy) { notify('헤르메스가 답변 중입니다. 답변이 끝난 뒤 다시 눌러 주세요.'); return }
@@ -348,8 +355,12 @@ export default function App() {
           {history.length > 0 && (
             <select value={experiment?.id ?? ''} onChange={(e) => e.target.value && pickExperiment(+e.target.value)}>
               <option value="">실험 기록 ({history.length})</option>
-              {history.map((h) => (
-                <option key={h.id} value={h.id}>#{h.id} {algoName(h.algorithm_id)} · {h.target}{h.tuned ? ' · 🎯탐색' : ''} {h.status === 'error' ? '· 실패' : ''}</option>
+              {groupByDay(history).map(([day, items]) => (
+                <optgroup key={day} label={day}>
+                  {items.map((h) => (
+                    <option key={h.id} value={h.id}>{h.created_at.slice(11, 16)} · #{h.id} {algoName(h.algorithm_id)} · {h.target}{h.tuned ? ' · 🎯탐색' : ''} {h.status === 'error' ? '· 실패' : ''}</option>
+                  ))}
+                </optgroup>
               ))}
             </select>
           )}
@@ -393,7 +404,7 @@ export default function App() {
           experiment={experiment} stale={stale} preview={preview} previewError={previewError} warnings={warnings}
           algo={algo} running={running} tab={resTab} onTab={setResTab}
           datasetId={payload?.profile.dataset.id ?? null} chat={chat} algoName={algoName}
-          onApply={applyAction} onScenario={applyScenario} onAskReferences={askReferences}
+          onApply={applyAction} onScenario={applyScenario} onAskReferences={askReferences} onAskResult={askAboutResult}
           onRRun={onRRun} onNotify={notify} tuning={tuning}
         />
       </main>
@@ -402,4 +413,29 @@ export default function App() {
       {toast && <div className="toast" onClick={() => setToast(null)}>{toast}</div>}
     </div>
   )
+}
+
+
+/** 실험 기록을 날짜별로 묶는다 (created_at은 이 PC의 현지 시각 'YYYY-MM-DDTHH:MM:SS'). 최신순 유지 */
+function groupByDay<T extends { created_at: string }>(items: T[]): [string, T[]][] {
+  const ymd = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+  const now = new Date()
+  const today = ymd(now)
+  const yesterday = ymd(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1))
+  const label = (day: string) => {
+    const [y, m, d] = day.split('-').map(Number)
+    const wd = '일월화수목금토'[new Date(y, m - 1, d).getDay()]
+    const md = `${m}월 ${d}일 (${wd})`
+    if (day === today) return `오늘 · ${md}`
+    if (day === yesterday) return `어제 · ${md}`
+    return y === now.getFullYear() ? md : `${y}년 ${md}`
+  }
+  const groups = new Map<string, T[]>()
+  for (const it of items) {
+    const key = label(it.created_at.slice(0, 10))
+    const g = groups.get(key)
+    if (g) g.push(it)
+    else groups.set(key, [it])
+  }
+  return [...groups]
 }

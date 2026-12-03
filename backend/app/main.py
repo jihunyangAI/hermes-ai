@@ -20,6 +20,39 @@ from .registry import SpecError, get_algorithm, load_registry
 
 log = logging.getLogger("hermes")
 app = FastAPI(title="Hermes Engine", version="0.1.0")
+_SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
+
+
+class SameOriginGuard:
+    """다른 웹사이트가 사용자 브라우저를 통해 엔진의 변경 요청(실행·콘솔 열기·삭제 등)을 보내지 못하게 한다.
+
+    본문 없는 POST나 폼 전송은 CORS 사전 확인 없이 바로 도착하므로, 출처 헤더를 보고 막는다.
+    출처(Origin)가 지금 접속한 주소(Host)와 스킴·호스트·포트까지 똑같을 때만 통과한다 —
+    같은 PC의 다른 로컬 서버(Jupyter 등 127.0.0.1의 다른 포트)에서 띄운 페이지도 막는다.
+    출처 헤더가 없는 요청(브라우저가 아닌 도구·테스트)은 통과.
+    """
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and scope["method"] not in _SAFE_METHODS and scope["path"].startswith("/api/"):
+            h = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope["headers"]}
+            origin = h.get("origin", "")
+            bad = h.get("sec-fetch-site", "same-origin") not in ("same-origin", "none")
+            if origin and origin.rstrip("/").lower() != f"http://{h.get('host', '')}".lower():
+                bad = True
+            if bad:
+                log.warning("다른 출처의 요청 차단: %s %s (origin=%s)", scope["method"], scope["path"], origin or "-")
+                body = json.dumps({"detail": "다른 웹사이트에서 온 요청은 받지 않습니다."}, ensure_ascii=False).encode()
+                await send({"type": "http.response.start", "status": 403,
+                            "headers": [(b"content-type", b"application/json; charset=utf-8"), (b"content-length", str(len(body)).encode())]})
+                await send({"type": "http.response.body", "body": body})
+                return
+        await self.app(scope, receive, send)
+
+
+app.add_middleware(SameOriginGuard)
 # 127.0.0.1 전용 엔진: 다른 호스트 이름으로 들어온 요청(DNS 리바인딩)은 거부한다
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"])
 store.init_db()
