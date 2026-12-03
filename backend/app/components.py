@@ -24,7 +24,7 @@ COMPONENTS = {
     },
 }
 
-_lock = threading.Lock()
+_lock = threading.RLock()  # installed()가 잠금 안에서도 불리므로 재진입 가능해야 함
 _jobs: dict[str, dict] = {}
 
 

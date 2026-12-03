@@ -1120,3 +1120,21 @@ def test_torch_mlp_default_small_data_learns():
                                                 "features": IRIS}).json()
     assert exp["status"] == "success", exp["error"]
     assert exp["result"]["metrics"]["accuracy"] >= 0.9, exp["result"]["metrics"]
+
+
+def test_component_install_no_deadlock():
+    """설치 요청·상태 조회가 서로 잠금을 기다리며 멈추지 않아야 한다 (installed()를 바꿔치기하지 않고)."""
+    import threading
+
+    from app import components
+
+    out = {}
+    t = threading.Thread(target=lambda: out.update(r=client.post("/api/components/torch/install").json(),
+                                                   s=client.get("/api/components").json()), daemon=True)
+    t.start()
+    t.join(20)
+    assert not t.is_alive(), "구성요소 API가 멈췄습니다 (교착 상태)"
+    assert "torch" in out["s"]
+    if out["r"].get("started"):  # torch가 없는 환경이면 실제 설치가 시작되므로 테스트에서는 결과만 확인
+        with components._lock:
+            components._jobs.pop("torch", None)
