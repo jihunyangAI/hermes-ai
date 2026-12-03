@@ -5,7 +5,9 @@ import { DataPanel } from './components/DataPanel'
 import { ModelPanel } from './components/ModelPanel'
 import { ResultPanel } from './components/ResultPanel'
 import { SettingsDialog } from './components/SettingsDialog'
+import { ChatPanel } from './components/ChatPanel'
 import { VizPanel } from './components/VizPanel'
+import { latestAdvice, useChat } from './useChat'
 import './index.css'
 
 type HPValue = number | string | boolean
@@ -45,7 +47,6 @@ export default function App() {
   const [vizTab, setVizTab] = useState<VizTab>('data')
   const [resTab, setResTab] = useState<ResTab>('summary')
   const [showSettings, setShowSettings] = useState(false)
-  const [chatRequest, setChatRequest] = useState<{ text: string; nonce: number } | null>(null)
 
   const datasetRef = useRef<string | null>(null) // 현재 데이터셋 (늦게 도착한 응답 무시용)
   const previewSeq = useRef(0)
@@ -134,7 +135,14 @@ export default function App() {
 
   const availability = (a: Algorithm): string | null => {
     if (!payload || !targetCol) return null
-    if (a.input_mode === 'group') return targetCol.kind === 'numeric' ? null : '수치형 타겟 필요'
+    if (a.input_mode === 'group') {
+      if (targetCol.kind !== 'numeric') return '수치형 타겟 필요'
+      const [lo, hi] = a.group_levels ?? [2, 2]
+      if (!cols.some((c) => c.name !== target && c.unique >= lo && c.unique <= hi)) {
+        return lo === hi ? `수준이 ${lo}개인 그룹 변수 없음` : `수준이 ${lo}~${hi}개인 그룹 변수 없음`
+      }
+      return null
+    }
     if (!a.tasks.includes(task)) return `${TASK_LABEL[task]}에는 사용 불가`
     if (a.binary_only && targetCol.unique !== 2) return '클래스 2개인 타겟 전용'
     return null
@@ -148,6 +156,8 @@ export default function App() {
       features: groupMode ? [] : features, group: groupMode ? group : null, hyperparams: hp, test_size: testSize, seed, cv_folds: cvFolds,
     }
   }, [payload, target, algo, effectiveTask, groupMode, features, group, hp, testSize, seed, cvFolds])
+  const chat = useChat(payload?.profile.dataset.id ?? null, experiment?.id ?? null, spec ?? {})
+  const advice = useMemo(() => latestAdvice(chat.msgs), [chat.msgs])
   const specKey = spec ? JSON.stringify(spec) : ''
   const stale = !!experiment && specKey !== expSpecKey
 
@@ -164,7 +174,7 @@ export default function App() {
   }, [specKey])
 
   // ---------------------------------------------------------- 실행
-  const run = useCallback(async () => {
+  const runSpec = useCallback(async (spec: ExperimentSpec | null) => {
     if (!spec || running) return
     setRunning(true)
     try {
@@ -185,7 +195,8 @@ export default function App() {
     } finally {
       setRunning(false)
     }
-  }, [spec, running, refreshHistory])
+  }, [running, refreshHistory])
+  const run = useCallback(() => runSpec(spec), [runSpec, spec])
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => { if (e.ctrlKey && e.key === 'Enter') run() }
@@ -238,14 +249,42 @@ export default function App() {
     }
     notify('헤르메스의 제안을 적용했습니다. ▶ 실행으로 결과를 확인하세요.')
   }
+  const applyScenario = (a: ChatAction, andRun: boolean): boolean => {
+    const al = allAlgos.find((x) => x.id === a.algorithm_id)
+    if (!al || !payload || !a.target) return false
+    if (andRun && running) { notify('다른 실험이 실행 중입니다. 끝난 뒤 다시 누르세요.'); return false }
+    const isGroup = al.input_mode === 'group'
+    const nextTask: Task = isGroup ? task : (a.task as Task) ?? task
+    const nextHp = { ...defaultsOf(al), ...(a.hyperparams ?? {}) }
+    const feats = isGroup ? features : a.features ?? []
+    setAlgoId(al.id)
+    setPartId(al.part)
+    setHp(nextHp)
+    setTarget(a.target)
+    if (!isGroup) setTask(nextTask)
+    setFeatures(feats)
+    setGroup(isGroup ? a.group ?? null : group)
+    setCvFolds(a.cv_folds ?? 0)
+    if (andRun) {
+      // 상태 반영을 기다리지 않고 같은 내용의 스펙으로 바로 실행 (키 순서는 spec useMemo와 동일)
+      runSpec({
+        dataset_id: payload.profile.dataset.id, algorithm_id: al.id, target: a.target, task: isGroup ? 'test' : nextTask,
+        features: isGroup ? [] : feats, group: isGroup ? a.group ?? null : null, hyperparams: nextHp,
+        test_size: testSize, seed, cv_folds: a.cv_folds ?? 0,
+      })
+    } else {
+      notify(`시나리오 '${a.title}' 설정을 적용했습니다. ▶ 실행으로 결과를 확인하세요.`)
+    }
+    return true
+  }
   const askReferences = () => {
     setResTab('chat')
-    setChatRequest({
-      nonce: Date.now(),
-      text: `이 실험과 비슷한 문제를 다룬 레퍼런스를 찾아줘. Kaggle(대회·노트북·데이터셋), GitHub 저장소, 논문을 각각 2~3개씩. `
+    if (chat.busy) { notify('헤르메스가 답변 중입니다. 답변이 끝난 뒤 다시 눌러 주세요.'); return }
+    chat.send(
+      `이 실험과 비슷한 문제를 다룬 레퍼런스를 찾아줘. Kaggle(대회·노트북·데이터셋), GitHub 저장소, 논문을 각각 2~3개씩. `
         + `각 자료마다 링크, 이 실험과의 관련성, 바로 시도해 볼 만한 아이디어(피처 엔지니어링·알고리즘·하이퍼파라미터 범위)를 정리하고, `
         + `적용할 만한 설정 변경이 있으면 제안해줘. 현재: ${algo?.name ?? ''}, 타겟 ${target}, ${TASK_LABEL[effectiveTask]}.`,
-    })
+    )
   }
   const canRun = !!spec && !previewError && !running
 
@@ -298,10 +337,14 @@ export default function App() {
           groupMode={groupMode} group={group} onGroup={setGroup}
           features={features} onFeatures={setFeatures}
           testSize={testSize} onTestSize={setTestSize} seed={seed} onSeed={setSeed} cvFolds={cvFolds} onCvFolds={setCvFolds} groupLevels={algo?.group_levels ?? [2, 2]}
+          goalChat={
+            <ChatPanel compact chat={chat} datasetReady={!!payload} algoName={algoName} onApply={applyAction}
+              onScenario={applyScenario} running={running} />
+          }
         />
         <ModelPanel
           parts={parts} partId={partId} onPart={setPartId} algoId={algoId} onAlgo={selectAlgo}
-          availability={availability} hp={hp} onHp={(k, v) => setHp((h) => ({ ...h, [k]: v }))}
+          availability={availability} advice={advice} hp={hp} onHp={(k, v) => setHp((h) => ({ ...h, [k]: v }))}
           onResetHp={() => algo && setHp(defaultsOf(algo))} task={effectiveTask}
         />
         <VizPanel
@@ -311,8 +354,8 @@ export default function App() {
         <ResultPanel
           experiment={experiment} stale={stale} preview={preview} previewError={previewError} warnings={warnings}
           algo={algo} running={running} tab={resTab} onTab={setResTab}
-          datasetId={payload?.profile.dataset.id ?? null} chatCurrent={spec ?? {}} algoName={algoName}
-          onApply={applyAction} chatRequest={chatRequest} onAskReferences={askReferences}
+          datasetId={payload?.profile.dataset.id ?? null} chat={chat} algoName={algoName}
+          onApply={applyAction} onScenario={applyScenario} onAskReferences={askReferences}
           onRRun={onRRun} onNotify={notify}
         />
       </main>

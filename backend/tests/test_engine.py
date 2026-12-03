@@ -317,6 +317,28 @@ def test_assistant_chat_stream_and_actions(monkeypatch, tmp_path):
     assert "Braund" not in log["prompt"] and '"male"' not in log["prompt"]
 
 
+def test_assistant_goal_scenarios(monkeypatch, tmp_path):
+    # 목표를 말하면 시나리오·모델 평가가 오고, 실행 전 검증을 통과한 시나리오만 남는다
+    ds = _load("titanic")
+    events, log = _chat(monkeypatch, tmp_path, mode="goal", dataset_id=ds, current={},
+                        message="생존 요인을 알고 싶고 예측도 하고 싶어")
+    done = events[-1]
+    assert done["type"] == "done" and "hermes-actions" not in done["text"]
+    scen = [a for a in done["actions"] if a["type"] == "scenario"]
+    assert [s["algorithm_id"] for s in scen] == ["logit", "random_forest", "mannwhitney"]
+    assert scen[0]["task"] == "classification" and scen[0]["cv_folds"] == 5 and scen[0]["features"] == ["pclass", "sex", "age"]
+    assert scen[2]["task"] == "test" and scen[2]["group"] == "survived" and scen[2]["features"] == []
+    adv = {a["algorithm_id"]: a["level"] for a in done["actions"] if a["type"] == "model_advice"}
+    assert adv == {"knn": "not_recommended", "logit": "recommended"}
+    assert '"group_levels"' in log["prompt"]  # 가설검정의 그룹 수준 범위를 Claude가 알 수 있게
+    # 시나리오 그대로 실행하면 성공해야 한다
+    s0 = scen[1]
+    exp = client.post("/api/experiments", json={"dataset_id": ds, "algorithm_id": s0["algorithm_id"], "target": s0["target"],
+                                                "task": s0["task"], "features": s0["features"], "hyperparams": s0["hyperparams"],
+                                                "cv_folds": s0["cv_folds"]}).json()
+    assert exp["status"] == "success" and exp["hyperparams"]["n_estimators"] == 100
+
+
 def test_assistant_auth_error_and_validation(monkeypatch, tmp_path):
     ds = _load("iris")
     events, _ = _chat(monkeypatch, tmp_path, mode="auth_error", dataset_id=ds, message="안녕")

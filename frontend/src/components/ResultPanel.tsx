@@ -1,5 +1,6 @@
 import { useState } from 'react'
-import type { Algorithm, ChatAction, ChatRequest, Experiment, ExperimentResult, RRun } from '../api'
+import type { Algorithm, ChatAction, Experiment, ExperimentResult, RRun } from '../api'
+import type { Chat } from '../useChat'
 import { METRIC_LABEL, api, fmt } from '../api'
 import { highlight } from '../highlight'
 import { ChatPanel } from './ChatPanel'
@@ -19,10 +20,10 @@ interface Props {
   tab: Tab
   onTab: (t: Tab) => void
   datasetId: string | null
-  chatCurrent: ChatRequest['current']
+  chat: Chat
   algoName: (id: string) => string
   onApply: (a: ChatAction) => void
-  chatRequest: { text: string; nonce: number } | null
+  onScenario: (a: ChatAction, run: boolean) => boolean
   onAskReferences: () => void
   onRRun: (expId: number, r: RRun) => void
   onNotify: (msg: string) => void
@@ -64,8 +65,8 @@ export function ResultPanel(p: Props) {
       <div className="result-body">
         {p.warnings.length > 0 && !p.running && p.tab !== 'chat' && <div className="warn-box">{p.warnings.map((w, i) => <div key={i}>⚠ {w}</div>)}</div>}
         <ChatPanel
-          key={p.datasetId ?? 'none'} datasetId={p.datasetId} experimentId={exp?.id ?? null}
-          current={p.chatCurrent} algoName={p.algoName} onApply={p.onApply} request={p.chatRequest} hidden={p.tab !== 'chat'}
+          chat={p.chat} datasetReady={!!p.datasetId} algoName={p.algoName} onApply={p.onApply} onScenario={p.onScenario}
+          running={p.running} hidden={p.tab !== 'chat'}
         />
         {p.running && p.tab !== 'chat' && <RunProgress label="헤르메스가 실험 중입니다" />}
         {!p.running && p.tab === 'summary' && <Summary exp={exp} />}

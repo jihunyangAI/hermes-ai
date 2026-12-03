@@ -32,6 +32,20 @@ answer = ("과적합 신호가 보입니다. **max_depth**를 낮춰 보세요.\
           ' {"type": "set_features", "features": ["sex", "pclass", "없는열"], "reason": "없는 열"},'
           ' {"type": "set_features", "features": ["sex", "pclass", "age"], "reason": "핵심 피처"}]\n'
           "```")
+if os.environ.get("FAKE_CLAUDE_MODE") == "goal":
+    answer = ("**목표 해석**: 생존 요인 해석 + 예측.\n\n"
+              "```hermes-actions\n" + json.dumps([
+                  {"type": "scenario", "title": "요인 해석", "algorithm_id": "logit", "target": "survived",
+                   "features": ["pclass", "sex", "age"], "cv_folds": 5, "reason": "계수로 해석"},
+                  {"type": "scenario", "title": "예측", "algorithm_id": "random_forest", "target": "survived",
+                   "features": ["pclass", "sex", "age", "fare"], "hyperparams": {"n_estimators": 100}, "reason": "예측력"},
+                  {"type": "scenario", "title": "요금 비교", "algorithm_id": "mannwhitney", "target": "fare", "group": "survived"},
+                  {"type": "scenario", "title": "불가능: 범주 타겟 회귀", "algorithm_id": "ols", "target": "sex", "features": ["age"]},
+                  {"type": "scenario", "title": "불가능: 3수준 그룹", "algorithm_id": "ttest", "target": "fare", "group": "pclass"},
+                  {"type": "model_advice", "algorithm_id": "knn", "level": "not_recommended", "reason": "해석 불가"},
+                  {"type": "model_advice", "algorithm_id": "logit", "level": "recommended", "reason": "오즈비"},
+                  {"type": "model_advice", "algorithm_id": "없는모델", "level": "recommended", "reason": "x"},
+              ], ensure_ascii=False) + "\n```")
 out({"type": "stream_event", "event": {"type": "message_start"}})
 out({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "WebSearch",
                                                     "input": {"query": "titanic random forest"}}]}})

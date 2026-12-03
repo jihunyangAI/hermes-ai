@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useRef, useState, type ReactNode } from 'react'
 import type { Column, DatasetPayload, Example, Task } from '../api'
 import { TASK_LABEL } from '../api'
 
@@ -24,6 +24,7 @@ interface Props {
   cvFolds: number
   onCvFolds: (v: number) => void
   groupLevels: [number, number]
+  goalChat: ReactNode // 헤르메스에게 분석 목표 말하기
 }
 
 const KIND_BADGE: Record<Column['kind'], string> = {
@@ -102,6 +103,11 @@ export function DataPanel(p: Props) {
           <div className="hermes-note">
             <div className="avatar sm">⚚</div>
             <ul>{p.payload.hermes.points.map((t, i) => <li key={i}>{t.replace(/`/g, '')}</li>)}</ul>
+          </div>
+
+          <div className="goal-box">
+            <div className="goal-head">💬 헤르메스에게 분석 목표 말하기</div>
+            {p.goalChat}
           </div>
 
           <label className="field">

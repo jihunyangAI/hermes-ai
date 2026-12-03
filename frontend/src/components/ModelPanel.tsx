@@ -10,6 +10,7 @@ interface Props {
   algoId: string
   onAlgo: (a: Algorithm) => void
   availability: (a: Algorithm) => string | null // null = 사용 가능, 문자열 = 비활성 사유
+  advice: Record<string, { level: 'recommended' | 'not_recommended'; reason: string }> // 헤르메스의 목표 기준 평가
   hp: Record<string, HPValue>
   onHp: (key: string, v: HPValue) => void
   onResetHp: () => void
@@ -31,7 +32,7 @@ export function ModelPanel(p: Props) {
       <div className="tabs part-tabs">
         {p.parts.map((x) => (
           <button key={x.id} className={x.id === p.partId ? 'on' : ''} onClick={() => p.onPart(x.id)} title={x.description}>
-            {x.name}
+            {x.name}{x.algorithms.some((a) => p.advice[a.id]?.level === 'recommended' && !p.availability(a)) && <span className="star"> ★</span>}
           </button>
         ))}
         <button className="add" disabled title="파트 추가 (비지도·시계열·딥러닝은 다음 단계)">+</button>
@@ -41,19 +42,22 @@ export function ModelPanel(p: Props) {
       <ul className="algo-list">
         {part?.algorithms.map((a) => {
           const reason = p.availability(a)
+          const adv = reason ? undefined : p.advice[a.id]
+          const cls = adv?.level === 'not_recommended' ? ' dim' : adv?.level === 'recommended' ? ' rec' : ''
           return (
             <li key={a.id}>
               <button
-                className={`algo ${a.id === p.algoId ? 'on' : ''}`}
+                className={`algo ${a.id === p.algoId ? 'on' : ''}${cls}`}
                 disabled={!!reason}
                 onClick={() => p.onAlgo(a)}
-                title={reason ?? a.description}
+                title={reason ?? (adv ? `헤르메스: ${adv.reason}` : a.description)}
               >
-                <span className="algo-name">{a.name}</span>
+                <span className="algo-name">{adv?.level === 'recommended' && <span className="star">★ </span>}{a.name}</span>
                 <span className="algo-tasks">
                   {a.tasks.map((t) => <span key={t} className="badge">{TASK_LABEL[t]}</span>)}
                 </span>
                 {reason && <span className="algo-why">{reason}</span>}
+                {adv && <span className={`algo-adv ${adv.level}`}>{adv.level === 'recommended' ? '추천' : '비추천'} · {adv.reason}</span>}
               </button>
             </li>
           )

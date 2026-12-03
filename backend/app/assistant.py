@@ -16,7 +16,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import datasets, store
+from . import codegen, datasets, store
 from .config import DATA_DIR
 from .registry import SpecError, get_algorithm, load_registry, resolve_hyperparams
 
@@ -46,7 +46,25 @@ SYSTEM_PROMPT = """너는 '헤르메스'다. 사용자의 PC에서 동작하는 
 4. 레퍼런스(Kaggle·GitHub·논문)를 요청받으면 WebSearch/WebFetch로 찾아본다. 각 자료는 제목, 링크, 이 실험과의 관련성 한 줄, 바로 써볼 수 있는 아이디어를 적는다.
    검색이 필요하면 아무 말도 쓰기 전에 검색부터 모두 마치고, 답변은 그 뒤에 한 번만 작성한다 (서두를 반복하지 않는다).
    검색어에는 데이터의 실제 값(이름, 금액 등)을 넣지 말고 도메인·문제 유형·알고리즘 같은 일반 용어만 쓴다. 링크는 실제로 검색 결과에서 확인한 것만 적는다.
-5. 통계적 주의점(과적합, 데이터 누수, 불균형, 다중공선성, 표본 크기)이 보이면 짚어 준다."""
+5. 통계적 주의점(과적합, 데이터 누수, 불균형, 다중공선성, 표본 크기)이 보이면 짚어 준다.
+6. 사용자가 분석 목표를 말하면(예: "생존에 영향을 주는 요인을 알고 싶어", "집값을 잘 예측하고 싶어") 분석 전략을 세운다.
+   답변 본문: **목표 해석**(무엇을 알고 싶은지, 해석이 중요한지 예측력이 중요한지) → **분석 전략**(순서가 있는 2~4단계)
+   → 시나리오별 한 줄 요약 → 주의점. 그리고 맨 끝 hermes-actions 블록에 시나리오와 모델 평가를 넣는다:
+```hermes-actions
+[
+  {"type": "scenario", "title": "요인 해석: 로지스틱 회귀", "algorithm_id": "logit", "target": "survived",
+   "features": ["pclass", "sex", "age"], "hyperparams": {}, "cv_folds": 5, "reason": "왜 이 시나리오인지, 무엇을 보면 되는지 한두 문장"},
+  {"type": "scenario", "title": "그룹 비교: 등급별 나이", "algorithm_id": "anova", "target": "age", "group": "pclass", "reason": "..."},
+  {"type": "model_advice", "algorithm_id": "knn", "level": "not_recommended", "reason": "목표가 요인 해석인데 KNN은 변수 영향을 설명하지 못함"},
+  {"type": "model_advice", "algorithm_id": "logit", "level": "recommended", "reason": "계수와 오즈비로 요인 효과를 해석"}
+]
+```
+   - 시나리오는 2~4개, 목표에 가장 맞는 것부터. 서로 다른 관점(해석용 통계 모델 / 예측용 머신러닝 / 가설검정)을 섞는다.
+   - 시나리오의 target·features·group은 columns의 이름만 쓴다. id_like 열과 타겟을 그대로 옮긴 듯한 열(누수)은 피처에서 뺀다.
+     가설검정(input_mode=group) 시나리오는 features 대신 group을 쓰고, 수치형 target과 수준 수가 맞는 group을 고른다.
+   - hyperparams는 기본값에서 바꿀 것만 적는다. 행이 적으면(수천 행 이하) cv_folds 5를 권한다.
+   - model_advice: 이 데이터·목표에 **쓸 수는 있지만 의미가 적은** 알고리즘마다 not_recommended를, 시나리오에 쓴 알고리즘에 recommended를 단다.
+     이유는 목표와 연결해 한 문장으로. 데이터 형식상 아예 못 쓰는 알고리즘은 앱이 이미 막으므로 적지 않아도 된다."""
 
 
 # ---------------------------------------------------------------- Claude Code CLI 탐지
@@ -126,6 +144,7 @@ def _algorithms_brief() -> list[dict]:
             out.append({
                 "id": a["id"], "part": part["name"], "name": a["name"], "tasks": a["tasks"],
                 "input_mode": a.get("input_mode", "features"), "binary_only": a.get("binary_only", False),
+                **({"group_levels": a.get("group_levels", [2, 2])} if a.get("input_mode") == "group" else {}),
                 "hyperparams": [{k: h[k] for k in ("key", "label", "type", "default", "min", "max", "options", "tasks")
                                  if h.get(k) is not None} for h in a["hyperparameters"]],
             })
@@ -192,18 +211,62 @@ def split_actions(text: str) -> tuple[str, list]:
     return clean, raw if isinstance(raw, list) else []
 
 
-def validate_actions(raw: list, current: dict | None, columns: list[str]) -> list[dict]:
+def _scenario(a: dict, dataset_id: str | None, columns: list[str], current: dict) -> dict | None:
+    """Claude가 제안한 시나리오를 앱의 실행 전 검증(build_spec)에 통과시켜, 실제로 실행 가능한 것만 남긴다."""
+    if not dataset_id:
+        return None
+    algo = get_algorithm(str(a.get("algorithm_id")))
+    hp_in = a.get("hyperparams") or {}
+    if not isinstance(hp_in, dict) or set(hp_in) - {h["key"] for h in algo["hyperparameters"]}:
+        return None
+    group_mode = algo.get("input_mode") == "group"
+    raw_feats = a.get("features") if isinstance(a.get("features"), list) else []
+    feats = [] if group_mode else [f for f in raw_feats if isinstance(f, str) and f in columns]
+    payload = {"dataset_id": dataset_id, "algorithm_id": algo["id"], "target": a.get("target"),
+               "features": list(dict.fromkeys(feats)), "group": a.get("group") if group_mode else None,
+               "hyperparams": hp_in, "cv_folds": a.get("cv_folds") or 0,
+               "test_size": current.get("test_size", 0.2), "seed": current.get("seed", 42)}
+    if a.get("task") in ("classification", "regression"):
+        payload["task"] = a["task"]
+    try:
+        spec = codegen.build_spec(payload)
+    except Exception:  # Claude가 고른 값으로 어떤 오류가 나도 그 시나리오만 버린다
+        return None
+    return {"type": "scenario", "title": str(a.get("title") or algo["name"])[:60], "algorithm_id": algo["id"],
+            "algorithm_name": algo["name"], "target": spec.target, "task": spec.task, "features": spec.features,
+            "group": spec.group, "hyperparams": {k: spec.hyperparams[k] for k in hp_in if k in spec.hyperparams},
+            "cv_folds": spec.cv_folds, "reason": str(a.get("reason") or "")[:300]}
+
+
+def validate_actions(raw: list, current: dict | None, columns: list[str], dataset_id: str | None = None) -> list[dict]:
     current = current or {}
     task = current.get("task") or "classification"
     target = current.get("target")
     out = []
-    for a in raw[:10]:
-        if len(out) >= 5:
-            break
+    n_scen = n_tried = 0
+    seen_advice: set[str] = set()
+    for a in raw[:30]:
         if not isinstance(a, dict):
             continue
         kind, reason = a.get("type"), str(a.get("reason") or "")[:200]
         try:
+            if kind == "scenario":
+                if n_scen < 4 and n_tried < 6:  # 시나리오마다 데이터를 읽어 검증하므로 시도 횟수를 제한
+                    n_tried += 1
+                    if sc := _scenario(a, dataset_id, columns, current):
+                        out.append(sc)
+                        n_scen += 1
+                continue
+            if kind == "model_advice":
+                algo = get_algorithm(str(a.get("algorithm_id")))
+                level = a.get("level")
+                if level in ("recommended", "not_recommended") and algo["id"] not in seen_advice:
+                    seen_advice.add(algo["id"])
+                    out.append({"type": kind, "algorithm_id": algo["id"], "algorithm_name": algo["name"],
+                                "level": level, "reason": reason})
+                continue
+            if sum(o["type"].startswith("set_") for o in out) >= 5:  # 설정 변경안은 유효한 것 5개까지
+                continue
             if kind in ("set_algorithm", "set_hyperparams"):
                 algo_id = a.get("algorithm_id") if kind == "set_algorithm" else current.get("algorithm_id")
                 algo = get_algorithm(algo_id)
@@ -354,7 +417,7 @@ def stream_chat(message: str, dataset_id: str, current: dict | None, experiment_
         # result에는 마지막 메시지만 담기므로, 도구 사용 전 문단까지 포함한 스트림 텍스트를 우선 쓴다
         full = "".join(text_parts).strip() or final.get("result") or ""
         clean, raw_actions = split_actions(full)
-        actions = validate_actions(raw_actions, current, columns)
+        actions = validate_actions(raw_actions, current, columns, dataset_id)
         msg_id = save(clean, actions)
         yield {"type": "done", "session_id": new_session, "text": clean, "actions": actions, "message_id": msg_id,
                "duration_ms": final.get("duration_ms")}

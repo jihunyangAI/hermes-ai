@@ -292,12 +292,20 @@ export interface AssistantStatus {
 }
 
 export interface ChatAction {
-  type: 'set_algorithm' | 'set_hyperparams' | 'set_features'
+  type: 'set_algorithm' | 'set_hyperparams' | 'set_features' | 'scenario' | 'model_advice'
   algorithm_id?: string
   algorithm_name?: string
   hyperparams?: Record<string, number | string | boolean>
   features?: string[]
   reason: string
+  // scenario: 목표에 맞춰 헤르메스가 제안한 실행 가능한 설정 묶음 (엔진이 실행 전 검증을 통과시킨 것만 옴)
+  title?: string
+  target?: string
+  task?: Task
+  group?: string | null
+  cv_folds?: number
+  // model_advice: 목표 기준 추천 / 비추천
+  level?: 'recommended' | 'not_recommended'
 }
 
 export type ChatEvent =
