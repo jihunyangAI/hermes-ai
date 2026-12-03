@@ -1120,6 +1120,8 @@ def test_torch_mlp_default_small_data_learns():
                                                 "features": IRIS}).json()
     assert exp["status"] == "success", exp["error"]
     assert exp["result"]["metrics"]["accuracy"] >= 0.9, exp["result"]["metrics"]
+    # 첫 에포크부터 '개선 없음'으로 세면 인내(10) 직후에 멈춘다 — 검증 손실이 실제로 줄어드는 동안은 계속 학습해야 한다
+    assert len(exp["result"]["plots"]["loss_curve"]["loss"]) > 11
 
 
 def test_component_install_no_deadlock():

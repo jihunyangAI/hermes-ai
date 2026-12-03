@@ -135,7 +135,7 @@ if torch is not None:
                 if n_val:
                     v_loss, score = self._val_eval(X[val], yt[val], loss_fn)
                     self.validation_scores_.append(score)
-                    if v_loss < best - 1e-4 * abs(best):  # 검증 손실이 조금이라도(0.01% 넘게) 줄면 개선
+                    if not np.isfinite(best) or v_loss < best - 1e-4 * abs(best):  # 첫 에포크, 또는 검증 손실이 0.01% 넘게 줄면 개선
                         best, wait = v_loss, 0
                         best_state = {k: v.clone() for k, v in self.net_.state_dict().items()}
                     else:
