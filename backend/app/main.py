@@ -18,6 +18,7 @@ from .registry import SpecError, get_algorithm, load_registry
 
 app = FastAPI(title="Hermes Engine", version="0.1.0")
 store.init_db()
+datasets.fix_example_paths()
 
 
 @app.exception_handler(SpecError)

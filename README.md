@@ -24,8 +24,8 @@ npm run dev      :: 개발 실행 — 저장소의 backend\.venv 사용, 소스�
 npm run build    :: 설치 파일 → desktop\src-tauri\target\release\bundle\nsis\Hermes AI_0.1.0_x64-setup.exe
 ```
 
-설치본 동작: 스플래시 → (처음 한 번) `%LOCALAPPDATA%\Hermes\venv`에 분석 패키지 설치 → 빈 포트에 엔진 실행 → 앱 창에 화면 표시.
-창을 닫으면 엔진·실행 중인 실험까지 함께 종료됩니다. 설치본의 실행 소스는 `문서\Hermes\python`, `문서\Hermes\R`에 저장되고, 엔진 로그는 `%LOCALAPPDATA%\Hermes\logs\engine.log`입니다.
+설치본 동작: 스플래시 → (처음 한 번) `%LOCALAPPDATA%\HermesAI\venv`에 분석 패키지 설치 → 빈 포트에 엔진 실행 → 앱 창에 화면 표시.
+창을 닫으면 엔진·실행 중인 실험까지 함께 종료됩니다. 설치본의 실행 소스는 `문서\Hermes\python`, `문서\Hermes\R`에 저장되고, 엔진 로그는 `%LOCALAPPDATA%\HermesAI\logs\engine.log`입니다.
 빌드에는 Rust(MSVC)와 Visual Studio C++ Build Tools가 필요합니다. 설치 파일에는 uv가 포함되어, 받는 PC에는 uv가 없어도 됩니다 (Python 3.12가 없으면 uv가 내려받음).
 
 ## MVP 기능
@@ -48,9 +48,9 @@ npm run build    :: 설치 파일 → desktop\src-tauri\target\release\bundle\ns
 
 실행한 소스 자동 저장: `python\날짜\알고리즘_데이터.py`, `R\날짜\알고리즘_데이터.R` (같은 날 재실행 시 `_2`, `_3`…). 기본 위치: `start.bat`은 프로젝트 폴더, 설치본은 `문서\Hermes`
 
-저장 폴더는 상단 **⚙ 설정**에서 바꿀 수 있고(CSV 함께 저장 켜기/끄기 포함), 설정은 `%LOCALAPPDATA%\Hermes\settings.json`에 저장됩니다.
+저장 폴더는 상단 **⚙ 설정**에서 바꿀 수 있고(CSV 함께 저장 켜기/끄기 포함), 설정은 `%LOCALAPPDATA%\HermesAI\settings.json`에 저장됩니다.
 
-데이터·실험 저장 위치: `%LOCALAPPDATA%\Hermes` (환경 변수 `HERMES_DATA_DIR`로 변경)
+데이터·실험 저장 위치: `%LOCALAPPDATA%\HermesAI` (환경 변수 `HERMES_DATA_DIR`로 변경). 이전 버전이 `%LOCALAPPDATA%\Hermes`에 둔 헤르메스 데이터는 처음 실행할 때 자동으로 옮겨집니다 (그 폴더의 다른 프로그램 파일은 건드리지 않음).
 
 ## 구조
 

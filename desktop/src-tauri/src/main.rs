@@ -59,8 +59,27 @@ fn clean(p: PathBuf) -> PathBuf {
     }
 }
 
+/// 이전 버전이 %LOCALAPPDATA%\Hermes\venv에 만든 헤르메스 전용 Python 환경을 새 폴더로 옮긴다.
+/// pyvenv.cfg의 prompt로 헤르메스 것인지 확인하고, 옮기지 못하면 새로 설치한다 (uv sync).
+fn move_legacy_venv(old: &Path, new: &Path) {
+    if new.exists() {
+        return;
+    }
+    let ours = fs::read_to_string(old.join("pyvenv.cfg"))
+        .map(|c| c.lines().any(|l| l.replace(' ', "") == "prompt=hermes-engine"))
+        .unwrap_or(false);
+    if ours {
+        if let Some(dir) = new.parent() {
+            let _ = fs::create_dir_all(dir);
+        }
+        let _ = fs::rename(old, new);
+    }
+}
+
 fn paths(app: &AppHandle) -> Paths {
-    let local = app.path().local_data_dir().unwrap_or_else(|_| std::env::temp_dir()).join("Hermes");
+    // 'Hermes' 폴더는 같은 이름의 다른 프로그램도 쓰므로 전용 폴더(HermesAI)를 쓴다 (엔진 config.py와 같은 위치)
+    let base = app.path().local_data_dir().unwrap_or_else(|_| std::env::temp_dir());
+    let local = base.join("HermesAI");
     let log = local.join("logs").join("engine.log");
     if cfg!(debug_assertions) {
         // 개발 실행(tauri dev): 저장소의 backend/.venv와 프로젝트 python/, R/ 폴더를 그대로 쓴다
@@ -74,10 +93,11 @@ fn paths(app: &AppHandle) -> Paths {
             release: false,
         };
     }
-    // 설치본: 코드는 설치 폴더(리소스), Python 환경은 %LOCALAPPDATA%\Hermes\venv, 소스는 문서\Hermes
+    // 설치본: 코드는 설치 폴더(리소스), Python 환경은 %LOCALAPPDATA%\HermesAI\venv, 소스는 문서\Hermes
     let res = clean(app.path().resource_dir().unwrap_or_default());
     let bundled_uv = res.join("bin").join("uv.exe");
     let docs = app.path().document_dir().unwrap_or_else(|_| local.clone()).join("Hermes");
+    move_legacy_venv(&base.join("Hermes").join("venv"), &local.join("venv"));
     Paths {
         backend: res.join("backend"),
         venv: local.join("venv"),

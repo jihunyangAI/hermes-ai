@@ -1,4 +1,4 @@
-"""사용자 설정 (%LOCALAPPDATA%\\Hermes\\settings.json). 설치본·start.bat이 같은 파일을 쓴다."""
+"""사용자 설정 (%LOCALAPPDATA%\\HermesAI\\settings.json). 설치본·start.bat이 같은 파일을 쓴다."""
 
 import json
 import os

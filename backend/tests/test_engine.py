@@ -640,3 +640,32 @@ def test_runner_session_blocks_and_cancels():
     with runner.session():
         assert runner.busy() and runner.cancel() and runner.session_cancelled()
     assert not runner.busy() and not runner.session_cancelled()
+
+
+def test_migrate_legacy_data_dir(tmp_path, monkeypatch):
+    import sqlite3
+    from app import config
+    monkeypatch.setattr(config.Path, "home", classmethod(lambda cls: tmp_path / "home"))
+    legacy, new = tmp_path / "Hermes", tmp_path / "HermesAI"
+    (legacy / "datasets" / "up-1").mkdir(parents=True)
+    (legacy / "datasets" / "up-1" / "a.csv").write_text("x\n1\n")
+    (legacy / "SOUL.md").write_text("다른 프로그램")  # 같은 폴더를 쓰는 다른 프로그램 파일
+    con = sqlite3.connect(legacy / "hermes.db")
+    con.execute("CREATE TABLE datasets (id TEXT, path TEXT)")
+    con.execute("INSERT INTO datasets VALUES ('up-1', ?), ('ex-iris', 'C:/x/iris.csv')",
+                (str(legacy / "datasets" / "up-1" / "a.csv"),))
+    con.commit()
+    con.close()
+    sess = config._claude_project_dir(legacy / "assistant")
+    sess.mkdir(parents=True)
+    (sess / "s1.jsonl").write_text("{}")
+
+    assert config.migrate_legacy(new, legacy) == new
+    assert (new / "hermes.db").exists() and (new / "datasets" / "up-1" / "a.csv").exists()
+    assert (legacy / "SOUL.md").exists() and not (new / "SOUL.md").exists() and not (legacy / "hermes.db").exists()
+    con = sqlite3.connect(new / "hermes.db")
+    paths = dict(con.execute("SELECT id, path FROM datasets"))
+    con.close()
+    assert paths["up-1"] == str(new / "datasets" / "up-1" / "a.csv") and paths["ex-iris"] == "C:/x/iris.csv"
+    assert (config._claude_project_dir(new / "assistant") / "s1.jsonl").exists() and (sess / "s1.jsonl").exists()
+    assert config.migrate_legacy(new, legacy) == new  # 두 번째 실행은 아무것도 하지 않음

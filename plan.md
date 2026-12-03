@@ -550,7 +550,7 @@ references:                 # 레퍼런스 패널의 '알고리즘 원전'으로
 │  └───────┬──────────┘   └────────┬─────────┘               │             │          │
 │          └──────────┬────────────┘                         │             │          │
 │   ┌─────────────────▼──────────────────────────────┐       │             │          │
-│   │ 로컬 저장소 (%LOCALAPPDATA%\Hermes 또는 지정 경로)│       │             │          │
+│   │ 로컬 저장소 (%LOCALAPPDATA%\HermesAI 또는 지정 경로)│       │             │          │
 │   │  hermes.db (SQLite) | datasets\ | experiments\  │       │             │          │
 │   │  cache\ | logs\                                 │       │             │          │
 │   └────────────────────────────────────────────────┘       │             │          │
@@ -674,11 +674,11 @@ Hermes-Setup-1.0.0.exe  (예상 20~40MB)
 2. R 찾기       — 레지스트리(HKLM/HKCU\Software\R-core\R), C:\Program Files\R\R-*, PATH
                  R은 보통 PATH에 없으므로 레지스트리 탐색이 기본
 3. 헤르메스 전용 Python 환경 생성
-               — 선택한 Python으로 %LOCALAPPDATA%\Hermes\venv 생성 (uv 사용)
+               — 선택한 Python으로 %LOCALAPPDATA%\HermesAI\venv 생성 (uv 사용)
                — 엔진·실험 패키지를 버전 고정 목록(uv.lock)대로 설치
                — 사용자의 기존 Python·Anaconda 환경은 건드리지 않음
 4. R 패키지 점검 — 필요한 패키지 중 없는 것을 목록으로 보여주고 동의 후 설치
-               — 헤르메스 전용 라이브러리(%LOCALAPPDATA%\Hermes\Rlib)에 CRAN Windows 바이너리로 설치
+               — 헤르메스 전용 라이브러리(%LOCALAPPDATA%\HermesAI\Rlib)에 CRAN Windows 바이너리로 설치
                — 사용자의 기존 R 라이브러리는 건드리지 않음
 5. 점검 결과    — Python ✅ / R ✅ / 누락 패키지 / 인터넷 연결 / API 키 등록 여부
 ```

@@ -103,6 +103,11 @@ def insert_dataset(**fields: Any) -> None:
         con.execute(f"INSERT INTO datasets ({cols}) VALUES ({', '.join('?' * len(fields))})", tuple(fields.values()))
 
 
+def set_dataset_path(dataset_id: str, path: str) -> None:
+    with connect() as con:
+        con.execute("UPDATE datasets SET path = ? WHERE id = ? AND path != ?", (path, dataset_id, path))
+
+
 def get_dataset(dataset_id: str) -> dict | None:
     with connect() as con:
         return _row(con.execute("SELECT * FROM datasets WHERE id = ?", (dataset_id,)).fetchone())

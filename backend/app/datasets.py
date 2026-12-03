@@ -88,14 +88,20 @@ def example_catalog() -> list[dict]:
     return yaml.safe_load((EXAMPLES_DIR / "catalog.yaml").read_text(encoding="utf-8"))
 
 
+def fix_example_paths() -> None:
+    """예제 데이터는 앱과 함께 설치되므로, 기록된 경로를 현재 설치 위치로 맞춘다 (개발본·이전 설치 경로가 남아 있어도 동작)."""
+    for ex in example_catalog():
+        store.set_dataset_path(f"ex-{ex['id']}", str(EXAMPLES_DIR / ex["file"]))
+
+
 def load_example(example_id: str) -> dict:
     ex = next((e for e in example_catalog() if e["id"] == example_id), None)
     if not ex:
         raise SpecError(f"알 수 없는 예제: {example_id}")
     ds_id = f"ex-{example_id}"
+    path = EXAMPLES_DIR / ex["file"]
     if existing := store.get_dataset(ds_id):
         return existing
-    path = EXAMPLES_DIR / ex["file"]
     df = pd.read_csv(path)
     store.insert_dataset(
         id=ds_id, name=ex["name"], source="example", file_name=ex["file"], path=str(path),
