@@ -9,6 +9,7 @@ import { ChatPanel } from './components/ChatPanel'
 import { VizPanel } from './components/VizPanel'
 import { latestAdvice, useChat } from './useChat'
 import './index.css'
+import ModelPicker from './components/ModelPicker'
 
 type HPValue = number | string | boolean
 type VizTab = 'data' | 'model' | 'compare'
@@ -342,6 +343,7 @@ export default function App() {
             </>
           )}
         </div>
+        <ModelPicker status={chat.status} busy={chat.busy} onSelect={chat.selectModel} onRefresh={chat.refreshStatus} />
         <div className="history">
           {history.length > 0 && (
             <select value={experiment?.id ?? ''} onChange={(e) => e.target.value && pickExperiment(+e.target.value)}>

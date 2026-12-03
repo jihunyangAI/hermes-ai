@@ -302,9 +302,10 @@ export const api = {
   runR: (id: number) => request<RRun>(`/experiments/${id}/r`, { method: 'POST' }),
   cancelRun: () => request<{ cancelled: boolean }>('/experiments/cancel', { method: 'POST' }),
   chatHistory: (datasetId: string) =>
-    request<{ session_id: string | null; messages: ChatRecord[] }>(`/assistant/history?dataset_id=${encodeURIComponent(datasetId)}`),
+    request<{ session_id: string | null; messages: ChatRecord[]; other_provider?: string }>(`/assistant/history?dataset_id=${encodeURIComponent(datasetId)}`),
   chatApplied: (messageId: number, index: number) => request<{ ok: boolean }>('/assistant/applied', json({ message_id: messageId, index })),
   assistantStatus: (refresh = false) => request<AssistantStatus>(`/assistant/status${refresh ? '?refresh=true' : ''}`),
+  setAssistantModel: (provider: string, model: string) => request<AssistantStatus>('/assistant/model', json({ provider, model })),
 }
 
 export interface Settings {
@@ -315,11 +316,34 @@ export interface Settings {
 }
 
 // ---------------------------------------------------------------- 헤르메스 대화 (Claude Code)
+export interface AIModel { id: string; label: string; note: string }
+export interface AIProvider {
+  id: string
+  name: string        // Claude / ChatGPT / Gemini
+  vendor: string      // Anthropic / OpenAI / Google
+  product: string     // Claude Code / Codex CLI / Gemini CLI
+  available: boolean
+  logged_in: boolean
+  reason: 'not_installed' | 'not_logged_in' | null
+  install_hint: string
+  login_hint: string
+  install_url: string
+  default_model: string
+  models: AIModel[]
+  streams: boolean
+}
 export interface AssistantStatus {
   available: boolean
   logged_in: boolean
   reason: 'not_installed' | 'not_logged_in' | null
+  provider: string
   model: string
+  label: string       // 'Claude Sonnet', 'ChatGPT · GPT-6-Luna'
+  product: string
+  install_hint: string
+  login_hint: string
+  install_url: string
+  providers: AIProvider[]
 }
 
 export interface ChatAction {
@@ -342,7 +366,7 @@ export interface ChatAction {
 export type ChatEvent =
   | { type: 'delta'; text: string }
   | { type: 'tool'; name: string; label: string }
-  | { type: 'done'; session_id: string; text: string; actions: ChatAction[]; message_id: number }
+  | { type: 'done'; session_id: string; text: string; actions: ChatAction[]; message_id: number; model_label?: string }
   | { type: 'error'; message: string; session_id?: string }
 
 export interface ChatRecord {
@@ -353,6 +377,7 @@ export interface ChatRecord {
   actions: ChatAction[]
   applied: boolean[]
   error: boolean
+  model_label?: string
 }
 
 export interface ChatRequest {

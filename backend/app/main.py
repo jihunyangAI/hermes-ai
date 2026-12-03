@@ -9,16 +9,19 @@ import tempfile
 import threading
 from pathlib import Path
 
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import assistant, codegen, datasets, hermes, rcompare, runner, settings, sources, store
+from . import assistant, codegen, datasets, hermes, providers, rcompare, runner, settings, sources, store
 from .config import EXPERIMENTS_DIR, FRONTEND_DIST, MAX_UPLOAD_MB
 from .registry import SpecError, get_algorithm, load_registry
 
 log = logging.getLogger("hermes")
 app = FastAPI(title="Hermes Engine", version="0.1.0")
+# 127.0.0.1 전용 엔진: 다른 호스트 이름으로 들어온 요청(DNS 리바인딩)은 거부한다
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"])
 store.init_db()
 datasets.fix_example_paths()
 
@@ -258,6 +261,12 @@ def assistant_status(refresh: bool = False):
     return assistant.status(force=refresh)
 
 
+@app.post("/api/assistant/model")
+def assistant_model(payload: dict):
+    """헤르메스 대화에 쓸 AI 제공자·모델 선택 (설정에 저장)."""
+    return assistant.select(str(payload.get("provider") or ""), payload.get("model"))
+
+
 @app.post("/api/assistant/chat")
 async def assistant_chat(payload: dict, request: Request):
     message = str(payload.get("message") or "").strip()
@@ -295,7 +304,19 @@ async def assistant_chat(payload: dict, request: Request):
 
 @app.get("/api/assistant/history")
 def assistant_history(dataset_id: str):
-    return store.latest_chat(dataset_id)
+    h = store.latest_chat(dataset_id)
+    labels: dict = {}
+    for m in h["messages"]:
+        if m["role"] == "assistant":
+            key = (m.get("provider") or "claude", m.get("model") or "")
+            if key not in labels:
+                labels[key] = providers.label(*key) if m.get("provider") else "Claude"
+            m["model_label"] = labels[key]
+    prov, _ = assistant.current()
+    if h["session_id"] and store.chat_session_provider(h["session_id"]) != prov.id:
+        last = next((m["model_label"] for m in reversed(h["messages"]) if m.get("model_label")), "다른 AI")
+        h["other_provider"] = last  # 화면에는 보여 주되 이어 가지는 않는다
+    return h
 
 
 @app.post("/api/assistant/applied")
@@ -312,6 +333,7 @@ def get_settings():
 
 @app.put("/api/settings")
 def put_settings(payload: dict):
+    payload = {k: v for k, v in (payload or {}).items() if not k.startswith("assistant_")}  # AI 선택은 /api/assistant/model로
     return settings.update(payload)
 
 

@@ -5,6 +5,9 @@ import type { ChatAction } from '../api'
 import { TASK_LABEL } from '../api'
 import type { Chat } from '../useChat'
 
+// 안내 문구의 `명령`만 코드 모양으로 (나머지는 이스케이프)
+const codeMd = (t: string) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/`([^`]+)`/g, '<code>$1</code>')
+
 // 표(GFM)를 지원하고, 좁은 대화창에서는 표를 가로 스크롤 상자에 넣는다
 const MD_COMPONENTS = {
   a: (props: React.ComponentProps<'a'>) => <a {...props} target="_blank" rel="noreferrer" />,
@@ -57,13 +60,15 @@ export function ChatPanel(p: Props) {
       {blocked && (
         <div className="chat-banner">
           {st.reason === 'not_installed' ? (
-            <>Claude Code가 설치되어 있지 않습니다. <a href="https://claude.com/claude-code" target="_blank" rel="noreferrer">설치</a> 후 로그인하면 헤르메스와 대화할 수 있습니다.</>
+            <>{st.product}가 설치되어 있지 않습니다. <span dangerouslySetInnerHTML={{ __html: codeMd(st.install_hint) }} />{' '}
+              맨 위 <b>🤖 모델</b>에서 다른 AI를 고를 수도 있습니다.</>
           ) : (
-            <>Claude Code 로그인이 필요합니다. PowerShell에서 <code>claude</code>를 실행하고 <code>/login</code>으로 로그인한 뒤{' '}
-              <button className="link" onClick={chat.refreshStatus}>다시 확인</button>을 누르세요.</>
+            <>{st.product} 로그인이 필요합니다. <span dangerouslySetInnerHTML={{ __html: codeMd(st.login_hint) }} />{' '}
+              <button className="link" onClick={chat.refreshStatus}>다시 확인</button></>
           )}
         </div>
       )}
+      {chat.note && <div className="chat-note">{chat.note}</div>}
       <div className="chat-log">
         {chat.msgs.length === 0 && (
           <div className="chat-empty">
@@ -72,7 +77,7 @@ export function ChatPanel(p: Props) {
             ) : (
               <p>
                 헤르메스에게 실험에 대해 물어보세요. 현재 데이터 요약·설정·실험 결과가 함께 전달되며 <b>원본 데이터 행은 보내지 않습니다</b>.
-                답변은 PC에 로그인된 Claude Code({st?.model ?? 'sonnet'})로 만들어집니다.
+                답변은 PC에 로그인된 <b>{st?.label ?? 'Claude'}</b>로 만들어집니다 (맨 위 🤖에서 변경).
               </p>
             )}
             <div className="chips">
@@ -99,6 +104,7 @@ export function ChatPanel(p: Props) {
                       {m.pending ? visible(m.text) : m.text}
                     </Markdown>
                     {m.pending && <span className="typing"><i /><i /><i /></span>}
+                    {!m.pending && m.model && <div className="msg-model">— {m.model}</div>}
                   </div>
                 ) : (
                   <div className="md">{m.text}</div>

@@ -11,7 +11,8 @@ from .config import DATA_DIR, SOURCE_ROOT
 from .registry import SpecError
 
 SETTINGS_PATH = DATA_DIR / "settings.json"
-DEFAULTS = {"source_dir": None, "save_csv": True}
+DEFAULTS = {"source_dir": None, "save_csv": True,
+            "assistant_provider": "claude", "assistant_model": None}  # 헤르메스 대화 AI (None = 제공자 기본 모델)
 
 
 def load() -> dict:
@@ -91,5 +92,8 @@ def update(payload: dict) -> dict:
             s["source_dir"] = str(folder)
     if "save_csv" in payload:
         s["save_csv"] = bool(payload["save_csv"])
+    if "assistant_provider" in payload:  # 값 검증은 assistant.select에서
+        s["assistant_provider"] = str(payload["assistant_provider"])
+        s["assistant_model"] = payload.get("assistant_model")
     SETTINGS_PATH.write_text(json.dumps(s, ensure_ascii=False, indent=2), encoding="utf-8")
     return describe()

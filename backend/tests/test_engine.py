@@ -11,7 +11,7 @@ os.environ["HERMES_SOURCE_DIR"] = os.environ["HERMES_DATA_DIR"]  # 테스트 소
 
 from fastapi.testclient import TestClient  # noqa: E402
 
-from app import runner  # noqa: E402
+from app import runner, store  # noqa: E402
 from app.config import EXPERIMENTS_DIR  # noqa: E402
 from app.main import app  # noqa: E402
 
@@ -282,9 +282,9 @@ def _chat(monkeypatch, tmp_path, mode="ok", **payload):
     import sys as _sys
     from pathlib import Path
 
-    from app import assistant
+    from app import providers
     log = tmp_path / "claude_log.json"
-    monkeypatch.setattr(assistant, "claude_cmd", lambda: [_sys.executable, str(Path(__file__).with_name("fake_claude.py"))])
+    monkeypatch.setattr(providers.Claude, "cmd", lambda self: [_sys.executable, str(Path(__file__).with_name("fake_claude.py"))])
     monkeypatch.setenv("FAKE_CLAUDE_LOG", str(log))
     monkeypatch.setenv("FAKE_CLAUDE_MODE", mode)
     r = client.post("/api/assistant/chat", json=payload)
@@ -299,6 +299,7 @@ def test_assistant_chat_stream_and_actions(monkeypatch, tmp_path):
                                                 "features": TITANIC, "hyperparams": FAST}).json()
     current = {"algorithm_id": "random_forest", "task": "classification", "target": "survived",
                "features": TITANIC, "hyperparams": exp["hyperparams"]}
+    store.insert_chat(ds, "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", "assistant", "이전 답", provider="claude", model="sonnet")
     events, log = _chat(monkeypatch, tmp_path, dataset_id=ds, experiment_id=exp["id"], current=current,
                         message="과적합인가요?", session_id="aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee")
     kinds = [e["type"] for e in events]
@@ -695,3 +696,54 @@ def test_commentary_sections_and_refresh():
         con.execute("UPDATE experiments SET result = ? WHERE id = ?", ('{"metrics": {}}', e["id"]))
     old = client.get(f"/api/experiments/{e['id']}").json()["hermes"]
     assert old["points"] == ["옛 해설"] and old["v"] == hermes.VERSION and "headline" not in old
+
+
+def test_provider_parsers():
+    from app import providers
+    cx = providers.get("codex").parser()
+    evs = [{"type": "thread.started", "thread_id": "01a2-thread-0001"},
+           {"type": "item.completed", "item": {"type": "web_search", "action": {"type": "search", "query": "titanic eda"}}},
+           {"type": "item.completed", "item": {"type": "agent_message", "text": "첫 문단"}},
+           {"type": "item.completed", "item": {"type": "agent_message", "text": "둘째 문단"}},
+           {"type": "turn.completed", "usage": {}}]
+    out = [x for e in evs for x in cx.feed(e)]
+    assert out == [("session", "01a2-thread-0001"), ("tool", "웹 검색: titanic eda"), ("delta", "첫 문단"),
+                   ("delta", "\n\n둘째 문단"), ("final", {"ok": True, "text": "", "error": None})]
+    assert providers.get("codex").parser().feed({"type": "turn.failed", "error": {"message": "usage limit"}})[0][1]["ok"] is False
+    gm = providers.get("gemini").parser()
+    evs = [{"type": "init", "session_id": "abcd-1234-efgh", "model": "gemini-2.5-pro"},
+           {"type": "message", "role": "user", "content": "질문"},
+           {"type": "tool_use", "tool_name": "google_web_search", "tool_id": "t1", "parameters": {"query": "xgboost"}},
+           {"type": "message", "role": "assistant", "content": "답", "delta": True},
+           {"type": "result", "status": "success", "stats": {}}]
+    out = [x for e in evs for x in gm.feed(e)]
+    assert out == [("session", "abcd-1234-efgh"), ("tool", "웹 검색: xgboost"), ("delta", "답"),
+                   ("final", {"ok": True, "text": "", "error": None})]
+    # 사용 한도·로그인 오류는 알아듣기 쉬운 안내로
+    assert "사용 한도" in providers.get("gemini").friendly_error("RESOURCE_EXHAUSTED: quota")
+    assert "codex login" in providers.get("codex").friendly_error("401 Unauthorized")
+
+
+def test_assistant_model_select_and_session_switch(monkeypatch, tmp_path):
+    from app import assistant, store
+    ds = _load("titanic")
+    st = client.get("/api/assistant/status").json()
+    assert {p["id"] for p in st["providers"]} == {"claude", "codex", "gemini"} and st["provider"] == "claude"
+    assert client.post("/api/assistant/model", json={"provider": "nope"}).status_code == 400
+    assert client.post("/api/assistant/model", json={"provider": "claude", "model": "gpt-4"}).status_code == 400
+    r = client.post("/api/assistant/model", json={"provider": "claude", "model": "opus"}).json()
+    assert r["model"] == "opus" and r["label"] == "Claude Opus"
+    events, log = _chat(monkeypatch, tmp_path, dataset_id=ds, message="안녕")
+    done = next(e for e in events if e["type"] == "done")
+    assert done["model_label"] == "Claude Opus" and "--model" in log["argv"] and "opus" in log["argv"]
+    assert store.chat_session_provider(done["session_id"]) == "claude"
+    hist = client.get(f"/api/assistant/history?dataset_id={ds}").json()
+    assert hist["messages"][-1]["model_label"] == "Claude Opus"
+    # 다른 제공자가 만든 세션은 이어 가지 않는다 (새 대화로)
+    store.insert_chat(ds, "other-provider-session", "assistant", "x", provider="codex", model="")
+    r = client.post("/api/assistant/chat", json={"dataset_id": ds, "message": "hi", "session_id": "--dangerously-bypass"})
+    assert r.status_code == 400
+    _, log2 = _chat(monkeypatch, tmp_path, dataset_id=ds, message="이어서", session_id="other-provider-session")
+    assert "--resume" not in log2["argv"]
+    client.post("/api/assistant/model", json={"provider": "claude", "model": "sonnet"})
+    assistant._status_cache = None

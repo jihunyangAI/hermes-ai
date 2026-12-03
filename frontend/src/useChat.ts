@@ -11,6 +11,7 @@ export interface Msg {
   applied?: boolean[]
   error?: boolean
   pending?: boolean
+  model?: string // 답한 AI 모델 표시 이름
 }
 
 export type Chat = ReturnType<typeof useChat>
@@ -26,6 +27,9 @@ export function useChat(datasetId: string | null, experimentId: number | null, c
   const [status, setStatus] = useState<AssistantStatus | null>(null)
   const [msgs, setMsgs] = useState<Msg[]>([])
   const [busy, setBusy] = useState(false)
+  const [note, setNote] = useState<string | null>(null) // 다른 AI와 나눈 지난 대화를 불러왔을 때 안내
+  const providerRef = useRef<string | null>(null)
+  providerRef.current = status?.provider ?? null
   const session = useRef<string | null>(null)
   const abort = useRef<AbortController | null>(null)
   const ctx = useRef({ datasetId, experimentId, current })
@@ -47,15 +51,18 @@ export function useChat(datasetId: string | null, experimentId: number | null, c
     setBusy(false)
     session.current = null
     setMsgs([])
+    setNote(null)
     if (!datasetId) return
     let alive = true
     api.chatHistory(datasetId)
       .then((h) => {
         // 기록이 오기 전에 이미 새 질문을 보냈다면 기록(과 그 세션)은 쓰지 않는다
         if (!alive || !h.session_id || session.current || abort.current || msgsRef.current.length) return
-        session.current = h.session_id
+        // 다른 AI와 나눈 대화는 보여 주기만 하고 이어 가지 않는다 (다음 질문은 새 대화)
+        if (h.other_provider) setNote(`지난 대화는 ${h.other_provider}와 나눈 것입니다. 새 질문은 지금 모델로 새 대화를 시작합니다.`)
+        else session.current = h.session_id
         setMsgs(h.messages.map((m) => ({
-          id: m.id, role: m.role, text: m.text, tools: m.tools, actions: m.actions, applied: m.applied, error: m.error,
+          id: m.id, role: m.role, text: m.text, tools: m.tools, actions: m.actions, applied: m.applied, error: m.error, model: m.model_label,
         })))
       })
       .catch(() => {})
@@ -74,6 +81,7 @@ export function useChat(datasetId: string | null, experimentId: number | null, c
     const { datasetId: ds, experimentId: exp, current: cur } = ctx.current
     if (!q || abort.current || !ds) return false
     setBusy(true)
+    setNote(null)
     setMsgs((ms) => [...ms, { role: 'user', text: q }, { role: 'assistant', text: '', tools: [], pending: true }])
     const ctrl = new AbortController()
     abort.current = ctrl
@@ -86,7 +94,7 @@ export function useChat(datasetId: string | null, experimentId: number | null, c
           else if (e.type === 'tool') patchLast((m) => ({ ...m, tools: [...(m.tools ?? []), e.label] }))
           else if (e.type === 'done') {
             session.current = e.session_id
-            patchLast((m) => ({ ...m, id: e.message_id, text: e.text, actions: e.actions, applied: e.actions.map(() => false), pending: false }))
+            patchLast((m) => ({ ...m, id: e.message_id, text: e.text, actions: e.actions, applied: e.actions.map(() => false), pending: false, model: e.model_label }))
           } else if (e.type === 'error') {
             if (e.session_id) session.current = e.session_id
             patchLast((m) => ({ ...m, text: e.message, error: true, pending: false }))
@@ -127,11 +135,26 @@ export function useChat(datasetId: string | null, experimentId: number | null, c
     supersede()
     setBusy(false)
     session.current = null
+    setNote(null)
     setMsgs([])
   }, [])
   const refreshStatus = useCallback(() => api.assistantStatus(true).then(setStatus).catch(() => {}), [])
+  // 다른 AI의 대화 세션은 이어 갈 수 없으므로, 모델을 바꾸면 새 대화로 시작한다 (예전 대화는 화면에서만 지움)
+  const selectModel = useCallback(async (provider: string, model: string) => {
+    const before = providerRef.current
+    const st = await api.setAssistantModel(provider, model)
+    const changedProvider = before !== null && st.provider !== before
+    setStatus(st)
+    if (changedProvider) {
+      supersede()
+      setBusy(false)
+      session.current = null
+      setMsgs([])
+    }
+    return st
+  }, [])
 
-  return { status, msgs, busy, send, stop, reset, markApplied, refreshStatus }
+  return { status, msgs, busy, note, send, stop, reset, markApplied, refreshStatus, selectModel }
 }
 
 /** 가장 최근 답변의 모델 평가 (목표에 비춰 추천 / 비추천). 새 목표를 말하면 갱신된다. */

@@ -1,7 +1,7 @@
-"""헤르메스 대화: 사용자 PC에 설치·로그인된 Claude Code CLI(`claude -p`)를 호출한다 (기획서 9.5, D5).
+"""헤르메스 대화: 사용자 PC에 설치·로그인된 AI CLI(Claude Code · Codex · Gemini)를 호출한다 (기획서 9.5, D5).
 
 - 원본 데이터 행은 보내지 않는다. 스키마·요약 통계·결과 JSON·실험 기록만 컨텍스트로 넘긴다.
-- 파일·명령 도구는 끄고 WebSearch/WebFetch만 허용한다 (레퍼런스 검색용).
+- 파일·명령 도구는 끄고 웹 검색만 허용한다 (레퍼런스 검색용). 제공자별 호출 방식은 providers.py.
 - 답변 끝의 ```hermes-actions``` 블록은 레지스트리로 검증한 것만 [적용] 버튼으로 내보낸다.
 """
 
@@ -9,20 +9,17 @@ import json
 import os
 import queue
 import re
-import shutil
 import subprocess
 import sys
 import threading
 import time
-from pathlib import Path
 
-from . import codegen, datasets, store
+from . import codegen, datasets, providers, settings, store
 from .config import DATA_DIR
 from .registry import SpecError, get_algorithm, load_registry, resolve_hyperparams
 
-MODEL = os.environ.get("HERMES_CLAUDE_MODEL", "sonnet")
 TIMEOUT_SEC = int(os.environ.get("HERMES_CLAUDE_TIMEOUT", "300"))
-WORK_DIR = DATA_DIR / "assistant"  # CLI의 작업 폴더 (프로젝트 CLAUDE.md·설정이 섞이지 않도록 분리)
+WORK_DIR = DATA_DIR / "assistant"  # CLI의 작업 폴더 (프로젝트 CLAUDE.md·설정이 섞이지 않도록 분리, 제공자별 하위 폴더)
 _FLAGS = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
 
 SYSTEM_PROMPT = """너는 '헤르메스'다. 사용자의 PC에서 동작하는 AI 데이터과학자 앱의 페르소나이며, 사용자와 함께 데이터로 실험한다.
@@ -78,48 +75,44 @@ SYSTEM_PROMPT = """너는 '헤르메스'다. 사용자의 PC에서 동작하는 
      이유는 목표와 연결해 한 문장으로. 데이터 형식상 아예 못 쓰는 알고리즘은 앱이 이미 막으므로 적지 않아도 된다."""
 
 
-# ---------------------------------------------------------------- Claude Code CLI 탐지
-def claude_cmd() -> list[str] | None:
-    if p := os.environ.get("HERMES_CLAUDE_BIN"):
-        return [p]
-    if p := shutil.which("claude"):
-        return [p]
-    for cand in (Path.home() / ".local" / "bin" / "claude.exe", Path.home() / ".local" / "bin" / "claude"):
-        if cand.exists():
-            return [str(cand)]
-    return None
-
-
-def _env() -> dict:
-    # 헤르메스용 호출에는 사용자의 OMC 훅·플러그인이 끼어들지 않게 한다
-    return {**os.environ, "DISABLE_OMC": "1", "PYTHONIOENCODING": "utf-8"}
+# ---------------------------------------------------------------- 제공자·모델 선택과 상태
+def current() -> tuple[providers.Provider, str]:
+    cfg = settings.load()
+    p = providers.get(cfg.get("assistant_provider") or "claude")
+    model = cfg.get("assistant_model")
+    if model is None or (model and model not in {m["id"] for m in p.models()}):
+        model = p.default_model
+    return p, model
 
 
 _status_cache: tuple[float, dict] | None = None
 
 
 def status(force: bool = False) -> dict:
-    """설치·로그인 여부. `claude auth status`는 1~2초 걸리므로 60초 캐시."""
+    """선택된 제공자·모델과, 제공자별 설치·로그인 여부. 로그인 확인은 1~2초 걸리므로 60초 캐시."""
     global _status_cache
     if _status_cache and not force and time.time() - _status_cache[0] < 60:
-        return _status_cache[1]
-    cmd = claude_cmd()
-    if not cmd:
-        res = {"available": False, "logged_in": False, "reason": "not_installed"}
+        all_st = _status_cache[1]
     else:
-        try:
-            out = subprocess.run(cmd + ["auth", "status"], capture_output=True, text=True, encoding="utf-8",
-                                 errors="replace", timeout=20, env=_env(), creationflags=_FLAGS)
-            info = json.loads(out.stdout or "{}")
-            logged = bool(info.get("loggedIn"))
-            res = {"available": True, "logged_in": logged, "auth_method": info.get("authMethod"),
-                   "reason": None if logged else "not_logged_in"}
-        except (subprocess.SubprocessError, OSError, json.JSONDecodeError):
-            # 상태 확인이 안 되는 버전이면 일단 시도해 보게 한다
-            res = {"available": True, "logged_in": True, "reason": None}
-    res["model"] = MODEL
-    _status_cache = (time.time(), res)
-    return res
+        all_st = {pid: p.status() for pid, p in providers.PROVIDERS.items()}
+        _status_cache = (time.time(), all_st)
+    p, model = current()
+    st = all_st[p.id]
+    return {"available": st["available"], "logged_in": st["logged_in"], "reason": st["reason"],
+            "provider": p.id, "model": model, "label": providers.label(p.id, model),
+            "product": p.product, "install_hint": p.install_hint, "login_hint": p.login_hint, "install_url": p.install_url,
+            "providers": list(all_st.values())}
+
+
+def select(provider_id: str, model: str | None) -> dict:
+    if provider_id not in providers.PROVIDERS:
+        raise SpecError(f"알 수 없는 AI 제공자: {provider_id}")
+    p = providers.get(provider_id)
+    model = p.default_model if model is None else str(model)
+    if model not in {m["id"] for m in p.models()} | {p.default_model}:
+        raise SpecError(f"{p.name}에서 쓸 수 없는 모델: {model}")
+    settings.update({"assistant_provider": p.id, "assistant_model": model})
+    return status()
 
 
 # ---------------------------------------------------------------- 컨텍스트 조립
@@ -308,77 +301,64 @@ def validate_actions(raw: list, current: dict | None, columns: list[str], datase
 
 
 # ---------------------------------------------------------------- 실행 (스트리밍)
-def _friendly_error(text: str) -> str:
-    low = text.lower()
-    if "authenticate" in low or "login" in low or "/login" in low:
-        return ("Claude Code 로그인이 필요합니다. 터미널(PowerShell)에서 `claude`를 실행한 뒤 `/login`으로 "
-                "로그인하고 다시 시도하세요.")
-    if "usage limit" in low or "rate limit" in low or "limit reached" in low:
-        return "Claude 구독 사용 한도에 도달했습니다. 잠시 후 다시 시도하세요."
-    return text.strip()[-500:] or "Claude Code 호출에 실패했습니다."
-
-
-def _command(session_id: str | None) -> list[str]:
-    cmd = claude_cmd()
-    if not cmd:
-        raise SpecError("Claude Code(claude)를 찾을 수 없습니다. 설치 후 로그인하세요: https://claude.com/claude-code")
-    args = cmd + ["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
-                  "--model", MODEL, "--system-prompt", SYSTEM_PROMPT,
-                  "--tools", "WebSearch,WebFetch", "--allowedTools", "WebSearch", "WebFetch",
-                  "--strict-mcp-config", "--setting-sources", "local"]
-    if session_id:
-        if not re.fullmatch(r"[0-9a-fA-F-]{8,64}", session_id):
-            raise SpecError("잘못된 대화 세션입니다.")
-        args += ["--resume", session_id]
-    return args
-
-
-def _tool_label(name: str, inp: dict) -> str:
-    if name == "WebSearch":
-        return f"웹 검색: {inp.get('query', '')}"
-    if name == "WebFetch":
-        return f"페이지 읽기: {inp.get('url', '')}"
-    return name
-
-
-def stream_chat(message: str, dataset_id: str, current: dict | None, experiment_id: int | None,
+def stream_chat(message: str, dataset_id: str, current_cfg: dict | None, experiment_id: int | None,
                 session_id: str | None, stop: threading.Event):
     """NDJSON 이벤트(dict)를 차례로 내보낸다: delta / tool / done / error."""
-    ctx = build_context(dataset_id, current, experiment_id)
+    prov, model = current()
+    if not prov.cmd():
+        raise SpecError(f"{prov.product}를 찾을 수 없습니다. {prov.install_hint}")
+    # 세션은 제공자마다 따로다: 다른 제공자로 시작한 대화는 이어 갈 수 없으므로 새 대화로 시작한다
+    if session_id is not None:
+        providers._check_session(session_id)  # 형식이 틀리면 400
+        # DB에 있는, 같은 AI가 만든 대화만 이어 간다
+        if store.chat_session_provider(session_id) != prov.id:
+            session_id = None
+    ctx = build_context(dataset_id, current_cfg, experiment_id)
     columns = [c["name"] for c in ctx["columns"]]
-    args = _command(session_id)
-    WORK_DIR.mkdir(parents=True, exist_ok=True)
-    proc = subprocess.Popen(args, cwd=WORK_DIR, env=_env(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+    workdir = WORK_DIR if prov.id == "claude" else WORK_DIR / prov.id  # Claude 세션은 기존 작업 폴더 경로에 묶여 있다
+    workdir.mkdir(parents=True, exist_ok=True)
+    args, env = prov.command(model, session_id, SYSTEM_PROMPT, workdir)
+    proc = subprocess.Popen(args, cwd=workdir, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
                             creationflags=_FLAGS)
     lines: queue.Queue = queue.Queue()
+    err_lines: list[str] = []
 
     def pump():
         for ln in proc.stdout:
             lines.put(ln)
         lines.put(None)
 
+    def pump_err():
+        for ln in proc.stderr:
+            err_lines.append(ln)
+
     threading.Thread(target=pump, daemon=True).start()
+    t_err = threading.Thread(target=pump_err, daemon=True)
+    t_err.start()
     try:
         proc.stdin.write(build_prompt(message, ctx))
         proc.stdin.close()
     except OSError:
         pass
 
+    parser = prov.parser()
     deadline = time.time() + TIMEOUT_SEC
     text_parts: list[str] = []
     tools: list[str] = []
     new_session = session_id
     final = None
     saved = False
+    started = time.time()
 
     def save(answer: str, actions: list | None = None, error: bool = False):
         nonlocal saved
         if saved:
             return None
         saved = True
-        store.insert_chat(dataset_id, new_session, "user", message)
-        return store.insert_chat(dataset_id, new_session, "assistant", answer, tools, actions, error)
+        store.insert_chat(dataset_id, new_session, "user", message, provider=prov.id, model=model)
+        return store.insert_chat(dataset_id, new_session, "assistant", answer, tools, actions, error,
+                                 provider=prov.id, model=model)
 
     def save_stopped():
         """중지되면 받은 데까지만 기록. 아직 한 글자도 오지 않았으면 질문·답 모두 기록하지 않는다."""
@@ -410,40 +390,41 @@ def stream_chat(message: str, dataset_id: str, current: dict | None, experiment_
                 ev = json.loads(ln)
             except json.JSONDecodeError:
                 continue
-            t = ev.get("type")
-            if ev.get("session_id"):
-                new_session = ev["session_id"]
-            if t == "stream_event":
-                e = ev.get("event") or {}
-                if e.get("type") == "content_block_delta" and (e.get("delta") or {}).get("type") == "text_delta":
-                    chunk = e["delta"].get("text", "")
-                    text_parts.append(chunk)
-                    yield {"type": "delta", "text": chunk}
-                elif e.get("type") == "message_start" and text_parts:
-                    # 도구 사용 뒤 새 메시지가 시작되면 문단을 나눈다
-                    text_parts.append("\n\n")
-                    yield {"type": "delta", "text": "\n\n"}
-            elif t == "assistant":
-                for block in (ev.get("message") or {}).get("content") or []:
-                    if block.get("type") == "tool_use":
-                        label = _tool_label(block.get("name", ""), block.get("input") or {})
-                        tools.append(label)
-                        yield {"type": "tool", "name": block.get("name"), "label": label}
-            elif t == "result":
-                final = ev
-        proc.wait(timeout=10)
-        if final is None or final.get("is_error"):
-            err = _friendly_error(str((final or {}).get("result") or proc.stderr.read()))
+            if not isinstance(ev, dict):
+                continue
+            for kind, val in parser.feed(ev):
+                if kind == "session":
+                    new_session = val
+                elif kind == "delta" and val:
+                    text_parts.append(val)
+                    yield {"type": "delta", "text": val}
+                elif kind == "tool":
+                    tools.append(val)
+                    yield {"type": "tool", "name": val.split(":")[0], "label": val}
+                elif kind == "final":
+                    final = val
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:  # 출력을 닫고도 끝나지 않는 CLI
+            proc.kill()
+        t_err.join(timeout=2)
+        if final is not None and final["ok"] and not "".join(text_parts).strip() and not final.get("text"):
+            final = {"ok": False, "error": "AI가 빈 답변을 보냈습니다. 다시 시도해 보세요."}
+        if final is None or not final["ok"]:
+            raw = ((final or {}).get("error") or getattr(parser, "err", None)
+                   or "".join(ln for ln in err_lines if "Reading" not in ln) or "응답이 비어 있습니다.")
+            err = prov.friendly_error(raw)
             save(err, error=True)
             yield {"type": "error", "message": err, "session_id": new_session}
             return
-        # result에는 마지막 메시지만 담기므로, 도구 사용 전 문단까지 포함한 스트림 텍스트를 우선 쓴다
-        full = "".join(text_parts).strip() or final.get("result") or ""
+        # 스트림 텍스트(도구 사용 전 문단 포함)를 우선 쓴다
+        full = "".join(text_parts).strip() or final.get("text") or ""
         clean, raw_actions = split_actions(full)
-        actions = validate_actions(raw_actions, current, columns, dataset_id)
+        actions = validate_actions(raw_actions, current_cfg, columns, dataset_id)
         msg_id = save(clean, actions)
         yield {"type": "done", "session_id": new_session, "text": clean, "actions": actions, "message_id": msg_id,
-               "duration_ms": final.get("duration_ms")}
+               "duration_ms": int((time.time() - started) * 1000), "provider": prov.id, "model": model,
+               "model_label": providers.label(prov.id, model)}
     finally:
         # [중지]로 연결이 끊기면 제너레이터가 닫히며 여기로 온다 → 받은 데까지 기록
         if not saved and stop.is_set():

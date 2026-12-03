@@ -54,7 +54,9 @@ CREATE TABLE IF NOT EXISTS chat_messages (
     actions TEXT,                  -- JSON: 설정 변경안
     applied TEXT,                  -- JSON: 변경안별 적용 여부
     error INTEGER NOT NULL DEFAULT 0,
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    provider TEXT,                 -- 답한 AI (claude | codex | gemini)
+    model TEXT
 );
 CREATE INDEX IF NOT EXISTS ix_chat_dataset ON chat_messages(dataset_id, id);
 """
@@ -80,6 +82,10 @@ def init_db() -> None:
         for col, typ in (("r_run", "TEXT"), ("cv_folds", "INTEGER"), ("tuning", "TEXT")):  # 이전 버전 DB
             if col not in cols:
                 con.execute(f"ALTER TABLE experiments ADD COLUMN {col} {typ}")
+        chat_cols = {r[1] for r in con.execute("PRAGMA table_info(chat_messages)")}
+        for col in ("provider", "model"):
+            if col not in chat_cols:
+                con.execute(f"ALTER TABLE chat_messages ADD COLUMN {col} TEXT")
 
 
 def now() -> str:
@@ -164,15 +170,25 @@ def list_experiments(dataset_id: str | None = None) -> list[dict]:
 
 # ---------------------------------------------------------------- 헤르메스 대화 기록
 def insert_chat(dataset_id: str, session_id: str | None, role: str, text: str, tools: list | None = None,
-                actions: list | None = None, error: bool = False) -> int:
+                actions: list | None = None, error: bool = False, provider: str | None = None,
+                model: str | None = None) -> int:
     with connect() as con:
         cur = con.execute(
-            "INSERT INTO chat_messages (dataset_id, session_id, role, text, tools, actions, applied, error, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO chat_messages (dataset_id, session_id, role, text, tools, actions, applied, error, created_at, "
+            "provider, model) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (dataset_id, session_id, role, text, json.dumps(tools or [], ensure_ascii=False),
-             json.dumps(actions or [], ensure_ascii=False), json.dumps([False] * len(actions or [])), int(error), now()),
+             json.dumps(actions or [], ensure_ascii=False), json.dumps([False] * len(actions or [])), int(error), now(),
+             provider, model),
         )
         return int(cur.lastrowid)
+
+
+def chat_session_provider(session_id: str) -> str | None:
+    """대화 세션을 만든 AI 제공자. 이전 버전 기록(제공자 미기록)은 Claude."""
+    with connect() as con:
+        r = con.execute("SELECT provider FROM chat_messages WHERE session_id = ? ORDER BY id DESC LIMIT 1",
+                        (session_id,)).fetchone()
+    return None if r is None else (r[0] or "claude")
 
 
 def latest_chat(dataset_id: str) -> dict:
