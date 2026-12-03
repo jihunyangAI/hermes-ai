@@ -1,0 +1,42 @@
+id: naive_bayes
+part: machine_learning
+name: 나이브 베이즈
+order: 8
+tasks: [classification]
+description: 피처들이 서로 독립이라고 가정하고 베이즈 정리로 클래스 확률을 계산합니다. 매우 빠른 기준 모델입니다.
+template: ml
+hyperparameters:
+  - key: var_smoothing
+    label: 분산 보정 (안정화용 작은 값)
+    type: float
+    widget: number
+    default: 0.000000001
+    search: [0.000000001, 0.0000001, 0.00001, 0.001]  # 자동 탐색 후보
+    min: 0.0
+    max: 1.0
+    help: 분산이 0에 가까운 피처 때문에 계산이 불안정해지는 것을 막습니다.
+    map: { python: var_smoothing, r: "(없음, laplace = 0)" }
+references:
+  - { type: doc, title: "scikit-learn Naive Bayes", url: "https://scikit-learn.org/stable/modules/naive_bayes.html" }
+  - { type: doc, title: "e1071 naiveBayes (R)", url: "https://cran.r-project.org/package=e1071" }
+guide:
+  how: 클래스마다 각 피처가 어떤 분포를 가지는지(수치형은 정규분포) 학습한 뒤, 새 데이터가 각 클래스에서 나올 확률을 피처별 확률의 곱으로 계산합니다.
+  strengths:
+  - 학습과 예측이 매우 빠릅니다
+  - 데이터가 적어도 잘 동작합니다
+  - 확률을 직접 계산하는 단순한 기준 모델입니다
+  good_when:
+  - 빠른 기준 성능이 필요할 때
+  - 피처가 서로 거의 독립일 때
+  weaknesses:
+  - issue: 피처들이 서로 독립이라는 가정이 실제로는 잘 맞지 않아 확률이 과신되기 쉽습니다
+    fix: 정확도는 괜찮아도 확률값 자체는 그대로 믿지 말고, 다른 모델과 ROC-AUC를 비교하세요
+  - issue: Python은 범주형을 원-핫한 뒤 정규분포로, R은 범주형을 빈도로 다뤄 결과가 다를 수 있습니다
+    fix: 수치형 피처 위주로 비교하세요
+  tries:
+  - 로지스틱 회귀와 비교해 독립 가정의 손해가 얼마나 큰지 확인
+  params:
+    var_smoothing:
+      meaning: 모든 분산에 더하는 작은 값 (가장 큰 분산 대비 비율)
+      up: 분포가 넓어져 예측이 덜 극단적입니다
+      down: 학습 데이터의 분포를 그대로 씁니다

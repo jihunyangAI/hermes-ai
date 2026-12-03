@@ -66,6 +66,18 @@ def _ml_points(algo_id: str, task: str, r: dict, hp: dict):
             points.append(f"RMSE {m['rmse']:.4g}: 평균만 예측했을 때({base['rmse']:.4g})보다 오차가 "
                           f"{_pct(1 - m['rmse'] / base['rmse'])} 줄었습니다." + (f" 평균 절대 오차(MAE)는 {m['mae']:.4g}입니다." if "mae" in m else ""))
         gap = tm.get("r2", r2) - r2
+    if r.get("coef_nonzero"):
+        nz = r["coef_nonzero"]
+        if nz["nonzero"] < nz["total"]:
+            points.append(f"규제로 계수 {nz['total'] - nz['nonzero']}개가 0이 되어 {nz['nonzero']}/{nz['total']}개 변수만 남았습니다 (L1이 덜 중요한 변수를 골라냄).")
+    lc = (r.get("plots") or {}).get("loss_curve")
+    if lc:
+        n_ep, max_it = len(lc["loss"]), int(hp.get("max_iter", 0))
+        if max_it and n_ep >= max_it:
+            issues.append({"issue": f"최대 반복 수({max_it})까지 학습하고도 멈추지 않았습니다 → 아직 덜 학습(수렴 전)됐을 수 있습니다.",
+                           "fix": f"최대 반복 수를 {max_it * 2} 정도로 늘리거나 학습률을 높여 보세요"})
+        else:
+            points.append(f"신경망은 {n_ep}번 반복(에포크) 후 학습을 마쳤습니다" + (" (검증 점수가 더 오르지 않아 조기 종료)." if hp.get("early_stopping") else "."))
     if gap > 0.1:
         fixes = {
             "lightgbm": f"잎 수를 {max(4, int(hp.get('num_leaves', 31)) // 2)} 정도로 줄이거나 잎 최소 샘플 수를 늘리세요",
@@ -74,6 +86,12 @@ def _ml_points(algo_id: str, task: str, r: dict, hp: dict):
             "decision_tree": f"최대 깊이를 {max(2, int(hp.get('max_depth', 6)) - 2)} 정도로 낮추세요",
             "xgboost": f"최대 깊이를 {max(2, int(hp.get('max_depth', 6)) - 2)}로 낮추고 학습률 0.05, 샘플링 비율 0.8을 써 보세요",
             "random_forest": "리프 최소 샘플 수를 5~10으로 늘리거나 최대 깊이를 10 정도로 제한하세요",
+            "extra_trees": "리프 최소 샘플 수를 5~10으로 늘리거나 최대 깊이를 10 정도로 제한하세요",
+            "gradient_boosting": f"학습률을 {max(0.01, float(hp.get('learning_rate', 0.1)) / 2):g}로 낮추고 행 샘플링을 0.8로, 트리 깊이를 {max(2, int(hp.get('max_depth', 3)) - 1)}로 줄여 보세요",
+            "adaboost": "약한 분류기 개수를 줄이거나 트리 깊이를 1로 낮추세요 (잡음 데이터에 가중치가 쏠렸을 수 있음)",
+            "linear_model": f"규제 강도를 {float(hp.get('alpha', 1.0)) * 10:g} 정도로 높이세요",
+            "mlp": f"L2 규제를 {max(0.001, float(hp.get('alpha', 0.0001)) * 10):g} 정도로 높이거나 은닉층을 줄이고, 조기 종료를 켜세요",
+            "naive_bayes": "피처 수를 줄이거나 분산 보정값을 높이세요",
         }
         issues.append({"issue": f"학습 성능이 테스트보다 {gap * 100:.0f}%p 높습니다 → 학습 데이터를 외우는 과적합 신호입니다.",
                        "fix": fixes.get(algo_id, "모델을 단순하게(규제 강화) 하세요")})
@@ -396,7 +414,7 @@ def explain(spec, result: dict, tuning: dict | None = None) -> dict:
     if not result.get("cv") and spec.task != "test" and (result.get("n_train") or 0) + (result.get("n_test") or 0) < 2000:
         cv_tries = ["교차검증(5겹)을 켜고 다시 실행 — 데이터가 많지 않아 테스트 점수가 분할 운에 흔들릴 수 있습니다"]
     tp, _, tt = _tuning_points(tuning, spec.algo) if tuning else ([], [], [])
-    if spec.algo.get("part") == "machine_learning" and not tuning:
+    if spec.algo.get("template") == "ml" and not tuning:
         tries.insert(0, "[🎯 자동 탐색]으로 하이퍼파라미터 조합을 교차검증으로 찾아보기")
     detected = issues + ci
     g = spec.algo.get("guide") or {}

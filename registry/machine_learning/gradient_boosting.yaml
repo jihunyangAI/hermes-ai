@@ -1,0 +1,101 @@
+id: gradient_boosting
+part: machine_learning
+name: 그래디언트 부스팅
+order: 4
+tasks: [regression, classification]
+description: 앞 트리의 오차를 다음 트리가 고쳐 나가는 부스팅의 기본형입니다 (scikit-learn / R gbm).
+template: ml
+hyperparameters:
+  - key: n_estimators
+    label: 트리(라운드) 개수
+    type: int
+    widget: slider
+    default: 100
+    search: [50, 100, 200, 400]  # 자동 탐색 후보
+    min: 10
+    max: 1000
+    step: 10
+    help: 학습률이 작을수록 더 많은 라운드가 필요합니다.
+    map: { python: n_estimators, r: n.trees }
+  - key: learning_rate
+    label: 학습률
+    type: float
+    widget: slider
+    default: 0.1
+    search: [0.01, 0.05, 0.1, 0.2]  # 자동 탐색 후보
+    min: 0.001
+    max: 1.0
+    step: 0.01
+    map: { python: learning_rate, r: shrinkage }
+  - key: max_depth
+    label: 트리 최대 깊이
+    type: int
+    widget: slider
+    default: 3
+    search: [2, 3, 4, 5, 6]  # 자동 탐색 후보
+    min: 1
+    max: 10
+    step: 1
+    map: { python: max_depth, r: interaction.depth }
+  - key: subsample
+    label: 행 샘플링 비율
+    type: float
+    widget: slider
+    default: 1.0
+    search: [0.6, 0.8, 1.0]  # 자동 탐색 후보
+    min: 0.3
+    max: 1.0
+    step: 0.05
+    help: 1보다 작으면 라운드마다 일부 행만 써서 과적합을 줄입니다 (확률적 부스팅).
+    map: { python: subsample, r: bag.fraction }
+  - key: min_samples_leaf
+    label: 리프 최소 샘플 수
+    type: int
+    widget: number
+    default: 1
+    search: [1, 5, 10, 20]  # 자동 탐색 후보
+    min: 1
+    max: 100
+    map: { python: min_samples_leaf, r: n.minobsinnode }
+references:
+  - { type: paper, title: "Greedy function approximation: A gradient boosting machine", authors: "J. H. Friedman", year: 2001, doi: "10.1214/aos/1013203451" }
+  - { type: doc, title: "scikit-learn Gradient Boosting", url: "https://scikit-learn.org/stable/modules/ensemble.html#gradient-boosting" }
+  - { type: doc, title: "gbm (R)", url: "https://cran.r-project.org/package=gbm" }
+guide:
+  how: 얕은 트리를 하나씩 순서대로 만들면서, 매번 지금까지의 예측이 틀린 만큼(잔차·기울기)을 새 트리가 학습해 더합니다. 학습률만큼씩 조금씩 고쳐 나갑니다.
+  strengths:
+  - 표 데이터에서 성능이 좋은 편입니다
+  - XGBoost·LightGBM의 원리를 가장 단순하게 보여 주는 모델입니다
+  - 변수 중요도를 줍니다
+  good_when:
+  - 부스팅의 기본 성능을 보고 싶을 때
+  - 데이터가 크지 않을 때 (수만 행 이하)
+  weaknesses:
+  - issue: 트리를 순서대로 만들어 XGBoost·LightGBM보다 느립니다
+    fix: 데이터가 크면 LightGBM·XGBoost를 쓰세요
+  - issue: 라운드가 많고 학습률이 크면 과적합됩니다
+    fix: 학습률을 0.05 이하로 낮추고 라운드를 늘리거나, 행 샘플링을 0.8로 낮추세요
+  tries:
+  - XGBoost·LightGBM과 같은 조건으로 비교
+  - 학습률 0.05 + 라운드 200으로 바꿔 테스트 성능 비교
+  params:
+    n_estimators:
+      meaning: 순서대로 더해지는 트리의 수
+      up: 학습 데이터에 더 잘 맞지만 과적합 위험이 커집니다
+      down: 덜 학습되어 과소적합될 수 있습니다
+    learning_rate:
+      meaning: 트리 하나가 예측을 고치는 폭
+      up: 빨리 학습하지만 과적합되기 쉽습니다
+      down: 천천히 안정적으로 학습합니다 (라운드를 늘려야 함)
+    max_depth:
+      meaning: 각 트리의 깊이 (변수 간 상호작용을 몇 단계까지 볼지)
+      up: 복잡한 상호작용을 학습합니다 (과적합 위험)
+      down: 단순한 효과 위주로 학습합니다
+    subsample:
+      meaning: 라운드마다 쓰는 학습 행의 비율
+      up: 1이면 모든 행을 씁니다
+      down: 무작위성이 커져 과적합이 줄어듭니다
+    min_samples_leaf:
+      meaning: 잎 하나에 들어가야 하는 최소 데이터 수
+      up: 예측이 부드러워집니다
+      down: 세밀하게 맞춰 과적합되기 쉽습니다

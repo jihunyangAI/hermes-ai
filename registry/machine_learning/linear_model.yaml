@@ -1,0 +1,75 @@
+id: linear_model
+part: machine_learning
+name: 선형·로지스틱 회귀 (규제)
+order: 7
+tasks: [regression, classification]
+description: 계수가 너무 커지지 않게 벌점(규제)을 주는 선형 모델입니다. Ridge·Lasso·ElasticNet(회귀) / 규제 로지스틱(분류). 수치형 피처는 표준화합니다.
+template: ml
+hyperparameters:
+  - key: penalty
+    label: 규제 종류
+    type: enum
+    options: [none, ridge, lasso, elasticnet]
+    default: ridge
+    search: [ridge, lasso, elasticnet]  # 자동 탐색 후보
+    help: "ridge: 계수를 고르게 줄임 / lasso: 쓸모없는 변수의 계수를 0으로 / elasticnet: 둘의 혼합 / none: 규제 없음"
+    map: { python: "Ridge/Lasso/ElasticNet · LogisticRegression(l1_ratio)", r: "glmnet alpha" }
+  - key: alpha
+    label: 규제 강도 (클수록 계수를 더 줄임)
+    type: float
+    widget: number
+    default: 1.0
+    search: [0.001, 0.01, 0.1, 1.0, 10.0]  # 자동 탐색 후보
+    min: 0.00001
+    max: 1000
+    help: 분류에서는 C = 1 / 규제 강도로 바꿔 씁니다. 규제 종류가 none이면 쓰이지 않습니다.
+    map: { python: "alpha (분류: C = 1/alpha)", r: lambda }
+  - key: l1_ratio
+    label: L1 비율 (ElasticNet 전용, 1 = Lasso)
+    type: float
+    widget: slider
+    default: 0.5
+    search: [0.1, 0.5, 0.9]  # 자동 탐색 후보
+    min: 0.0
+    max: 1.0
+    step: 0.05
+    help: elasticnet일 때만 쓰입니다. 0에 가까우면 Ridge, 1에 가까우면 Lasso처럼 동작합니다.
+    map: { python: l1_ratio, r: alpha }
+references:
+  - { type: paper, title: "Regression Shrinkage and Selection via the Lasso", authors: "R. Tibshirani", year: 1996, doi: "10.1111/j.2517-6161.1996.tb02080.x" }
+  - { type: paper, title: "Regularization and variable selection via the elastic net", authors: "H. Zou, T. Hastie", year: 2005, doi: "10.1111/j.1467-9868.2005.00503.x" }
+  - { type: doc, title: "scikit-learn Linear Models", url: "https://scikit-learn.org/stable/modules/linear_model.html" }
+  - { type: doc, title: "glmnet (R)", url: "https://cran.r-project.org/package=glmnet" }
+guide:
+  how: 피처마다 계수(가중치)를 곱해 더하는 선형 모델에, 계수가 커질수록 벌점을 주어 과적합을 막습니다. 분류는 이 합을 로지스틱 함수로 확률로 바꿉니다.
+  strengths:
+  - 계수의 부호와 크기로 '어떤 변수가 어느 방향으로 영향을 주는지' 바로 읽을 수 있습니다
+  - 학습이 빠르고 변수가 많아도 안정적입니다
+  - Lasso는 쓸모없는 변수의 계수를 0으로 만들어 변수 선택까지 해 줍니다
+  good_when:
+  - 해석 가능한 기준 모델이 필요할 때
+  - 변수가 많고 서로 상관이 높을 때 (Ridge·ElasticNet)
+  weaknesses:
+  - issue: 변수와 타겟의 관계가 곡선이거나 변수끼리 상호작용하면 잘 맞추지 못합니다
+    fix: 트리 기반 모델(랜덤포레스트·부스팅)과 성능을 비교하세요
+  - issue: 규제 강도에 따라 결과가 크게 달라집니다
+    fix: 🎯 자동 탐색으로 규제 강도를 0.001~10 범위에서 찾아보세요
+  tries:
+  - 규제 종류를 lasso로 바꿔 계수가 0이 되는 변수(덜 중요한 변수)를 확인
+  - 같은 데이터로 랜덤포레스트·XGBoost와 비교해 비선형성이 큰지 확인
+  params:
+    penalty:
+      meaning: 계수에 벌점을 주는 방식
+      options:
+        none: '규제 없음: 일반 선형/로지스틱 회귀와 같습니다'
+        ridge: 'Ridge(L2): 모든 계수를 고르게 작게 만듭니다. 상관 높은 변수가 많을 때 안정적입니다'
+        lasso: 'Lasso(L1): 덜 중요한 변수의 계수를 정확히 0으로 만들어 변수를 골라 줍니다'
+        elasticnet: 'ElasticNet: Ridge와 Lasso를 L1 비율만큼 섞습니다'
+    alpha:
+      meaning: 벌점의 세기
+      up: 계수가 더 작아져 단순한 모델이 됩니다 (과소적합 주의)
+      down: 일반 회귀에 가까워져 학습 데이터에 더 맞춥니다 (과적합 주의)
+    l1_ratio:
+      meaning: ElasticNet에서 L1(Lasso) 벌점의 비중
+      up: Lasso처럼 더 많은 계수를 0으로 만듭니다
+      down: Ridge처럼 계수를 고르게 줄입니다

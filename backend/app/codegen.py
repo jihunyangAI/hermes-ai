@@ -165,7 +165,9 @@ def build_spec(payload: dict) -> Spec:
     return Spec(ds, algo, task, target, features, group, hp, test_size, seed, warnings, cv_folds)
 
 
-SCALED = {"svm", "knn"}  # 표준화가 필요하고 자체 변수 중요도가 없는 모델
+SCALED = {"svm", "knn", "linear_model", "mlp"}  # 수치형 피처를 표준화하는 모델 (거리·여백·계수·경사 기반)
+PERMUTATION = {"svm", "knn", "naive_bayes", "mlp"}  # 자체 변수 중요도가 없어 순열 중요도를 쓰는 모델
+COEF = {"linear_model"}  # 계수 절댓값을 변수 중요도로 쓰는 모델
 
 
 def _packages(spec: Spec) -> tuple[str, list[str]]:
@@ -179,7 +181,8 @@ def _packages(spec: Spec) -> tuple[str, list[str]]:
         return "pandas numpy scipy statsmodels matplotlib", []
     py = "pandas numpy scikit-learn matplotlib" + {"xgboost": " xgboost", "lightgbm": " lightgbm"}.get(a, "")
     r = {"decision_tree": ["rpart"], "random_forest": ["ranger"], "xgboost": ["xgboost"], "lightgbm": ["lightgbm"],
-         "svm": ["e1071"], "knn": ["kknn"]}[a]
+         "svm": ["e1071"], "knn": ["kknn"], "linear_model": ["glmnet"], "extra_trees": ["ranger"], "gradient_boosting": ["gbm"],
+         "adaboost": ["rpart", "adabag"], "naive_bayes": ["e1071"], "mlp": ["nnet"]}[a]
     return py, r
 
 
@@ -203,7 +206,8 @@ def generate(spec: Spec, exp_no: int) -> dict[str, str]:
         "seed": spec.seed,
         "cv_folds": spec.cv_folds,
         "scaled": spec.algo["id"] in SCALED,
-        "permutation": spec.algo["id"] in SCALED,
+        "permutation": spec.algo["id"] in PERMUTATION,
+        "coef": spec.algo["id"] in COEF,
         "progress": {"fit": 15 if spec.cv_folds else 20, "eval": 30 if spec.cv_folds else 70},
         "created": datetime.now().strftime("%Y-%m-%d %H:%M"),
         "pip_packages": pip_packages,
@@ -261,7 +265,7 @@ def generate_tune(spec: Spec, n_iter: int) -> str:
         "target": spec.target, "features": spec.features, "group": spec.group, "task": spec.task,
         "task_label": TASK_LABEL[spec.task], "is_clf": spec.task == "classification", "hp": spec.hyperparams,
         "test_size": spec.test_size, "seed": spec.seed, "cv_folds": 0, "scaled": spec.algo["id"] in SCALED,
-        "permutation": spec.algo["id"] in SCALED, "progress": {"fit": 5, "eval": 95},
+        "permutation": spec.algo["id"] in PERMUTATION, "coef": spec.algo["id"] in COEF, "progress": {"fit": 5, "eval": 95},
         "created": datetime.now().strftime("%Y-%m-%d %H:%M"), "pip_packages": pip_packages, "r_packages": r_packages,
         "search": space, "n_iter": n_iter, "folds": folds, "scoring": tune_scoring(spec),
     }

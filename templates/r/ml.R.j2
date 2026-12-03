@@ -2,7 +2,7 @@
 suppressPackageStartupMessages({
 {% if algo.id == "decision_tree" %}
   library(rpart)
-{% elif algo.id == "random_forest" %}
+{% elif algo.id in ("random_forest", "extra_trees") %}
   library(ranger)
 {% elif algo.id == "xgboost" %}
   library(xgboost)
@@ -12,6 +12,17 @@ suppressPackageStartupMessages({
   library(e1071)
 {% elif algo.id == "knn" %}
   library(kknn)
+{% elif algo.id == "linear_model" %}
+  library(glmnet)
+{% elif algo.id == "gradient_boosting" %}
+  library(gbm)
+{% elif algo.id == "adaboost" %}
+  library(rpart)
+  library(adabag)
+{% elif algo.id == "naive_bayes" %}
+  library(e1071)
+{% elif algo.id == "mlp" %}
+  library(nnet)
 {% endif %}
 })
 
@@ -80,7 +91,7 @@ pred_of <- function(data, m = fit) predict(m, data, type = "class")
 pred_of <- function(data, m = fit) predict(m, data)
 {% endif %}
 importance <- sort(fit$variable.importance / sum(fit$variable.importance), decreasing = TRUE)
-{% elif algo.id == "random_forest" %}
+{% elif algo.id in ("random_forest", "extra_trees") %}
 p <- length(FEATURES)
 fit_model <- function(train) ranger(
   dependent.variable.name = TARGET, data = train,
@@ -88,6 +99,10 @@ fit_model <- function(train) ranger(
   max.depth = {{ hp.max_depth }},  # 0 = 제한 없음
   mtry = {{ {"sqrt": "max(1, floor(sqrt(p)))", "log2": "max(1, floor(log2(p)))", "all": "p"}[hp.max_features] }},  # 원-핫 전 변수 기준
   min.node.size = {{ hp.min_samples_leaf }},
+{% if algo.id == "extra_trees" %}
+  splitrule = "extratrees", num.random.splits = 1,  # 분할 기준값을 무작위로 (엑스트라 트리)
+  replace = FALSE, sample.fraction = 1,  # 부트스트랩 없이 학습 데이터 전체
+{% endif %}
   importance = "impurity",
 {% if is_clf %}
   probability = TRUE,
@@ -199,6 +214,135 @@ proba_of <- function(data, m = fit) knn_of(data, m)$prob[, classes, drop = FALSE
 pred_of <- function(data, m = fit) factor(classes[max.col(proba_of(data, m), ties.method = "first")], levels = classes)
 {% else %}
 pred_of <- function(data, m = fit) fitted(knn_of(data, m))
+{% endif %}
+{% elif algo.id == "linear_model" %}
+{% include "r/_scale.j2" %}
+# glmnet은 수치 행렬을 받는다: 범주형은 Python처럼 수준마다 0/1 열(원-핫)로
+X_of <- function(data) {
+  cats <- setdiff(FEATURES, num_cols)
+  ca <- setNames(lapply(cats, function(f) contrasts(data[[f]], contrasts = FALSE)), cats)
+  model.matrix(reformulate(paste0("`", gsub("`", "\\`", FEATURES, fixed = TRUE), "`")), data = data, contrasts.arg = if (length(cats)) ca)[, -1, drop = FALSE]
+}
+fit_model <- function(train) {
+  sc <- scaler_of(train)
+  m <- glmnet(X_of(sc(train)), train[[TARGET]],
+{% if is_clf %}
+              family = if (length(classes) > 2) "multinomial" else "binomial",
+{% else %}
+              family = "gaussian",
+{% endif %}
+              alpha = {{ {"none": 0, "ridge": 0, "lasso": 1, "elasticnet": hp.l1_ratio}[hp.penalty] }},  # glmnet의 alpha = L1 비율 (0 = Ridge, 1 = Lasso)
+{% if hp.penalty == "none" %}
+              lambda = 0,  # 규제 없음
+{% elif is_clf or hp.penalty == "ridge" %}
+              lambda = {{ hp.alpha }} / nrow(train),  # scikit-learn의 규제 강도 {{ hp.alpha }}를 glmnet 단위(1/n)로
+{% else %}
+              lambda = {{ hp.alpha }},  # scikit-learn Lasso·ElasticNet의 alpha와 같은 단위
+{% endif %}
+              standardize = FALSE, thresh = 1e-12)  # 수치형은 이미 표준화함 / 수렴 기준을 엄격하게
+  list(m = m, sc = sc)
+}
+fit <- fit_model(train)
+{% if is_clf %}
+proba_of <- function(data, m = fit) {
+  pr <- predict(m$m, X_of(m$sc(data)), type = "response")
+  if (length(dim(pr)) == 3) pr[, , 1] else cbind(1 - as.numeric(pr), as.numeric(pr))  # 이진 분류는 양성 확률만 반환됨
+}
+pred_of <- function(data, m = fit) factor(classes[max.col(proba_of(data, m), ties.method = "first")], levels = classes)
+cfl <- coef(fit$m)  # 다중 분류는 클래스별 계수 목록 → 클래스 평균
+if (is.list(cfl)) {
+  cf <- rowMeans(sapply(cfl, function(z) abs(as.numeric(z[-1, 1]))))
+  names(cf) <- rownames(cfl[[1]])[-1]
+} else {
+  cf <- setNames(abs(as.numeric(cfl[-1, 1])), rownames(cfl)[-1])
+}
+{% else %}
+pred_of <- function(data, m = fit) as.numeric(predict(m$m, X_of(m$sc(data))))
+cf <- coef(fit$m)
+cf <- setNames(abs(as.numeric(cf[-1, 1])), rownames(cf)[-1])
+{% endif %}
+importance <- sort(if (sum(cf) > 0) cf / sum(cf) else cf, decreasing = TRUE)  # 계수 절댓값 (합 1)
+cat("[계수] 0이 아닌 계수 ", sum(cf > 1e-12), "/", length(cf), "개\n", sep = "")
+{% elif algo.id == "gradient_boosting" %}
+formula <- reformulate(paste0("`", gsub("`", "\\`", FEATURES, fixed = TRUE), "`"), response = as.name(TARGET))
+fit_model <- function(train) {
+  d <- train[c(FEATURES, TARGET)]
+{% if is_clf %}
+  dist <- if (length(classes) > 2) "multinomial" else "bernoulli"
+  if (dist == "bernoulli") d[[TARGET]] <- as.integer(d[[TARGET]] == classes[2])  # bernoulli는 0/1 숫자 타겟
+{% else %}
+  dist <- "gaussian"
+{% endif %}
+  set.seed(SEED)
+  suppressWarnings(gbm(
+    formula, data = d, distribution = dist,
+    n.trees = {{ hp.n_estimators }},
+    shrinkage = {{ hp.learning_rate }},  # 학습률
+    interaction.depth = {{ hp.max_depth }},
+    bag.fraction = {{ hp.subsample }},  # 행 샘플링 비율
+    n.minobsinnode = {{ hp.min_samples_leaf }},
+    train.fraction = 1, verbose = FALSE
+  ))
+}
+fit <- fit_model(train)
+{% if is_clf %}
+proba_of <- function(data, m = fit) {
+  pr <- predict(m, data, n.trees = m$n.trees, type = "response")
+  if (length(dim(pr)) == 3) pr[, classes, 1] else cbind(1 - pr, pr)  # 이진 분류는 양성 확률만 반환됨
+}
+pred_of <- function(data, m = fit) factor(classes[max.col(proba_of(data, m), ties.method = "first")], levels = classes)
+{% else %}
+pred_of <- function(data, m = fit) predict(m, data, n.trees = m$n.trees)
+{% endif %}
+ri <- summary(fit, plotit = FALSE)  # 상대적 영향력 (%)
+importance <- sort(setNames(ri$rel.inf / 100, as.character(ri$var)), decreasing = TRUE)
+{% elif algo.id == "adaboost" %}
+formula <- reformulate(paste0("`", gsub("`", "\\`", FEATURES, fixed = TRUE), "`"), response = as.name(TARGET))
+fit_model <- function(train) {
+  set.seed(SEED)
+  boosting(formula, data = train[c(FEATURES, TARGET)], boos = FALSE, mfinal = {{ hp.n_estimators }},
+           coeflearn = "Zhu",  # SAMME (scikit-learn과 같은 다중 클래스 방식). 학습률 옵션은 없음
+           control = rpart.control(maxdepth = {{ hp.max_depth }}, minsplit = 2, minbucket = 1, cp = -1, xval = 0))
+}
+fit <- fit_model(train)
+proba_of <- function(data, m = fit) {
+  pr <- predict(m, data[c(FEATURES, TARGET)])$prob
+  colnames(pr) <- levels(train[[TARGET]])
+  pr[, classes, drop = FALSE]
+}
+pred_of <- function(data, m = fit) factor(classes[max.col(proba_of(data, m), ties.method = "first")], levels = classes)
+importance <- sort(fit$importance / sum(fit$importance), decreasing = TRUE)
+{% elif algo.id == "naive_bayes" %}
+formula <- reformulate(paste0("`", gsub("`", "\\`", FEATURES, fixed = TRUE), "`"), response = as.name(TARGET))
+fit_model <- function(train) naiveBayes(formula, data = train)  # 수치형은 정규분포, 범주형은 빈도
+fit <- fit_model(train)
+proba_of <- function(data, m = fit) predict(m, data, type = "raw")[, classes, drop = FALSE]
+pred_of <- function(data, m = fit) factor(classes[max.col(proba_of(data, m), ties.method = "first")], levels = classes)
+{% elif algo.id == "mlp" %}
+{% include "r/_scale.j2" %}
+formula <- reformulate(paste0("`", gsub("`", "\\`", FEATURES, fixed = TRUE), "`"), response = as.name(TARGET))
+# R nnet은 은닉층 1개(시그모이드)만 지원한다 → 첫 번째 층의 뉴런 수 {{ hp.hidden_layers.split(",")[0] }}개만 쓴다
+fit_model <- function(train) {
+  sc <- scaler_of(train)
+  d <- sc(train)
+{% if not is_clf %}
+  y_mu <- mean(d[[TARGET]]); y_sd <- sd(d[[TARGET]])
+  d[[TARGET]] <- (d[[TARGET]] - y_mu) / y_sd  # 타겟도 표준화 (예측은 원래 단위로 되돌림)
+{% endif %}
+  set.seed(SEED)
+  m <- nnet(formula, data = d, size = {{ hp.hidden_layers.split(",")[0] }}, decay = {{ hp.alpha }}, maxit = {{ hp.max_iter }},
+            {{ "linout = TRUE, " if not is_clf }}trace = FALSE, MaxNWts = 100000)
+  list(m = m, sc = sc{{ ", y_mu = y_mu, y_sd = y_sd" if not is_clf }})
+}
+fit <- fit_model(train)
+{% if is_clf %}
+proba_of <- function(data, m = fit) {
+  pr <- predict(m$m, m$sc(data), type = "raw")
+  if (ncol(pr) == 1) cbind(1 - pr[, 1], pr[, 1]) else pr[, classes, drop = FALSE]  # 이진 분류는 양성 확률만 반환됨
+}
+pred_of <- function(data, m = fit) factor(classes[max.col(proba_of(data, m), ties.method = "first")], levels = classes)
+{% else %}
+pred_of <- function(data, m = fit) as.numeric(predict(m$m, m$sc(data))) * m$y_sd + m$y_mu
 {% endif %}
 {% endif %}
 

@@ -31,6 +31,24 @@ from sklearn.svm import {{ "SVC" if is_clf else "SVR" }}
 {% elif algo.id == "knn" %}
 from sklearn.inspection import permutation_importance
 from sklearn.neighbors import {{ "KNeighborsClassifier" if is_clf else "KNeighborsRegressor" }}
+{% elif algo.id == "linear_model" %}
+from sklearn.linear_model import {{ "LogisticRegression" if is_clf else {"none": "LinearRegression", "ridge": "Ridge", "lasso": "Lasso", "elasticnet": "ElasticNet"}[hp.penalty] }}
+{% elif algo.id == "extra_trees" %}
+from sklearn.ensemble import {{ "ExtraTreesClassifier" if is_clf else "ExtraTreesRegressor" }}
+{% elif algo.id == "gradient_boosting" %}
+from sklearn.ensemble import {{ "GradientBoostingClassifier" if is_clf else "GradientBoostingRegressor" }}
+{% elif algo.id == "adaboost" %}
+from sklearn.ensemble import AdaBoostClassifier
+from sklearn.tree import DecisionTreeClassifier
+{% elif algo.id == "naive_bayes" %}
+from sklearn.inspection import permutation_importance
+from sklearn.naive_bayes import GaussianNB
+{% elif algo.id == "mlp" %}
+{% if not is_clf %}
+from sklearn.compose import TransformedTargetRegressor
+{% endif %}
+from sklearn.inspection import permutation_importance
+from sklearn.neural_network import {{ "MLPClassifier" if is_clf else "MLPRegressor" }}
 {% endif %}
 
 SEED = {{ seed }}

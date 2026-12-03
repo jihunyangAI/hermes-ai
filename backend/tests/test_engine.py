@@ -57,6 +57,24 @@ CASES = [
     ("iris", "anova", "sepal_width", [], "species", {"alpha": 0.01}, "p_value"),
     ("mtcars", "mannwhitney", "mpg", [], "am", {}, "U"),
     ("mtcars", "mannwhitney", "hp", [], "vs", {"alternative": "greater"}, "rank_biserial"),
+    # 추가 지도학습 · 신경망
+    ("titanic", "linear_model", "survived", TITANIC, None, {"penalty": "lasso", "alpha": 0.1}, "roc_auc"),
+    ("titanic", "extra_trees", "survived", TITANIC, None, FAST, "roc_auc"),
+    ("titanic", "gradient_boosting", "survived", TITANIC, None, {"n_estimators": 50}, "roc_auc"),
+    ("titanic", "adaboost", "survived", TITANIC, None, {"n_estimators": 30}, "roc_auc"),
+    ("titanic", "naive_bayes", "survived", TITANIC, None, {}, "roc_auc"),
+    ("titanic", "mlp", "survived", TITANIC, None, {"max_iter": 200}, "roc_auc"),
+    ("iris", "linear_model", "species", IRIS, None, {"penalty": "elasticnet", "alpha": 0.01}, "accuracy"),
+    ("iris", "gradient_boosting", "species", IRIS, None, {"n_estimators": 30}, "accuracy"),
+    ("iris", "adaboost", "species", IRIS, None, {"n_estimators": 20, "max_depth": 2}, "accuracy"),
+    ("iris", "naive_bayes", "species", IRIS, None, {}, "accuracy"),
+    ("iris", "mlp", "species", IRIS, None, {"hidden_layers": "32", "max_iter": 500}, "accuracy"),
+    ("mtcars", "linear_model", "mpg", ["wt", "hp", "cyl"], None, {"penalty": "ridge"}, "r2"),
+    ("mtcars", "linear_model", "mpg", ["wt", "hp", "cyl"], None, {"penalty": "none"}, "r2"),
+    ("mtcars", "extra_trees", "mpg", ["wt", "hp", "cyl"], None, FAST, "r2"),
+    ("mtcars", "gradient_boosting", "mpg", ["wt", "hp", "cyl"], None, {"n_estimators": 50, "min_samples_leaf": 2}, "r2"),
+    ("california_housing", "linear_model", "median_house_value", HOUSING, None, {"penalty": "lasso", "alpha": 0.01}, "r2"),
+    ("california_housing", "mlp", "median_house_value", HOUSING, None, {"hidden_layers": "64", "max_iter": 100}, "r2"),
 ]
 
 
@@ -69,8 +87,8 @@ def _load(example: str) -> str:
 def test_health_and_registry():
     assert client.get("/api/health").json()["status"] == "ok"
     parts = client.get("/api/registry").json()["parts"]
-    assert {p["id"] for p in parts} == {"statistics", "machine_learning"}
-    assert sum(len(p["algorithms"]) for p in parts) == 11
+    assert {p["id"] for p in parts} == {"statistics", "machine_learning", "neural_network"}
+    assert sum(len(p["algorithms"]) for p in parts) == 17
 
 
 def test_profile_titanic():
@@ -583,6 +601,9 @@ def test_run_progress_python_and_r():
     ("titanic", "decision_tree", "survived", TITANIC),
     ("iris", "knn", "species", IRIS),
     ("mtcars", "svm", "mpg", ["wt", "hp", "cyl"]),
+    ("iris", "linear_model", "species", IRIS),
+    ("mtcars", "linear_model", "mpg", ["wt", "hp", "cyl"]),
+    ("titanic", "naive_bayes", "survived", TITANIC),
 ])
 def test_tuning_then_run(example, algo, target, features):
     ds = _load(example)
@@ -964,3 +985,20 @@ def test_open_rstudio_keeps_edits_and_user_profile(monkeypatch, tmp_path):
     assert r["kept_edits"] is True
     assert (folder / "experiment.R").read_text(encoding="utf-8") == "# 내가 고친 코드\n"
     assert not list(folder.glob("*.tmp"))
+
+
+def test_new_supervised_extras():
+    """MLP는 손실 곡선, 규제 선형 모델은 0이 아닌 계수 수를 결과에 담는다. 신경망 파트도 자동 탐색이 된다."""
+    ds = _load("titanic")
+    mlp = client.post("/api/experiments", json={"dataset_id": ds, "algorithm_id": "mlp", "target": "survived",
+                                                "features": TITANIC, "hyperparams": {"max_iter": 100}}).json()
+    lc = mlp["result"]["plots"]["loss_curve"]
+    assert len(lc["loss"]) >= 2 and lc["val_score"] and len(lc["val_score"]) == len(lc["loss"])
+    lasso = client.post("/api/experiments", json={"dataset_id": ds, "algorithm_id": "linear_model", "target": "survived",
+                                                  "features": TITANIC, "hyperparams": {"penalty": "lasso", "alpha": 1.0}}).json()
+    nz = lasso["result"]["coef_nonzero"]
+    assert 0 <= nz["nonzero"] < nz["total"]  # 강한 L1 규제 → 일부 계수가 0
+    t = client.post("/api/experiments/tune", json={"dataset_id": ds, "algorithm_id": "mlp", "target": "survived",
+                                                   "features": TITANIC, "hyperparams": {"max_iter": 50}, "n_iter": 10})
+    assert t.status_code == 200, t.text
+    assert t.json()["status"] == "success" and t.json()["tuning"]["n_candidates"] >= 2

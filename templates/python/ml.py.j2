@@ -74,12 +74,81 @@ estimator = {{ "KNeighborsClassifier" if is_clf else "KNeighborsRegressor" }}(
     p={{ hp.p }},  # 1 = 맨해튼, 2 = 유클리드 거리
     n_jobs=-1,
 )
+{% elif algo.id == "linear_model" %}
+{% if is_clf %}
+# 규제 로지스틱 회귀: C = 1 / 규제 강도, l1_ratio로 규제 종류를 정한다 (0 = Ridge(L2), 1 = Lasso(L1))
+estimator = LogisticRegression(
+    C={{ "np.inf" if hp.penalty == "none" else 1 / hp.alpha }},{{ "  # 규제 없음" if hp.penalty == "none" else "" }}
+    l1_ratio={{ {"none": 0.0, "ridge": 0.0, "lasso": 1.0, "elasticnet": hp.l1_ratio}[hp.penalty] }},
+    solver={{ ("saga" if hp.penalty in ("lasso", "elasticnet") else "lbfgs")|py }},
+    max_iter=5000,
+    random_state=SEED,
+)
+{% elif hp.penalty == "none" %}
+estimator = LinearRegression()  # 규제 없음
+{% elif hp.penalty == "ridge" %}
+estimator = Ridge(alpha={{ hp.alpha }})  # L2: 계수를 고르게 줄임
+{% elif hp.penalty == "lasso" %}
+estimator = Lasso(alpha={{ hp.alpha }}, max_iter=10000, random_state=SEED)  # L1: 덜 중요한 계수를 0으로
+{% else %}
+estimator = ElasticNet(alpha={{ hp.alpha }}, l1_ratio={{ hp.l1_ratio }}, max_iter=10000, random_state=SEED)  # L1 + L2
+{% endif %}
+{% elif algo.id == "extra_trees" %}
+estimator = {{ "ExtraTreesClassifier" if is_clf else "ExtraTreesRegressor" }}(
+    n_estimators={{ hp.n_estimators }},
+    max_depth={{ "None" if hp.max_depth == 0 else hp.max_depth }},  # None = 제한 없음
+    max_features={{ "1.0" if hp.max_features == "all" else hp.max_features|py }},
+    min_samples_leaf={{ hp.min_samples_leaf }},
+    n_jobs=-1,
+    random_state=SEED,
+)
+{% elif algo.id == "gradient_boosting" %}
+estimator = {{ "GradientBoostingClassifier" if is_clf else "GradientBoostingRegressor" }}(
+    n_estimators={{ hp.n_estimators }},
+    learning_rate={{ hp.learning_rate }},
+    max_depth={{ hp.max_depth }},
+    subsample={{ hp.subsample }},
+    min_samples_leaf={{ hp.min_samples_leaf }},
+    random_state=SEED,
+)
+{% elif algo.id == "adaboost" %}
+estimator = AdaBoostClassifier(
+    estimator=DecisionTreeClassifier(max_depth={{ hp.max_depth }}),  # 약한 분류기 ({{ "그루터기" if hp.max_depth == 1 else "얕은 트리" }})
+    n_estimators={{ hp.n_estimators }},
+    learning_rate={{ hp.learning_rate }},
+    random_state=SEED,
+)
+{% elif algo.id == "naive_bayes" %}
+estimator = GaussianNB(var_smoothing={{ hp.var_smoothing }})
+{% elif algo.id == "mlp" %}
+{% if is_clf %}
+estimator = MLPClassifier(
+{% else %}
+# 타겟도 표준화해 학습하고 예측은 원래 단위로 되돌린다 (신경망은 출력 크기가 크면 학습이 불안정)
+estimator = TransformedTargetRegressor(regressor=MLPRegressor(
+{% endif %}
+    hidden_layer_sizes=({{ hp.hidden_layers.replace(",", ", ") }},),  # 은닉층별 뉴런 수
+    activation={{ hp.activation|py }},
+    alpha={{ hp.alpha }},  # L2 규제
+    learning_rate_init={{ hp.learning_rate_init }},
+    max_iter={{ hp.max_iter }},
+    early_stopping={{ hp.early_stopping }},{{ "  # 학습 데이터의 10%로 검증 점수를 보고 10번 연속 안 오르면 멈춤" if hp.early_stopping else "" }}
+    random_state=SEED,
+{% if is_clf %}
+)
+{% else %}
+), transformer=StandardScaler())
+{% endif %}
 {% endif %}
 model = Pipeline([("preprocess", preprocess), ("model", estimator)])
 
 # 5. 학습
 print("[진행 {{ progress.fit }}%] 모델 학습", flush=True)
 model.fit(X_train, y_train)
+{% if algo.id == "mlp" %}
+net = model.named_steps["model"]{{ "" if is_clf else ".regressor_" }}
+print(f"[학습] {net.n_iter_}번 반복(에포크) 후 종료 (최대 {{ hp.max_iter }}{{ ', 조기 종료 켬' if hp.early_stopping else '' }})")
+{% endif %}
 
 # 6. 평가
 print("[진행 {{ progress.eval }}%] 테스트 평가", flush=True)
@@ -129,6 +198,16 @@ for k, v in train_scores.items():
 #    {{ algo.name }}은(는) 모델 자체의 중요도가 없어 이 방법을 씁니다.
 pi = permutation_importance(model, X_test, y_test, n_repeats=5, random_state=SEED, n_jobs=-1)
 importance = pd.Series(pi.importances_mean, index=FEATURES).sort_values(ascending=False)
+{% elif coef %}
+# 7. 변수 중요도 (계수의 절댓값 -- 수치형은 표준화했으므로 크기를 비교할 수 있음. 다중 분류는 클래스 평균)
+feature_names = model.named_steps["preprocess"].get_feature_names_out()
+coef = np.abs(np.atleast_2d(model.named_steps["model"].coef_)).mean(axis=0)
+importance = pd.Series(coef, index=feature_names)
+if importance.sum() > 0:
+    importance = importance / importance.sum()  # 합이 1이 되도록
+importance = importance.sort_values(ascending=False)
+nonzero = int((np.abs(np.atleast_2d(model.named_steps["model"].coef_)).max(axis=0) > 1e-12).sum())
+print(f"[계수] 0이 아닌 계수 {nonzero}/{len(coef)}개")
 {% else %}
 # 7. 변수 중요도
 feature_names = model.named_steps["preprocess"].get_feature_names_out()
@@ -213,5 +292,14 @@ actual = np.asarray(y_test)[idx]
 predicted = np.asarray(pred)[idx]
 result["plots"]["actual_vs_pred"] = {"actual": actual.tolist(), "predicted": predicted.tolist()}
 result["plots"]["residuals"] = {"predicted": predicted.tolist(), "residual": (actual - predicted).tolist()}
+{% endif %}
+{% if algo.id == "mlp" %}
+result["plots"]["loss_curve"] = {
+    "loss": [float(v) for v in net.loss_curve_],
+    "val_score": [float(v) for v in net.validation_scores_] if net.validation_scores_ is not None else None,
+    "val_metric": {{ ("정확도" if is_clf else "R² (표준화된 타겟)")|py }},
+}
+{% elif algo.id == "linear_model" %}
+result["coef_nonzero"] = {"nonzero": nonzero, "total": len(coef)}
 {% endif %}
 {% include "python/_output.j2" %}

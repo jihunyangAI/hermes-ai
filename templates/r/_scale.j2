@@ -1,0 +1,11 @@
+# 수치형 피처 표준화 (학습 데이터의 평균·표준편차로 -- Python의 StandardScaler와 같은 모표준편차)
+num_cols <- FEATURES[vapply(FEATURES, function(f) is.numeric(df[[f]]) || is.logical(df[[f]]), logical(1))]
+scaler_of <- function(train) {
+  mu <- vapply(num_cols, function(f) mean(as.numeric(train[[f]])), numeric(1))
+  s <- vapply(num_cols, function(f) sqrt(mean((as.numeric(train[[f]]) - mu[[f]])^2)), numeric(1))
+  s[s == 0] <- 1
+  function(data) {
+    for (f in num_cols) data[[f]] <- (as.numeric(data[[f]]) - mu[[f]]) / s[[f]]
+    data
+  }
+}

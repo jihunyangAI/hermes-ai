@@ -29,6 +29,7 @@ export interface Reference {
 export interface Algorithm {
   id: string
   part: string
+  template: string
   name: string
   tasks: Task[]
   input_mode: 'features' | 'group'
@@ -138,7 +139,9 @@ export interface ExperimentResult {
     actual_vs_pred?: { actual: number[]; predicted: number[] }
     residuals?: { predicted: number[]; residual: number[] }
     groups?: Record<string, number[]>
+    loss_curve?: { loss: number[]; val_score: number[] | null; val_metric: string }
   }
+  coef_nonzero?: { nonzero: number; total: number }
   versions?: Record<string, string>
   cv?: {
     folds: number

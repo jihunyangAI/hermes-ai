@@ -25,7 +25,7 @@ export function ModelPanel(p: Props) {
   const algo = part?.algorithms.find((a) => a.id === p.algoId) ?? p.parts.flatMap((x) => x.algorithms).find((a) => a.id === p.algoId)
   const params = (algo?.hyperparameters ?? []).filter((h) => !h.tasks || h.tasks.includes(p.task))
   const [nIter, setNIter] = useState(20)
-  const tunable = algo?.part === 'machine_learning' && params.some((h) => h.search && h.search.length > 1)
+  const tunable = algo?.template === 'ml' && params.some((h) => h.search && h.search.length > 1)
 
   return (
     <section className="panel model-panel">

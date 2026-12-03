@@ -70,7 +70,7 @@ local({
     res$cv <- list(folds = CV_FOLDS, scores = lapply(seq_len(nrow(cv_scores)), function(i) num(cv_scores[i, ])),
                    mean = num(colMeans(cv_scores)), std = num(apply(cv_scores, 2, sd)))
   }
-  pkg ={{ {"decision_tree": "rpart", "random_forest": "ranger", "xgboost": "xgboost", "lightgbm": "lightgbm", "svm": "e1071", "knn": "kknn"}.get(algo.id, "stats")|r }}
+  pkg ={{ {"decision_tree": "rpart", "random_forest": "ranger", "xgboost": "xgboost", "lightgbm": "lightgbm", "svm": "e1071", "knn": "kknn", "linear_model": "glmnet", "extra_trees": "ranger", "gradient_boosting": "gbm", "adaboost": "adabag", "naive_bayes": "e1071", "mlp": "nnet"}.get(algo.id, "stats")|r }}
   res$versions <- setNames(list(paste(R.version$major, R.version$minor, sep = "."), as.character(packageVersion(pkg))),
                            c("R", pkg))
   con <- file(Sys.getenv("HERMES_RESULT"), open = "w", encoding = "UTF-8")

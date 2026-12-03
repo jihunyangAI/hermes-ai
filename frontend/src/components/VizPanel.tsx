@@ -177,6 +177,24 @@ function ModelViz({ exp }: { exp: Experiment }) {
       </div>,
     )
   }
+  if (pl.loss_curve) {
+    const lc = pl.loss_curve
+    const ep = lc.loss.map((_, i) => i + 1)
+    cards.push(
+      <div className="card" key="loss">
+        <div className="card-head"><h3>학습 곡선 · {lc.loss.length} 에포크</h3></div>
+        <Plot height={290} data={[
+          { type: 'scatter', mode: 'lines', x: ep, y: lc.loss, name: '학습 손실', line: { color: PALETTE[0], width: 2.5 }, hovertemplate: '에포크 %{x}<br>손실 %{y:.4f}<extra></extra>' },
+          ...(lc.val_score ? [{ type: 'scatter' as const, mode: 'lines' as const, x: ep, y: lc.val_score, name: `검증 ${lc.val_metric}`, yaxis: 'y2', line: { color: PALETTE[2], width: 2, dash: 'dot' as const }, hovertemplate: '에포크 %{x}<br>검증 %{y:.4f}<extra></extra>' }] : []),
+        ]} layout={{
+          xaxis: { title: { text: '에포크 (반복)' } }, yaxis: { title: { text: '손실' } },
+          ...(lc.val_score ? { yaxis2: { title: { text: `검증 ${lc.val_metric}` }, overlaying: 'y', side: 'right' } } : {}),
+          legend: { orientation: 'h', y: 1.12 },
+        }} />
+        <p className="muted">손실이 계속 내려가는 중에 끝났다면 반복 수를 늘려 보세요. 검증 점수가 꺾이면 과적합이 시작된 것입니다.</p>
+      </div>,
+    )
+  }
   if (r.feature_importance?.length) {
     const fi = [...r.feature_importance].slice(0, 15).reverse()
     cards.push(

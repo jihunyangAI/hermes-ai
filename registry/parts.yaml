@@ -5,3 +5,6 @@
 - id: machine_learning
   name: 머신러닝
   description: 예측 중심 — 테스트 성능, 변수 중요도
+- id: neural_network
+  name: 신경망
+  description: 은닉층을 쌓은 신경망 — 비선형 관계 학습, 손실 곡선

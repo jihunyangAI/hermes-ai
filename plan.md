@@ -969,3 +969,4 @@ hermes/
 - [x] R 탭 [RStudio로 열기]: 실험 폴더 hermes_expN_R을 .Rproj로 열고 .Rprofile 훅(rstudio.sessionInit)으로 experiment.R을 편집기에 표시
 - [x] 다른 웹사이트발 변경 요청 차단 (SameOriginGuard: Origin·Sec-Fetch-Site)
 - [x] 실험 기록 목록 날짜별 묶음 + 시각
+- [x] 모델 확장 1단계: 엑스트라 트리·그래디언트 부스팅·규제 선형/로지스틱·에이다부스트·나이브 베이즈 + 신경망 파트(MLP, 학습 곡선)

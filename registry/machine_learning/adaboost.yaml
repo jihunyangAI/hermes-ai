@@ -1,0 +1,72 @@
+id: adaboost
+part: machine_learning
+name: 에이다부스트
+order: 5
+tasks: [classification]
+description: 앞 모델이 틀린 데이터에 가중치를 높여 다음 약한 분류기(얕은 트리)를 학습하는 초기 부스팅 모델입니다.
+template: ml
+hyperparameters:
+  - key: n_estimators
+    label: 약한 분류기 개수
+    type: int
+    widget: slider
+    default: 100
+    search: [50, 100, 200, 400]  # 자동 탐색 후보
+    min: 10
+    max: 1000
+    step: 10
+    map: { python: n_estimators, r: mfinal }
+  - key: learning_rate
+    label: 학습률 (Python 전용)
+    type: float
+    widget: slider
+    default: 1.0
+    search: [0.1, 0.5, 1.0]  # 자동 탐색 후보
+    min: 0.01
+    max: 2.0
+    step: 0.01
+    help: R(adabag)에는 같은 옵션이 없어 R 코드에서는 쓰이지 않습니다.
+    map: { python: learning_rate, r: "(없음)" }
+  - key: max_depth
+    label: 약한 분류기(트리) 깊이
+    type: int
+    widget: slider
+    default: 1
+    search: [1, 2, 3]  # 자동 탐색 후보
+    min: 1
+    max: 5
+    step: 1
+    help: 1이면 질문 하나짜리 '그루터기(stump)'입니다.
+    map: { python: "estimator.max_depth", r: "control$maxdepth" }
+references:
+  - { type: paper, title: "A decision-theoretic generalization of on-line learning and an application to boosting", authors: "Y. Freund, R. E. Schapire", year: 1997, doi: "10.1006/jcss.1997.1504" }
+  - { type: doc, title: "scikit-learn AdaBoost", url: "https://scikit-learn.org/stable/modules/ensemble.html#adaboost" }
+  - { type: doc, title: "adabag (R)", url: "https://cran.r-project.org/package=adabag" }
+guide:
+  how: 아주 얕은 트리를 차례로 만들면서, 앞 트리가 틀린 데이터의 가중치를 높여 다음 트리가 그 데이터에 집중하게 합니다. 잘 맞춘 트리일수록 더 큰 발언권으로 투표합니다 (SAMME).
+  strengths:
+  - 단순한 약한 분류기로도 높은 성능을 낼 수 있습니다
+  - 부스팅의 원리를 이해하기 좋은 고전 모델입니다
+  good_when:
+  - 데이터가 깨끗하고 잡음이 적을 때
+  weaknesses:
+  - issue: 잘못 표시된 데이터(잡음)·이상치에 가중치가 계속 쏠려 성능이 떨어질 수 있습니다
+    fix: 그래디언트 부스팅·랜덤포레스트와 비교하세요
+  - issue: R(adabag)은 학습률 옵션이 없어 Python과 결과가 다를 수 있습니다
+    fix: 비교할 때는 학습률을 1.0으로 두세요
+  tries:
+  - 트리 깊이를 2~3으로 올려 성능이 오르는지 확인
+  - 그래디언트 부스팅과 비교
+  params:
+    n_estimators:
+      meaning: 차례로 더해지는 약한 분류기의 수
+      up: 학습 데이터에 더 잘 맞습니다 (잡음이 많으면 과적합)
+      down: 덜 학습됩니다
+    learning_rate:
+      meaning: 각 분류기의 발언권을 줄이는 비율
+      up: 빠르게 학습합니다
+      down: 천천히 학습해 더 많은 분류기가 필요합니다
+    max_depth:
+      meaning: 약한 분류기(트리)의 깊이
+      up: 분류기 하나가 더 복잡해집니다
+      down: 1이면 질문 하나짜리 그루터기입니다

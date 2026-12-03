@@ -1,0 +1,87 @@
+id: extra_trees
+part: machine_learning
+name: 엑스트라 트리
+order: 3
+tasks: [regression, classification]
+description: 분할 기준값까지 무작위로 정하는 랜덤포레스트의 변형입니다. 더 빠르고 분산이 작습니다.
+template: ml
+hyperparameters:
+  - key: n_estimators
+    label: 트리 개수
+    type: int
+    widget: slider
+    default: 300
+    search: [100, 200, 300, 500]  # 자동 탐색 후보
+    min: 10
+    max: 1000
+    step: 10
+    help: 트리가 많을수록 안정적이지만 학습이 느려집니다.
+    map: { python: n_estimators, r: num.trees }
+  - key: max_depth
+    label: 최대 깊이 (0 = 제한 없음)
+    type: int
+    widget: slider
+    default: 0
+    search: [0, 5, 10, 15, 20]  # 자동 탐색 후보
+    min: 0
+    max: 50
+    step: 1
+    map: { python: max_depth, r: max.depth }
+  - key: max_features
+    label: 분할 시 고려할 피처 비율
+    type: enum
+    options: [sqrt, log2, all]
+    default: sqrt
+    search: [sqrt, log2, all]  # 자동 탐색 후보
+    map: { python: max_features, r: mtry }
+  - key: min_samples_leaf
+    label: 리프 최소 샘플 수
+    type: int
+    widget: number
+    default: 1
+    search: [1, 2, 4, 8]  # 자동 탐색 후보
+    min: 1
+    max: 100
+    map: { python: min_samples_leaf, r: min.node.size }
+references:
+  - { type: paper, title: "Extremely randomized trees", authors: "P. Geurts, D. Ernst, L. Wehenkel", year: 2006, doi: "10.1007/s10994-006-6226-1" }
+  - { type: doc, title: "scikit-learn ExtraTrees", url: "https://scikit-learn.org/stable/modules/ensemble.html#extremely-randomized-trees" }
+  - { type: doc, title: "ranger (R, splitrule = extratrees)", url: "https://cran.r-project.org/package=ranger" }
+guide:
+  how: 랜덤포레스트처럼 많은 트리를 만들어 투표하지만, 각 분할의 기준값을 최적값 대신 무작위로 골라 트리들을 더 다양하게 만듭니다. 부트스트랩 없이 전체 학습 데이터를 씁니다.
+  strengths:
+  - 랜덤포레스트보다 학습이 빠릅니다
+  - 무작위성이 커서 분산(결과의 흔들림)이 작고 과적합에 강합니다
+  - 변수 중요도를 줍니다
+  good_when:
+  - 랜덤포레스트가 과적합될 때 대안으로
+  - 데이터가 크고 빠른 앙상블이 필요할 때
+  weaknesses:
+  - issue: 분할이 무작위라 작은 데이터에서는 편향이 커질 수 있습니다
+    fix: 랜덤포레스트와 테스트 성능을 비교하세요
+  - issue: 랜덤포레스트처럼 개별 규칙은 해석하기 어렵습니다
+    fix: 변수 중요도와 함께 선형 모델과 비교해 보세요
+  tries:
+  - 같은 설정의 랜덤포레스트와 비교
+  - 리프 최소 샘플 수를 2~8로 올려 과적합이 줄어드는지 확인
+  params:
+    n_estimators:
+      meaning: 투표에 참여하는 트리의 수
+      up: 결과가 더 안정적이지만 느려집니다
+      down: 빠르지만 결과가 조금씩 흔들립니다
+    max_depth:
+      meaning: 트리가 분할을 몇 단계까지 이어갈 수 있는지
+      up: 더 복잡한 규칙을 학습합니다 (과적합 위험)
+      down: 단순한 규칙만 학습합니다 (과소적합 주의)
+      zero: '제한 없음: 각 트리가 끝까지 자랍니다'
+      nonzero: '깊이를 {v}단계로 제한합니다'
+    max_features:
+      meaning: 분할할 때 후보로 보는 피처의 비율
+      options:
+        sqrt: '√(피처 수)개만 봅니다 (분류 기본)'
+        log2: 'log₂(피처 수)개: 더 무작위입니다'
+        all: '모든 피처를 봅니다 (회귀에서 흔히 씀)'
+    min_samples_leaf:
+      meaning: 잎 하나에 들어가야 하는 최소 데이터 수
+      up: 예측이 부드러워지고 과적합이 줄어듭니다
+      down: 세밀한 규칙을 만들어 과적합되기 쉽습니다

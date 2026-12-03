@@ -1,0 +1,111 @@
+id: mlp
+part: neural_network
+name: 다층 퍼셉트론 (MLP)
+order: 1
+tasks: [regression, classification]
+description: 은닉층을 여러 겹 쌓은 기본 신경망입니다 (scikit-learn). 추가 설치 없이 바로 쓸 수 있습니다. 수치형 피처는 표준화합니다.
+template: ml
+hyperparameters:
+  - key: hidden_layers
+    label: 은닉층 구성 (층별 뉴런 수)
+    type: enum
+    options: ["32", "64", "64,32", "128,64", "128,64,32"]
+    default: "64,32"
+    search: ["32", "64", "64,32", "128,64"]  # 자동 탐색 후보
+    help: "예: 64,32 = 뉴런 64개 층 다음에 32개 층. R(nnet)은 은닉층 1개만 지원해 첫 번째 층만 씁니다."
+    map: { python: hidden_layer_sizes, r: size }
+  - key: activation
+    label: 활성화 함수
+    type: enum
+    options: [relu, tanh, logistic]
+    default: relu
+    search: [relu, tanh]  # 자동 탐색 후보
+    help: R(nnet)은 logistic(시그모이드)만 지원합니다.
+    map: { python: activation, r: "(logistic 고정)" }
+  - key: alpha
+    label: L2 규제 (가중치 감쇠)
+    type: float
+    widget: number
+    default: 0.0001
+    search: [0.00001, 0.0001, 0.001, 0.01]  # 자동 탐색 후보
+    min: 0.0
+    max: 10.0
+    map: { python: alpha, r: decay }
+  - key: learning_rate_init
+    label: 학습률
+    type: float
+    widget: number
+    default: 0.001
+    search: [0.0005, 0.001, 0.005, 0.01]  # 자동 탐색 후보
+    min: 0.00001
+    max: 1.0
+    help: Adam 최적화의 초기 학습률입니다 (R nnet은 BFGS라 쓰이지 않음).
+    map: { python: learning_rate_init, r: "(없음)" }
+  - key: max_iter
+    label: 최대 반복(에포크) 수
+    type: int
+    widget: slider
+    default: 300
+    search: [200, 300, 500]  # 자동 탐색 후보
+    min: 20
+    max: 2000
+    step: 10
+    map: { python: max_iter, r: maxit }
+  - key: early_stopping
+    label: 조기 종료 (검증 점수가 안 오르면 멈춤)
+    type: bool
+    default: true
+    help: 학습 데이터의 10%를 검증용으로 떼어 두고, 검증 점수가 10번 연속 나아지지 않으면 학습을 멈춥니다.
+    map: { python: early_stopping, r: "(없음)" }
+references:
+  - { type: paper, title: "Learning representations by back-propagating errors", authors: "D. E. Rumelhart, G. E. Hinton, R. J. Williams", year: 1986, doi: "10.1038/323533a0" }
+  - { type: paper, title: "Adam: A Method for Stochastic Optimization", authors: "D. P. Kingma, J. Ba", year: 2014, url: "https://arxiv.org/abs/1412.6980" }
+  - { type: doc, title: "scikit-learn Neural network models", url: "https://scikit-learn.org/stable/modules/neural_networks_supervised.html" }
+  - { type: doc, title: "nnet (R)", url: "https://cran.r-project.org/package=nnet" }
+guide:
+  how: 입력 피처를 여러 겹의 은닉층(뉴런)에 통과시키며 가중합과 비선형 활성화 함수를 반복해 출력을 만들고, 오차를 거꾸로 전파(역전파)해 가중치를 조금씩 고칩니다.
+  strengths:
+  - 변수 간의 복잡한 비선형 관계와 상호작용을 학습할 수 있습니다
+  - 층과 뉴런 수로 모델의 표현력을 조절할 수 있습니다
+  - 이미지·텍스트 등 딥러닝으로 넓혀 가는 출발점입니다
+  good_when:
+  - 데이터가 충분히 많고(수천 행 이상) 관계가 복잡할 때
+  - 신경망의 동작을 직접 실험해 보고 싶을 때
+  weaknesses:
+  - issue: 표 데이터에서는 부스팅(XGBoost·LightGBM)보다 성능이 낮은 경우가 많습니다
+    fix: 같은 데이터로 부스팅 모델과 비교하세요
+  - issue: 데이터가 적으면 과적합되기 쉽고, 시작 가중치에 따라 결과가 흔들립니다
+    fix: 조기 종료를 켜고, L2 규제를 0.001~0.01로 올리거나 은닉층을 줄이세요
+  - issue: 계수·규칙이 없어 해석이 어렵습니다 (중요도는 순열 중요도로 계산)
+    fix: 해석이 필요하면 선형 모델·트리 모델과 함께 보세요
+  tries:
+  - 은닉층을 64 → 64,32 → 128,64로 바꿔 가며 테스트 성능 비교
+  - 손실 곡선이 계속 내려가는데 멈췄다면 최대 반복 수를 늘리기
+  params:
+    hidden_layers:
+      meaning: 은닉층의 수와 각 층의 뉴런 수
+      up: 표현력이 커지지만 과적합과 학습 시간이 늘어납니다
+      down: 단순한 관계만 학습합니다
+    activation:
+      meaning: 뉴런의 출력에 적용하는 비선형 함수
+      options:
+        relu: 'ReLU: 음수는 0, 양수는 그대로. 학습이 빠른 기본값'
+        tanh: 'tanh: -1~1 사이의 부드러운 곡선'
+        logistic: '시그모이드: 0~1 사이. 깊은 망에서는 학습이 느려질 수 있음'
+    alpha:
+      meaning: 가중치가 커지지 않게 주는 벌점
+      up: 과적합이 줄어듭니다 (너무 크면 과소적합)
+      down: 학습 데이터에 더 맞춥니다
+    learning_rate_init:
+      meaning: 한 번에 가중치를 고치는 폭
+      up: 빨리 학습하지만 불안정해질 수 있습니다
+      down: 안정적이지만 느립니다 (반복 수를 늘려야 함)
+    max_iter:
+      meaning: 학습 데이터를 몇 번 반복해 볼지(에포크)
+      up: 더 오래 학습합니다
+      down: 덜 학습될 수 있습니다
+    early_stopping:
+      meaning: 검증 점수가 나아지지 않으면 학습을 멈출지
+      options:
+        'True': '켬: 검증 점수가 10번 연속 나아지지 않으면 멈춰 과적합을 막습니다 (학습 데이터의 10%는 검증용)'
+        'False': '끔: 최대 반복 수까지 학습합니다 (과적합 주의)'
