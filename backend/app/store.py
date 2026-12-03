@@ -142,6 +142,11 @@ def set_r_run(exp_id: int, r_run: dict) -> None:
         con.execute("UPDATE experiments SET r_run = ? WHERE id = ?", (json.dumps(r_run, ensure_ascii=False), exp_id))
 
 
+def set_hermes(exp_id: int, hermes: dict) -> None:
+    with connect() as con:
+        con.execute("UPDATE experiments SET hermes = ? WHERE id = ?", (json.dumps(hermes, ensure_ascii=False), exp_id))
+
+
 def list_experiments(dataset_id: str | None = None) -> list[dict]:
     q = ("SELECT id, dataset_id, algorithm_id, part, task, target, status, result, hyperparams, runtime_sec, created_at, (tuning IS NOT NULL AND tuning != 'null') AS tuned "
          "FROM experiments")

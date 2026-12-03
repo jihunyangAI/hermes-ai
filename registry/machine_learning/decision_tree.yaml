@@ -47,3 +47,38 @@ references:
   - { type: paper, title: "Classification and Regression Trees", authors: "L. Breiman, J. Friedman, R. Olshen, C. Stone", year: 1984 }
   - { type: doc, title: "scikit-learn DecisionTree", url: "https://scikit-learn.org/stable/modules/tree.html" }
   - { type: doc, title: "rpart (R)", url: "https://cran.r-project.org/package=rpart" }
+# 헤르메스 해설용 설명 (원리·장단점·시도·하이퍼파라미터 의미)
+guide:
+  how: '"성별이 여성인가?", "나이가 10 미만인가?" 같은 예/아니오 질문을 반복해 데이터를 나누고, 마지막 칸의 다수결(평균)로 예측합니다.'
+  strengths:
+  - 규칙을 그대로 읽을 수 있어 설명하기 가장 쉽습니다
+  - 스케일 조정이 필요 없고 비선형 관계·상호작용을 자동으로 잡습니다
+  good_when:
+  - 결과를 사람에게 규칙으로 설명해야 할 때
+  - 다른 모델의 출발점(기준선)이 필요할 때
+  weaknesses:
+  - issue: 데이터가 조금만 바뀌어도 트리 모양이 크게 달라집니다 (불안정)
+    fix: 랜덤포레스트처럼 여러 트리를 평균 내는 모델과 비교하세요
+  - issue: 깊게 자라면 학습 데이터를 외워 과적합됩니다
+    fix: 최대 깊이를 3~6으로 제한하고 리프 최소 샘플 수를 늘리세요
+  tries:
+  - 최대 깊이 3으로 줄여 규칙을 한눈에 읽어 보기
+  - 같은 피처로 랜덤포레스트를 돌려 성능 차이 확인
+  params:
+    max_depth:
+      meaning: 트리가 질문(분할)을 몇 단계까지 이어갈 수 있는지
+      up: 더 복잡한 조건 조합을 학습하지만 과적합 위험이 커집니다
+      down: 단순하고 안정적인 규칙만 학습합니다 (과소적합 주의)
+    min_samples_split:
+      meaning: 칸을 더 나누려면 최소 몇 개의 데이터가 있어야 하는지
+      up: 작은 칸은 더 나누지 않아 트리가 단순해집니다
+      down: 아주 작은 칸까지 나눠 과적합되기 쉽습니다
+    min_samples_leaf:
+      meaning: 잎(최종 예측 칸) 하나에 들어가야 하는 최소 데이터 수
+      up: 소수 데이터에 맞춘 규칙이 사라져 예측이 부드러워집니다
+      down: 몇 개의 데이터만으로도 규칙을 만들어 과적합되기 쉽습니다
+    criterion:
+      meaning: 어떤 분할이 좋은지 재는 기준 (불순도)
+      options:
+        gini: '지니 불순도: 빠르고 대부분 충분합니다'
+        entropy: '정보 이득: 결과는 gini와 대개 비슷합니다'

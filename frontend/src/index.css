@@ -438,3 +438,39 @@ select:focus, input:focus { outline: 2px solid var(--brand-soft); border-color: 
 .tuning tr.cur td { background: #f3f6ff; }
 .tune-code summary { cursor: pointer; color: var(--brand); font-size: 12px; margin-top: 6px; }
 .tune-code pre { max-height: 360px; overflow: auto; }
+
+/* 헤르메스 해설 (섹션형) */
+.hx { display: flex; flex-direction: column; gap: 10px; }
+.hx-head { display: flex; gap: 12px; background: linear-gradient(135deg, #fffaf0, #fff3dc); border: 1px solid #f0d9a6; border-radius: 12px; padding: 12px 14px; }
+.hx-head .avatar { width: 34px; height: 34px; border-radius: 50%; background: var(--ink); color: var(--gold); display: grid; place-items: center; font-size: 18px; flex: none; }
+.hx-headline { margin: 2px 0 8px; font-size: 14px; font-weight: 600; color: var(--ink); line-height: 1.55; }
+.hx-headline code, .hx code { background: #f3ead6; padding: 0 4px; border-radius: 4px; font-size: 12px; }
+.hx-badges { display: flex; flex-wrap: wrap; gap: 6px; }
+.hx-badge { display: inline-flex; flex-direction: column; padding: 4px 10px; border-radius: 8px; background: #fff; border: 1px solid var(--line); min-width: 70px; }
+.hx-badge small { font-size: 10.5px; color: var(--muted); }
+.hx-badge b { font-size: 14px; font-variant-numeric: tabular-nums; color: var(--ink); }
+.hx-badge.good { border-color: #b7dfc3; background: #f1faf3; } .hx-badge.good b { color: #1f7a3d; }
+.hx-badge.bad { border-color: #f2c6cc; background: #fff4f4; } .hx-badge.bad b { color: #a12a3a; }
+.hx-card { background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; }
+.hx-card h4 { margin: 0 0 6px; font-size: 13px; color: var(--ink); }
+.hx-card h5 { margin: 8px 0 3px; font-size: 11.5px; color: var(--muted); font-weight: 600; }
+.hx-card ul, .hx-card ol { margin: 0; padding-left: 18px; line-height: 1.65; font-size: 12.5px; }
+.hx-card ul.ok { list-style: none; padding-left: 2px; }
+.hx-card ul.ok li::before { content: '✓ '; color: #1f7a3d; font-weight: 700; }
+.hx-how { margin: 0 0 4px; font-size: 12.5px; line-height: 1.6; }
+.hx-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 4px 16px; }
+.hx-ctx { margin: 6px 0 0; font-size: 11.5px; color: var(--muted); }
+.hx-hp { width: 100%; border-collapse: collapse; font-size: 12px; }
+.hx-hp th { text-align: left; font-weight: 600; color: var(--muted); font-size: 11px; border-bottom: 1px solid var(--line); padding: 4px 6px; }
+.hx-hp td { border-bottom: 1px solid #f1f1f4; padding: 5px 6px; vertical-align: top; line-height: 1.5; }
+.hx-hp td b { display: block; } .hx-hp td code { font-size: 10.5px; color: var(--muted); background: none; padding: 0; }
+.hx-hp td.v { font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--brand); }
+.hx-hp td.c { color: #5b4a1f; }
+.hx-tuned { margin-left: 4px; }
+.hx-issues { list-style: none; padding-left: 0 !important; display: flex; flex-direction: column; gap: 6px; }
+.hx-issues li { background: #fff6f0; border-left: 3px solid #e8913a; border-radius: 4px; padding: 5px 9px; }
+.hx-issues li em { display: block; font-style: normal; color: #1f6f8b; margin-top: 1px; }
+.hx-issues.soft li { background: #f7f7fa; border-left-color: #c3c6d4; }
+.hx-none { margin: 0; font-size: 12.5px; color: #1f7a3d; }
+.hx-tries li { margin: 2px 0; }
+.hx-tries li::marker { color: var(--brand); font-weight: 700; }

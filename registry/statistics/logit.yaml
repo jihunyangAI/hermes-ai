@@ -29,3 +29,38 @@ hyperparameters:
 references:
   - { type: doc, title: "statsmodels Logit / Probit", url: "https://www.statsmodels.org/stable/discretemod.html" }
   - { type: doc, title: "R glm()", url: "https://stat.ethz.ch/R-manual/R-devel/library/stats/html/glm.html" }
+# 헤르메스 해설용 설명 (원리·장단점·시도·하이퍼파라미터 의미)
+guide:
+  how: 피처의 선형 결합을 S자 곡선(로짓)에 넣어 양성일 확률을 계산하고, 확률이 임계값 이상이면 양성으로 분류합니다.
+  strengths:
+  - 오즈비로 '이 변수가 1 늘면 양성 가능성이 몇 배'인지 해석됩니다
+  - 확률을 잘 보정해 주어 AUC가 높은 경우가 많습니다
+  - 작은 데이터에서도 안정적입니다
+  good_when:
+  - 요인의 영향을 설명해야 하는 이진 분류
+  - 복잡한 모델이 넘어야 할 기준선이 필요할 때
+  weaknesses:
+  - issue: 곡선 관계·상호작용을 스스로 잡지 못합니다
+    fix: 트리 모델과 비교해 성능 차이가 크면 관계가 비선형일 수 있습니다
+  - issue: 한 변수가 타겟을 거의 완벽히 가르면(완전 분리) 계수가 발산합니다
+    fix: 그 변수를 빼거나 범주를 합치세요
+  - issue: 임계값 0.5가 항상 최선은 아닙니다
+    fix: 재현율이 중요하면 임계값을 0.3~0.4로 낮춰 보세요 (교차검증으로 결정)
+  tries:
+  - 임계값을 바꿔 정밀도·재현율 균형 보기
+  - 유의한 변수만 남겨 단순한 모델과 비교
+  params:
+    link:
+      meaning: 선형 결합을 확률로 바꾸는 함수
+      options:
+        logit: '로짓: 오즈비로 해석 (권장)'
+        probit: '프로빗: 정규분포 잠재변수 가정, 결과는 대개 비슷'
+    fit_intercept:
+      meaning: 기준 확률(절편)을 넣을지
+      options:
+        'True': 넣음 (거의 항상 권장)
+        'False': 절편 없이 (특별한 이유가 있을 때만)
+    threshold:
+      meaning: 양성으로 판정하는 확률 기준
+      up: 확실할 때만 양성으로 판정 (정밀도↑, 놓치는 양성↑)
+      down: 더 많이 양성으로 판정 (재현율↑, 잘못된 경보↑)

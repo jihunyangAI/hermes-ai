@@ -89,3 +89,56 @@ hyperparameters:
 references:
   - { type: paper, title: "LightGBM: A Highly Efficient Gradient Boosting Decision Tree", authors: "G. Ke et al.", year: 2017, url: "https://papers.nips.cc/paper/6907-lightgbm-a-highly-efficient-gradient-boosting-decision-tree" }
   - { type: doc, title: "LightGBM 문서", url: "https://lightgbm.readthedocs.io/" }
+# 헤르메스 해설용 설명 (원리·장단점·시도·하이퍼파라미터 의미)
+guide:
+  how: XGBoost처럼 트리를 순서대로 더해 오차를 고치지만, 트리를 층 단위가 아니라 가장 이득이 큰 잎부터 키워 빠릅니다.
+  strengths:
+  - 큰 데이터에서 매우 빠르고 메모리를 적게 씁니다
+  - XGBoost와 비슷하거나 더 높은 정확도를 내는 경우가 많습니다
+  good_when:
+  - 수만 행 이상의 데이터
+  - 빠르게 여러 번 실험해야 할 때
+  weaknesses:
+  - issue: 작은 데이터(수천 행 이하)에서는 과적합되거나 트리가 거의 자라지 못합니다
+    fix: 잎 수를 15 이하로, 잎 최소 샘플 수를 데이터 크기에 맞게 조정하세요
+  - issue: 잎 단위 성장이라 잎 수를 크게 두면 매우 복잡한 트리가 됩니다
+    fix: 잎 수는 2^(최대 깊이)보다 작게 두세요
+  tries:
+  - 잎 수 15, 학습률 0.03으로 보수적으로 학습
+  - 행 샘플링 0.8·열 샘플링 0.8 적용
+  - XGBoost와 성능 비교
+  params:
+    n_estimators:
+      meaning: 앞 트리의 오차를 고치는 트리를 몇 번 이어 붙일지
+      up: 더 오래 학습해 오차를 줄이지만, 학습률이 크면 과적합됩니다
+      down: 빨리 끝나지만 덜 학습될 수 있습니다
+    learning_rate:
+      meaning: 트리 하나가 예측에 반영되는 보폭
+      up: 빨리 학습하지만 거칠고 과적합되기 쉽습니다
+      down: 천천히 안정적으로 학습합니다 (라운드 수를 함께 늘려야 함)
+    num_leaves:
+      meaning: 트리 하나가 가질 수 있는 잎(최종 칸)의 최대 수 — LightGBM의 핵심 복잡도
+      up: 복잡한 패턴을 잡지만 과적합 위험이 커집니다
+      down: 단순해져 작은 데이터에서 안정적입니다
+    max_depth:
+      meaning: 트리가 질문(분할)을 몇 단계까지 이어갈 수 있는지
+      up: 더 복잡한 조건 조합을 학습하지만 과적합 위험이 커집니다
+      down: 단순하고 안정적인 규칙만 학습합니다 (과소적합 주의)
+      zero: '제한 없음: 깊이는 잎 수로만 조절됩니다'
+      nonzero: '깊이를 {v}단계로 제한 → 잎 수와 함께 복잡도를 이중으로 누릅니다'
+    min_child_samples:
+      meaning: 잎 하나에 들어가야 하는 최소 데이터 수 (작은 데이터에서 너무 크면 트리가 자라지 못함)
+      up: 소수 데이터에 맞춘 규칙이 사라져 예측이 부드러워집니다
+      down: 몇 개의 데이터만으로도 규칙을 만들어 과적합되기 쉽습니다
+    subsample:
+      meaning: 트리마다 무작위로 뽑아 쓰는 행(데이터)의 비율
+      up: 1.0이면 매번 전체 데이터를 씁니다
+      down: 트리마다 다른 데이터를 보게 해 과적합을 줄입니다 (보통 0.7~0.9)
+    colsample_bytree:
+      meaning: 트리마다 무작위로 뽑아 쓰는 피처(열)의 비율
+      up: 1.0이면 모든 피처를 씁니다
+      down: 특정 피처에 대한 의존을 줄여 일반화에 도움이 됩니다
+    reg_lambda:
+      meaning: 잎 값이 지나치게 커지지 않게 누르는 벌점
+      up: 예측이 보수적이 되어 과적합이 줄어듭니다
+      down: 규제가 약해져 학습 데이터에 더 맞춥니다

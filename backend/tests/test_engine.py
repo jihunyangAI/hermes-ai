@@ -669,3 +669,29 @@ def test_migrate_legacy_data_dir(tmp_path, monkeypatch):
     assert paths["up-1"] == str(new / "datasets" / "up-1" / "a.csv") and paths["ex-iris"] == "C:/x/iris.csv"
     assert (config._claude_project_dir(new / "assistant") / "s1.jsonl").exists() and (sess / "s1.jsonl").exists()
     assert config.migrate_legacy(new, legacy) == new  # 두 번째 실행은 아무것도 하지 않음
+
+
+def test_commentary_sections_and_refresh():
+    from app import hermes, store
+    ds = _load("titanic")
+    e = client.post("/api/experiments", json={"dataset_id": ds, "algorithm_id": "random_forest", "target": "survived",
+                                              "features": ["pclass", "sex", "age", "fare"],
+                                              "hyperparams": {"min_samples_leaf": 5, "max_depth": 10}}).json()
+    h = e["hermes"]
+    assert h["v"] == hermes.VERSION and "ROC-AUC" in h["headline"] and h["badges"]
+    hp = {p["key"]: p for p in h["hyperparams"]}
+    assert set(hp) == {"n_estimators", "max_depth", "max_features", "min_samples_leaf"}
+    assert hp["min_samples_leaf"]["comment"].startswith("기본값(1)보다 큼") and hp["max_depth"]["comment"].startswith("깊이를 10단계로 제한")
+    assert h["why"]["strengths"] and h["limits"] and 1 <= len(h["tries"]) <= 6
+    assert sum("XGBoost" in t for t in h["tries"]) == 1  # 같은 비교 제안이 두 번 나오지 않음
+    # 예전 형식 해설은 열 때 다시 만들어진다 (재실행 없이 저장된 결과로)
+    store.set_hermes(e["id"], {"points": ["옛 해설"], "suggestions": []})
+    again = client.get(f"/api/experiments/{e['id']}").json()["hermes"]
+    assert again["v"] == hermes.VERSION and again["headline"] == h["headline"]
+    assert store.get_experiment(e["id"])["hermes"]["v"] == hermes.VERSION
+    # 다시 만들 수 없는 해설(예전 결과 형식)은 기존 해설을 보여 주고, 버전을 찍어 매번 재시도하지 않는다
+    store.set_hermes(e["id"], {"points": ["옛 해설"], "suggestions": []})
+    with store.connect() as con:
+        con.execute("UPDATE experiments SET result = ? WHERE id = ?", ('{"metrics": {}}', e["id"]))
+    old = client.get(f"/api/experiments/{e['id']}").json()["hermes"]
+    assert old["points"] == ["옛 해설"] and old["v"] == hermes.VERSION and "headline" not in old

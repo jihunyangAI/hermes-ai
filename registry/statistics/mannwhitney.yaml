@@ -25,3 +25,30 @@ references:
   - { type: paper, title: "On a Test of Whether one of Two Random Variables is Stochastically Larger than the Other", authors: "H. B. Mann, D. R. Whitney", year: 1947, doi: "10.1214/aoms/1177730491" }
   - { type: doc, title: "scipy.stats.mannwhitneyu", url: "https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats.mannwhitneyu.html" }
   - { type: doc, title: "R wilcox.test", url: "https://stat.ethz.ch/R-manual/R-devel/library/stats/html/wilcox.test.html" }
+# 헤르메스 해설용 설명 (원리·장단점·시도·하이퍼파라미터 의미)
+guide:
+  how: 두 그룹의 값을 한데 모아 순위를 매긴 뒤, 한쪽 그룹의 순위가 체계적으로 높은지 봅니다 (평균 대신 순위 비교).
+  strengths:
+  - 정규분포를 가정하지 않아 치우친 분포·이상치에 강합니다
+  - 작은 표본에서도 쓸 수 있습니다
+  good_when:
+  - 분포가 치우쳤거나 이상치가 많을 때
+  - 순서형 데이터(만족도 점수 등)를 비교할 때
+  weaknesses:
+  - issue: 평균 차이를 직접 검정하지 않아 해석이 덜 직관적입니다
+    fix: 중앙값과 순위이연 상관(효과크기)을 함께 보고하세요
+  - issue: 분포가 정규에 가까우면 t-검정보다 검정력이 약간 낮습니다
+    fix: t-검정 결과와 나란히 비교하세요
+  tries:
+  - t-검정과 결론이 같은지 비교
+  params:
+    alternative:
+      meaning: 어떤 방향의 차이를 확인할지
+      options:
+        two-sided: 방향과 상관없이 다른지 확인 (기본, 권장)
+        less: 첫 번째 그룹이 더 작은지만 확인
+        greater: 첫 번째 그룹이 더 큰지만 확인
+    alpha:
+      meaning: '''차이가 있다''고 판단하는 p-value 기준선'
+      up: 차이를 더 쉽게 인정합니다 (거짓 양성 위험 증가)
+      down: 더 엄격하게 판단합니다 (진짜 차이를 놓칠 위험 증가)

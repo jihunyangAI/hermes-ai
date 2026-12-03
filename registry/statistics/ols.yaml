@@ -20,3 +20,36 @@ hyperparameters:
 references:
   - { type: doc, title: "statsmodels OLS", url: "https://www.statsmodels.org/stable/regression.html" }
   - { type: doc, title: "R lm()", url: "https://stat.ethz.ch/R-manual/R-devel/library/stats/html/lm.html" }
+# 헤르메스 해설용 설명 (원리·장단점·시도·하이퍼파라미터 의미)
+guide:
+  how: 타겟 = 절편 + Σ(계수 × 피처) 형태의 직선(평면)을 오차 제곱합이 가장 작게 맞춥니다.
+  strengths:
+  - 계수 하나하나가 '이 변수가 1 늘면 타겟이 얼마나 변하는가'로 바로 해석됩니다
+  - p-value·신뢰구간으로 효과의 통계적 근거를 제시합니다
+  good_when:
+  - 변수의 영향을 설명·보고해야 할 때
+  - 관계가 대체로 직선에 가까울 때
+  weaknesses:
+  - issue: 곡선 관계나 상호작용을 스스로 잡지 못합니다
+    fix: 잔차 그림을 보고, 필요하면 랜덤포레스트와 성능을 비교하세요
+  - issue: 피처끼리 강하게 상관되면(다중공선성) 계수가 불안정해집니다
+    fix: 비슷한 피처 중 하나만 남기세요
+  - issue: 오차의 분산이 일정하지 않으면(이분산) p-value가 틀어집니다
+    fix: 표준오차를 HC3로 바꾸세요
+  tries:
+  - 유의하지 않은 피처를 빼고 수정 R² 비교
+  - 표준오차를 HC3로 바꿔 결론이 유지되는지 확인
+  params:
+    fit_intercept:
+      meaning: 모든 피처가 0일 때의 기준값(절편)을 넣을지
+      options:
+        'True': 넣음 (거의 항상 권장)
+        'False': 원점을 지나게 강제 (특별한 이유가 있을 때만)
+    cov_type:
+      meaning: 계수의 표준오차(→ p-value) 계산 방식
+      options:
+        nonrobust: '고전적 방식: 오차 분산이 일정하다고 가정'
+        HC0: 이분산 강건 (기본형)
+        HC1: 이분산 강건 (자유도 보정)
+        HC2: 이분산 강건 (영향점 보정)
+        HC3: '이분산 강건: 표본이 작을 때도 안전 (권장)'

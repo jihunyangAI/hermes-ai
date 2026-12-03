@@ -48,3 +48,43 @@ references:
   - { type: paper, title: "Support-Vector Networks", authors: "C. Cortes, V. Vapnik", year: 1995, doi: "10.1007/BF00994018" }
   - { type: doc, title: "scikit-learn SVM", url: "https://scikit-learn.org/stable/modules/svm.html" }
   - { type: doc, title: "e1071::svm (R)", url: "https://cran.r-project.org/package=e1071" }
+# 헤르메스 해설용 설명 (원리·장단점·시도·하이퍼파라미터 의미)
+guide:
+  how: 클래스 사이에 가장 넓은 여백을 두는 경계를 찾습니다. 커널을 쓰면 곡선 경계도 만들 수 있습니다 (회귀는 오차 허용 띠 안에 맞추는 SVR).
+  strengths:
+  - 피처 수가 많거나 표본이 적당할 때(수백~수천 행) 강합니다
+  - rbf 커널로 복잡한 비선형 경계를 만들 수 있습니다
+  good_when:
+  - 수치형 피처 위주이고 행이 1만 개 이하일 때
+  - 트리 모델과 다른 방식의 기준이 필요할 때
+  weaknesses:
+  - issue: 행이 많으면(수만 개 이상) 학습이 매우 느립니다
+    fix: 데이터를 샘플링하거나 트리 부스팅 모델을 쓰세요
+  - issue: C·gamma 설정에 성능이 민감합니다
+    fix: '[🎯 자동 탐색]으로 C와 gamma를 함께 찾으세요'
+  - issue: 변수 중요도·계수를 직접 주지 않아 해석이 어렵습니다
+    fix: 순열 중요도(앱이 계산)로 영향력이 큰 변수를 확인하세요
+  tries:
+  - C를 0.1·1·10으로 바꿔 경계의 부드러움 비교
+  - linear 커널로 단순한 경계와 비교
+  params:
+    C:
+      meaning: 학습 데이터의 오분류를 얼마나 엄하게 벌줄지
+      up: 학습 데이터에 딱 맞추려 해 과적합 위험이 커집니다
+      down: 경계를 부드럽게 해 일반화에 유리합니다 (너무 작으면 과소적합)
+    kernel:
+      meaning: 경계의 모양
+      options:
+        rbf: 곡선 경계 (가장 많이 씀)
+        linear: '직선(평면) 경계: 빠르고 해석이 쉬움'
+        poly: '다항식 경계: 느리고 설정에 민감'
+    gamma:
+      meaning: 데이터 한 점이 영향을 미치는 범위 (rbf·poly)
+      up: 영향 범위가 좁아져 경계가 구불구불해집니다 (과적합)
+      down: 경계가 매끈해집니다
+      zero: '자동: 1/피처 수를 씁니다'
+      nonzero: 'gamma를 {v}로 직접 지정 (자동 = 1/피처 수 대신) — 클수록 경계가 구불구불해집니다'
+    epsilon:
+      meaning: 이 오차 안의 점은 손실로 치지 않는 띠의 폭 (회귀)
+      up: 작은 오차를 무시해 모델이 단순해집니다
+      down: 작은 오차까지 맞추려 해 복잡해집니다

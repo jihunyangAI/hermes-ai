@@ -38,3 +38,36 @@ references:
   - { type: paper, title: "Nearest neighbor pattern classification", authors: "T. Cover, P. Hart", year: 1967, doi: "10.1109/TIT.1967.1053964" }
   - { type: doc, title: "scikit-learn Nearest Neighbors", url: "https://scikit-learn.org/stable/modules/neighbors.html" }
   - { type: doc, title: "kknn (R)", url: "https://cran.r-project.org/package=kknn" }
+# 헤르메스 해설용 설명 (원리·장단점·시도·하이퍼파라미터 의미)
+guide:
+  how: 새 데이터와 가장 가까운 k개의 학습 데이터를 찾아 그들의 다수결(분류)이나 평균(회귀)으로 예측합니다. 따로 학습하는 규칙은 없습니다.
+  strengths:
+  - 원리가 단순해 설명하기 쉽습니다
+  - 데이터 분포에 대한 가정이 없습니다
+  good_when:
+  - 피처가 적고 거리 개념이 자연스러운 수치형 데이터
+  - 비슷한 사례를 찾아 근거로 보여 줄 때
+  weaknesses:
+  - issue: 피처가 많으면 거리가 의미를 잃습니다 (차원의 저주)
+    fix: 중요한 피처만 골라 수를 줄이세요
+  - issue: 예측할 때마다 전체 데이터와 거리를 재서 큰 데이터에서 느립니다
+    fix: 큰 데이터에는 트리 모델을 쓰세요
+  - issue: 범주형 변수는 원-핫으로 바뀌어 거리 계산이 왜곡될 수 있습니다
+    fix: 수치형 위주로 쓰거나 트리 모델과 비교하세요
+  tries:
+  - k를 5·15·30으로 바꿔 성능 변화 보기
+  - weights를 distance로 바꿔 가까운 이웃에 가중치 주기
+  params:
+    n_neighbors:
+      meaning: 예측에 참고하는 이웃의 수
+      up: 여러 이웃을 평균해 부드럽고 안정적인 예측 (너무 크면 뭉툭)
+      down: 가까운 몇 개에만 의존해 잡음에 민감 (과적합)
+    weights:
+      meaning: 이웃의 표를 어떻게 셀지
+      options:
+        uniform: 모든 이웃이 같은 한 표
+        distance: 가까운 이웃일수록 더 큰 표
+    p:
+      meaning: 거리를 재는 방식
+      up: '2 = 유클리드(직선) 거리: 일반적인 선택'
+      down: '1 = 맨해튼(격자) 거리: 이상치에 덜 민감'

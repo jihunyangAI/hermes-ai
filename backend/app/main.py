@@ -1,5 +1,6 @@
 """헤르메스 엔진 API (127.0.0.1 전용)."""
 
+import logging
 import asyncio
 import json
 import os
@@ -16,6 +17,7 @@ from . import assistant, codegen, datasets, hermes, rcompare, runner, settings, 
 from .config import EXPERIMENTS_DIR, FRONTEND_DIST, MAX_UPLOAD_MB
 from .registry import SpecError, get_algorithm, load_registry
 
+log = logging.getLogger("hermes")
 app = FastAPI(title="Hermes Engine", version="0.1.0")
 store.init_db()
 datasets.fix_example_paths()
@@ -148,7 +150,7 @@ def _run_and_store(spec: codegen.Spec, tuning: dict | None = None) -> dict:
         commentary = hermes.explain(spec, run.result, tuning) if run.ok else hermes.explain_error(run.error or "")
     except Exception:  # noqa: BLE001 -- 일부 지표가 NaN(데이터가 너무 작거나 상수 열)이면 해설만 생략
         commentary = {"points": ["일부 지표를 계산할 수 없어(데이터가 너무 작거나 값이 일정한 열) 해설을 만들지 못했습니다."],
-                      "suggestions": ["행 수를 늘리거나 값이 일정한 열을 피처에서 빼 보세요."]}
+                      "suggestions": ["행 수를 늘리거나 값이 일정한 열을 피처에서 빼 보세요."], "v": hermes.VERSION}
     exp_id = store.insert_experiment(
         dataset_id=spec.dataset["id"], algorithm_id=spec.algo["id"], part=spec.algo["part"], task=spec.task,
         target=spec.target, features=spec.features, group_col=spec.group, hyperparams=spec.hyperparams,
@@ -217,7 +219,25 @@ def get_experiment(exp_id: int):
     exp = store.get_experiment(exp_id)
     if not exp:
         raise HTTPException(404, "실험을 찾을 수 없습니다.")
+    if exp["status"] == "success" and exp["result"] and (exp["hermes"] or {}).get("v") != hermes.VERSION:
+        _refresh_commentary(exp)
     return exp
+
+
+def _refresh_commentary(exp: dict) -> None:
+    """예전 형식 해설만 있는 실험은 저장된 결과로 새 형식 해설을 다시 만든다 (재실행 없음, 수치는 그대로)."""
+    # 데이터셋을 다시 읽지 않는다: 실행 당시 저장된 설정(피처·하이퍼파라미터)으로만 해설을 만든다
+    try:
+        spec = codegen.Spec(
+            dataset={"id": exp["dataset_id"]}, algo=get_algorithm(exp["algorithm_id"]), task=exp["task"],
+            target=exp["target"], features=exp["features"] or [], group=exp["group_col"],
+            hyperparams=exp["hyperparams"] or {}, test_size=exp["test_size"] or 0.2, seed=exp["seed"] or 42,
+            cv_folds=exp["cv_folds"] or 0)
+        exp["hermes"] = hermes.explain(spec, exp["result"], exp.get("tuning"))
+    except Exception:  # noqa: BLE001 -- 예전 결과 형식 등: 기존 해설을 그대로 보여 주고, 다시 시도하지 않게 버전만 찍는다
+        log.exception("실험 %s 해설 재생성 실패", exp["id"])
+        exp["hermes"] = {**(exp["hermes"] or {"points": [], "suggestions": []}), "v": hermes.VERSION}
+    store.set_hermes(exp["id"], exp["hermes"])
 
 
 @app.get("/api/experiments/{exp_id}/code/{lang}")

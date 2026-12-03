@@ -271,6 +271,93 @@ function CodeView({ lang, code, expId, error, isPreview }: { lang: 'python' | 'r
 
 function HermesView({ exp }: { exp: Experiment | null }) {
   if (!exp) return <div className="empty">실행 후 헤르메스가 결과를 해석하고 다음 실험을 제안합니다.</div>
+  const h = exp.hermes
+  if (!h.headline) return <LegacyHermes exp={exp} />
+  const li = (t: string, i: number) => <li key={i} dangerouslySetInnerHTML={{ __html: md(t) }} />
+  return (
+    <div className="hermes-view hx">
+      <div className="hx-head">
+        <div className="avatar">⚚</div>
+        <div>
+          <p className="hx-headline" dangerouslySetInnerHTML={{ __html: md(h.headline) }} />
+          {!!h.badges?.length && (
+            <div className="hx-badges">
+              {h.badges.map((b) => <span key={b.label} className={`hx-badge ${b.tone}`}><small>{b.label}</small><b>{b.value}</b></span>)}
+            </div>
+          )}
+        </div>
+      </div>
+
+      <section className="hx-card">
+        <h4>📊 결과 해석</h4>
+        <ul>{(h.results ?? []).map(li)}</ul>
+      </section>
+
+      {!!h.hyperparams?.length && (
+        <section className="hx-card">
+          <h4>⚙ 하이퍼파라미터의 의미</h4>
+          <table className="hx-hp">
+            <thead><tr><th>설정</th><th>값</th><th>무엇을 조절하나</th><th>이번 값의 효과</th></tr></thead>
+            <tbody>
+              {h.hyperparams.map((p) => (
+                <tr key={p.key}>
+                  <td><b>{p.label}</b><code>{p.key}</code></td>
+                  <td className="v">{p.value}{p.tuned && <span className="hx-tuned" title="자동 탐색으로 고른 값">🎯</span>}</td>
+                  <td>{p.meaning}</td>
+                  <td className="c">{p.comment}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </section>
+      )}
+
+      {h.why && (
+        <section className="hx-card">
+          <h4>💡 왜 이 모델인가</h4>
+          <p className="hx-how">{h.why.how}</p>
+          <div className="hx-cols">
+            {!!h.why.strengths.length && <div><h5>강점</h5><ul className="ok">{h.why.strengths.map(li)}</ul></div>}
+            {!!h.why.good_when.length && <div><h5>이럴 때 잘 맞아요</h5><ul className="ok">{h.why.good_when.map(li)}</ul></div>}
+          </div>
+          {h.why.context.map((t) => <p key={t} className="hx-ctx">{t}</p>)}
+        </section>
+      )}
+
+      <section className="hx-card">
+        <h4>⚠ 문제점과 개선점</h4>
+        {h.issues?.length ? (
+          <>
+            <h5>이번 결과에서 발견</h5>
+            <ul className="hx-issues">
+              {h.issues.map((x, i) => (
+                <li key={i}><span dangerouslySetInnerHTML={{ __html: md(x.issue) }} /><em>→ <span dangerouslySetInnerHTML={{ __html: md(x.fix) }} /></em></li>
+              ))}
+            </ul>
+          </>
+        ) : <p className="hx-none">✓ 이번 결과에서 뚜렷한 문제(과적합·분할 운·누수 의심 등)는 보이지 않습니다.</p>}
+        {!!h.limits?.length && (
+          <>
+            <h5>이 모델의 일반적인 한계</h5>
+            <ul className="hx-issues soft">
+              {h.limits.map((x, i) => <li key={i}><span>{x.issue}</span><em>→ {x.fix}</em></li>)}
+            </ul>
+          </>
+        )}
+      </section>
+
+      {!!h.tries?.length && (
+        <section className="hx-card">
+          <h4>🧪 해볼 만한 시도</h4>
+          <ol className="hx-tries">{h.tries.map(li)}</ol>
+        </section>
+      )}
+      <p className="muted">규칙 기반 해설이며 모든 수치는 실행 결과에서 가져옵니다. 더 깊은 질문은 [💬 헤르메스와 대화] 탭에서 할 수 있습니다.</p>
+    </div>
+  )
+}
+
+function LegacyHermes({ exp }: { exp: Experiment }) {
   return (
     <div className="hermes-view">
       <div className="hermes-say">
@@ -285,7 +372,6 @@ function HermesView({ exp }: { exp: Experiment | null }) {
           )}
         </div>
       </div>
-      <p className="muted">이 해설은 규칙 기반이며 모든 수치는 실행 결과에서 가져옵니다. 더 깊은 질문은 [💬 헤르메스와 대화] 탭에서 할 수 있습니다.</p>
     </div>
   )
 }
@@ -316,5 +402,5 @@ function RefsView({ algo, onAsk, canAsk }: { algo: Algorithm | undefined; onAsk:
 
 function md(s: string): string {
   const esc = s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-  return esc.replace(/`([^`]+)`/g, '<code>$1</code>')
+  return esc.replace(/`([^`]+)`/g, '<code>$1</code>').replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>')
 }

@@ -47,3 +47,44 @@ references:
   - { type: paper, title: "Random Forests", authors: "L. Breiman", year: 2001, doi: "10.1023/A:1010933404324" }
   - { type: doc, title: "scikit-learn RandomForest", url: "https://scikit-learn.org/stable/modules/ensemble.html#random-forests" }
   - { type: doc, title: "ranger (R)", url: "https://cran.r-project.org/package=ranger" }
+# 헤르메스 해설용 설명 (원리·장단점·시도·하이퍼파라미터 의미)
+guide:
+  how: 데이터와 피처를 무작위로 조금씩 바꿔 가며 수백 개의 결정트리를 만들고, 그 예측을 투표(평균)로 합칩니다.
+  strengths:
+  - 단일 트리보다 훨씬 안정적이고 과적합에 강합니다
+  - 기본 설정만으로도 성능이 좋아 튜닝 부담이 적습니다
+  - 비선형 관계와 변수 간 상호작용을 자동으로 잡고 변수 중요도를 줍니다
+  good_when:
+  - 표 형태 데이터에서 믿을 만한 기준 성능이 필요할 때
+  - 변수가 많고 관계가 복잡할 때
+  weaknesses:
+  - issue: 개별 규칙을 읽을 수 없어 '왜 이렇게 예측했는지' 설명이 어렵습니다
+    fix: 변수 중요도와 함께, 해석이 필요하면 로지스틱/선형 회귀와 비교하세요
+  - issue: 변수 중요도가 값의 종류가 많은 변수(연속형·ID성)를 과대평가할 수 있습니다
+    fix: ID처럼 보이는 열을 빼고, 중요도 순위가 바뀌는지 확인하세요
+  - issue: 트리가 많고 깊으면 모델이 크고 예측이 느립니다
+    fix: 트리 개수를 200~300으로, 최대 깊이를 10~20으로 제한하세요
+  tries:
+  - 최대 깊이를 10~20으로 제한해 과적합이 줄어드는지 비교
+  - XGBoost·LightGBM 같은 부스팅 모델과 비교
+  params:
+    n_estimators:
+      meaning: 투표에 참여하는 트리의 수
+      up: 결과가 더 안정적이지만 학습·예측이 느려집니다 (일정 수 이상은 효과가 거의 없음)
+      down: 빠르지만 실행할 때마다 결과가 조금씩 흔들립니다
+    max_depth:
+      meaning: 트리가 질문(분할)을 몇 단계까지 이어갈 수 있는지
+      up: 더 복잡한 조건 조합을 학습하지만 과적합 위험이 커집니다
+      down: 단순하고 안정적인 규칙만 학습합니다 (과소적합 주의)
+      zero: '제한 없음: 각 트리가 끝까지 자랍니다 (여러 트리 평균이라 대개 괜찮지만 작은 데이터에선 과적합 주의)'
+      nonzero: '깊이를 {v}단계로 제한 → 트리가 단순해져 과적합이 줄어듭니다 (너무 낮으면 과소적합)'
+    max_features:
+      meaning: 트리가 한 번 분할할 때 후보로 보는 피처의 비율
+      options:
+        sqrt: '√(피처 수)개만 봅니다: 트리끼리 달라져 앙상블 효과가 큽니다 (분류 기본)'
+        log2: 'log₂(피처 수)개: sqrt보다 더 무작위입니다'
+        all: '모든 피처를 봅니다: 트리들이 비슷해져 단일 트리에 가까워집니다'
+    min_samples_leaf:
+      meaning: 잎(최종 예측 칸) 하나에 들어가야 하는 최소 데이터 수
+      up: 소수 데이터에 맞춘 규칙이 사라져 예측이 부드러워집니다
+      down: 몇 개의 데이터만으로도 규칙을 만들어 과적합되기 쉽습니다

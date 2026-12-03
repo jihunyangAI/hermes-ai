@@ -99,6 +99,15 @@ export interface DatasetPayload {
 export interface Commentary {
   points: string[]
   suggestions: string[]
+  // 새 형식 (섹션별 해설). 예전 실험은 열 때 엔진이 다시 만들어 준다
+  headline?: string
+  badges?: { label: string; value: string; tone: 'good' | 'ok' | 'bad' }[]
+  results?: string[]
+  hyperparams?: { key: string; label: string; value: string; meaning: string; comment: string; tuned: boolean }[]
+  why?: { how: string; strengths: string[]; good_when: string[]; context: string[] }
+  issues?: { issue: string; fix: string }[]
+  limits?: { issue: string; fix: string }[]
+  tries?: string[]
 }
 
 export interface ExperimentResult {

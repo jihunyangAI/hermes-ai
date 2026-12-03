@@ -29,3 +29,36 @@ hyperparameters:
 references:
   - { type: doc, title: "scipy.stats.ttest_ind", url: "https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats.ttest_ind.html" }
   - { type: paper, title: "The generalization of 'Student's' problem when several different population variances are involved", authors: "B. L. Welch", year: 1947 }
+# 헤르메스 해설용 설명 (원리·장단점·시도·하이퍼파라미터 의미)
+guide:
+  how: 두 그룹 평균의 차이가 데이터의 흩어짐에 비해 충분히 큰지 t 통계량으로 판단합니다.
+  strengths:
+  - 두 그룹 비교에서 가장 널리 쓰이고 보고하기 쉽습니다
+  - Welch 방식은 분산이 달라도 안전합니다
+  good_when:
+  - 두 그룹의 평균을 비교할 때
+  - 각 그룹 표본이 30개 이상이거나 분포가 정규에 가까울 때
+  weaknesses:
+  - issue: 표본이 작고 분포가 치우치면 결과를 믿기 어렵습니다
+    fix: Mann-Whitney U 검정으로 함께 확인하세요
+  - issue: p-value는 차이의 '크기'를 말해 주지 않습니다
+    fix: 효과크기(Cohen's d)를 함께 보고하세요
+  tries:
+  - Mann-Whitney U 검정으로 결론이 같은지 확인
+  - 이상치를 확인하고 제외했을 때 결과 비교
+  params:
+    equal_var:
+      meaning: 두 그룹의 분산이 같다고 가정할지
+      options:
+        'False': 'Welch t-검정: 분산이 달라도 됨 (권장)'
+        'True': 'Student t-검정: 분산이 같을 때만'
+    alternative:
+      meaning: 어떤 방향의 차이를 확인할지
+      options:
+        two-sided: 방향과 상관없이 다른지 확인 (기본, 권장)
+        less: 첫 번째 그룹이 더 작은지만 확인
+        greater: 첫 번째 그룹이 더 큰지만 확인
+    alpha:
+      meaning: '''차이가 있다''고 판단하는 p-value 기준선'
+      up: 차이를 더 쉽게 인정합니다 (거짓 양성 위험 증가)
+      down: 더 엄격하게 판단합니다 (진짜 차이를 놓칠 위험 증가)

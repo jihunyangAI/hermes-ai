@@ -25,3 +25,29 @@ references:
   - { type: doc, title: "statsmodels anova_oneway", url: "https://www.statsmodels.org/stable/generated/statsmodels.stats.oneway.anova_oneway.html" }
   - { type: doc, title: "R oneway.test / TukeyHSD", url: "https://stat.ethz.ch/R-manual/R-devel/library/stats/html/oneway.test.html" }
   - { type: paper, title: "Comparing Individual Means in the Analysis of Variance", authors: "J. W. Tukey", year: 1949, doi: "10.2307/3001913" }
+# 헤르메스 해설용 설명 (원리·장단점·시도·하이퍼파라미터 의미)
+guide:
+  how: 그룹 사이 평균의 차이(그룹 간 변동)가 그룹 안의 흩어짐(그룹 내 변동)보다 충분히 큰지 F 통계량으로 판단합니다.
+  strengths:
+  - 세 그룹 이상을 한 번에 비교해 여러 번 t-검정할 때의 오류 증가를 막습니다
+  - Tukey 사후검정으로 어느 그룹끼리 다른지까지 알려 줍니다
+  good_when:
+  - 세 그룹 이상의 평균을 비교할 때
+  weaknesses:
+  - issue: 그룹 분산이 크게 다르면 고전 F 검정이 틀어집니다
+    fix: 등분산 가정을 끄고 Welch ANOVA를 쓰세요
+  - issue: 분포가 치우치고 표본이 작으면 결과를 믿기 어렵습니다
+    fix: 순위 기반 Kruskal-Wallis 검정을 고려하세요
+  tries:
+  - 등분산 가정을 끄고 결론이 같은지 확인
+  - 효과크기(eta²)를 보고 실질적 차이인지 판단
+  params:
+    equal_var:
+      meaning: 그룹들의 분산이 같다고 가정할지
+      options:
+        'True': 고전 ANOVA (F 검정)
+        'False': 'Welch ANOVA: 분산이 달라도 됨'
+    alpha:
+      meaning: '''차이가 있다''고 판단하는 p-value 기준선'
+      up: 차이를 더 쉽게 인정합니다 (거짓 양성 위험 증가)
+      down: 더 엄격하게 판단합니다 (진짜 차이를 놓칠 위험 증가)
