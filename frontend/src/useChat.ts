@@ -99,7 +99,14 @@ export function useChat(datasetId: string | null, experimentId: number | null, c
     } catch (err) {
       if (abort.current !== ctrl) return true
       const stopped = ctrl.signal.aborted
-      patchLast((m) => ({ ...m, pending: false, error: !stopped, text: stopped ? visible(m.text) + '\n\n_(중지됨)_' : (err as Error).message }))
+      setMsgs((ms) => {
+        const last = ms[ms.length - 1]
+        if (!last?.pending) return ms
+        // 아무 답도 오기 전에 중지했으면 질문까지 지운다 (엔진도 기록하지 않음)
+        if (stopped && !visible(last.text).trim()) return ms.slice(0, -2)
+        return [...ms.slice(0, -1), { ...last, pending: false, error: !stopped,
+          text: stopped ? visible(last.text).trim() + '\n\n_(답변 도중 중지됨)_' : (err as Error).message }]
+      })
     } finally {
       if (abort.current === ctrl) {
         abort.current = null

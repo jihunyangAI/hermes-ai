@@ -370,11 +370,19 @@ def stream_chat(message: str, dataset_id: str, current: dict | None, experiment_
         store.insert_chat(dataset_id, new_session, "user", message)
         return store.insert_chat(dataset_id, new_session, "assistant", answer, tools, actions, error)
 
+    def save_stopped():
+        """중지되면 받은 데까지만 기록. 아직 한 글자도 오지 않았으면 질문·답 모두 기록하지 않는다."""
+        nonlocal saved
+        partial = split_actions("".join(text_parts))[0].strip()
+        if not partial:
+            saved = True
+            return
+        save(partial + "\n\n_(답변 도중 중지됨)_")
+
     try:
         while True:
             if stop.is_set():
-                partial = split_actions("".join(text_parts))[0]
-                save((partial + "\n\n_(중지됨)_").strip())
+                save_stopped()
                 return
             if time.time() > deadline:
                 msg = f"응답이 {TIMEOUT_SEC}초 안에 오지 않아 중지했습니다."
@@ -429,6 +437,6 @@ def stream_chat(message: str, dataset_id: str, current: dict | None, experiment_
     finally:
         # [중지]로 연결이 끊기면 제너레이터가 닫히며 여기로 온다 → 받은 데까지 기록
         if not saved and stop.is_set():
-            save((split_actions("".join(text_parts))[0] + "\n\n_(중지됨)_").strip())
+            save_stopped()
         if proc.poll() is None:
             proc.kill()
