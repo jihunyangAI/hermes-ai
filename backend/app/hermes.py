@@ -72,12 +72,13 @@ def _ml_points(algo_id: str, task: str, r: dict, hp: dict):
             points.append(f"규제로 계수 {nz['total'] - nz['nonzero']}개가 0이 되어 {nz['nonzero']}/{nz['total']}개 변수만 남았습니다 (L1이 덜 중요한 변수를 골라냄).")
     lc = (r.get("plots") or {}).get("loss_curve")
     if lc:
-        n_ep, max_it = len(lc["loss"]), int(hp.get("max_iter", 0))
+        n_ep, max_it = len(lc["loss"]), int(hp.get("max_iter") or hp.get("epochs") or 0)
         if max_it and n_ep >= max_it:
             issues.append({"issue": f"최대 반복 수({max_it})까지 학습하고도 멈추지 않았습니다 → 아직 덜 학습(수렴 전)됐을 수 있습니다.",
-                           "fix": f"최대 반복 수를 {max_it * 2} 정도로 늘리거나 학습률을 높여 보세요"})
+                           "fix": f"최대 반복(에포크) 수를 {max_it * 2} 정도로 늘리거나 학습률을 높여 보세요"})
         else:
-            points.append(f"신경망은 {n_ep}번 반복(에포크) 후 학습을 마쳤습니다" + (" (검증 점수가 더 오르지 않아 조기 종료)." if hp.get("early_stopping") else "."))
+            stopped = hp.get("early_stopping") or hp.get("patience")
+            points.append(f"신경망은 {n_ep}번 반복(에포크) 후 학습을 마쳤습니다" + (" (검증 점수가 더 오르지 않아 조기 종료)." if stopped else "."))
     if gap > 0.1:
         fixes = {
             "lightgbm": f"잎 수를 {max(4, int(hp.get('num_leaves', 31)) // 2)} 정도로 줄이거나 잎 최소 샘플 수를 늘리세요",
@@ -92,6 +93,7 @@ def _ml_points(algo_id: str, task: str, r: dict, hp: dict):
             "linear_model": f"규제 강도를 {float(hp.get('alpha', 1.0)) * 10:g} 정도로 높이세요",
             "mlp": f"L2 규제를 {max(0.001, float(hp.get('alpha', 0.0001)) * 10):g} 정도로 높이거나 은닉층을 줄이고, 조기 종료를 켜세요",
             "naive_bayes": "피처 수를 줄이거나 분산 보정값을 높이세요",
+            "torch_mlp": f"드롭아웃을 {min(0.5, float(hp.get('dropout', 0.1)) + 0.2):g}로 올리고 가중치 감쇠를 높이거나 은닉층을 줄이세요",
         }
         issues.append({"issue": f"학습 성능이 테스트보다 {gap * 100:.0f}%p 높습니다 → 학습 데이터를 외우는 과적합 신호입니다.",
                        "fix": fixes.get(algo_id, "모델을 단순하게(규제 강화) 하세요")})

@@ -114,6 +114,12 @@ def make_estimator(hp):
 {% else %}
     return TransformedTargetRegressor(regressor=net, transformer=StandardScaler())
 {% endif %}
+{% elif algo.id == "torch_mlp" %}
+    return HermesTorchNet(
+        task={{ task|py }}, hidden=tuple(int(n) for n in hp["hidden_layers"].split(",")), activation=hp["activation"],
+        dropout=hp["dropout"], batch_norm=hp["batch_norm"], lr=hp["learning_rate"], weight_decay=hp["weight_decay"],
+        batch_size=hp["batch_size"], epochs=hp["epochs"], patience=hp["patience"], seed=SEED,
+    )
 {% endif %}
 
 

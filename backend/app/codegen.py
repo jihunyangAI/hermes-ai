@@ -8,7 +8,7 @@ from typing import Any
 import pandas as pd
 from jinja2 import Environment, FileSystemLoader, StrictUndefined
 
-from . import datasets, store
+from . import components, datasets, store
 from .config import TEMPLATES_DIR
 from .registry import SpecError, get_algorithm, resolve_hyperparams
 
@@ -74,6 +74,7 @@ def build_spec(payload: dict) -> Spec:
     if not ds:
         raise SpecError("데이터셋을 먼저 선택해 주세요.")
     algo = get_algorithm(payload.get("algorithm_id", ""))
+    components.require(algo.get("requires"))
     df = datasets.read_dataset(ds)
     cols = [str(c) for c in df.columns]
 
@@ -165,8 +166,8 @@ def build_spec(payload: dict) -> Spec:
     return Spec(ds, algo, task, target, features, group, hp, test_size, seed, warnings, cv_folds)
 
 
-SCALED = {"svm", "knn", "linear_model", "mlp"}  # 수치형 피처를 표준화하는 모델 (거리·여백·계수·경사 기반)
-PERMUTATION = {"svm", "knn", "naive_bayes", "mlp"}  # 자체 변수 중요도가 없어 순열 중요도를 쓰는 모델
+SCALED = {"svm", "knn", "linear_model", "mlp", "torch_mlp"}  # 수치형 피처를 표준화하는 모델 (거리·여백·계수·경사 기반)
+PERMUTATION = {"svm", "knn", "naive_bayes", "mlp", "torch_mlp"}  # 자체 변수 중요도가 없어 순열 중요도를 쓰는 모델
 COEF = {"linear_model"}  # 계수 절댓값을 변수 중요도로 쓰는 모델
 
 
@@ -179,10 +180,10 @@ def _packages(spec: Spec) -> tuple[str, list[str]]:
         return "pandas numpy scikit-learn statsmodels matplotlib", r
     if a in ("anova", "mannwhitney"):
         return "pandas numpy scipy statsmodels matplotlib", []
-    py = "pandas numpy scikit-learn matplotlib" + {"xgboost": " xgboost", "lightgbm": " lightgbm"}.get(a, "")
+    py = "pandas numpy scikit-learn matplotlib" + {"xgboost": " xgboost", "lightgbm": " lightgbm", "torch_mlp": " torch"}.get(a, "")
     r = {"decision_tree": ["rpart"], "random_forest": ["ranger"], "xgboost": ["xgboost"], "lightgbm": ["lightgbm"],
          "svm": ["e1071"], "knn": ["kknn"], "linear_model": ["glmnet"], "extra_trees": ["ranger"], "gradient_boosting": ["gbm"],
-         "adaboost": ["rpart", "adabag"], "naive_bayes": ["e1071"], "mlp": ["nnet"]}[a]
+         "adaboost": ["rpart", "adabag"], "naive_bayes": ["e1071"], "mlp": ["nnet"], "torch_mlp": []}[a]
     return py, r
 
 
@@ -216,8 +217,13 @@ def generate(spec: Spec, exp_no: int) -> dict[str, str]:
     tpl = spec.algo["template"]
     return {
         "python": _env.get_template(f"python/{tpl}.py.j2").render(ctx),
-        "r": _env.get_template(f"r/{tpl}.R.j2").render(ctx),
+        "r": _env.get_template(f"r/{tpl}.R.j2").render(ctx) if spec.algo.get("r_support", True) else r_unsupported(spec.algo),
     }
+
+
+def r_unsupported(algo: dict) -> str:
+    return (f"# {algo['name']}은(는) Python 전용 모델이라 대응하는 R 코드가 없습니다.\n"
+            "# R과 나란히 비교하려면 같은 파트의 다른 모델(예: 다층 퍼셉트론 MLP → R nnet)을 쓰세요.\n")
 
 
 TUNE_ITERS = (10, 20, 40)

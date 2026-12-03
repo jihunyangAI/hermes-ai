@@ -34,9 +34,9 @@ npm run build    :: 설치 파일 → desktop\src-tauri\target\release\bundle\ns
 |---|---|
 | 데이터 | CSV 업로드(UTF-8/CP949, `,` `;` 탭 자동 감지), 예제 4종(Titanic, Iris, California Housing, mtcars), 타겟·피처 선택, 회귀/분류 자동 판별 |
 | 통계 파트 | 선형회귀(OLS, 강건 표준오차), 로지스틱 회귀(logit/probit), 독립표본 t-검정(Welch/Student), 일원분산분석(F/Welch + Tukey 사후검정), Mann-Whitney U |
-| 머신러닝 파트 | 의사결정나무, 랜덤포레스트, XGBoost, LightGBM, SVM, KNN (회귀·분류)
+| 머신러닝 파트 | 의사결정나무, 랜덤포레스트, XGBoost, LightGBM, SVM, KNN (회귀·분류) |
 | 머신러닝 파트 (추가) | 엑스트라 트리, 그래디언트 부스팅, 규제 선형·로지스틱 회귀(Ridge·Lasso·ElasticNet), 에이다부스트·나이브 베이즈(분류) — R: ranger·gbm·glmnet·adabag·e1071 |
-| 신경망 파트 | 다층 퍼셉트론(MLP, scikit-learn / R nnet) — 학습 곡선(손실·검증 점수) 표시 |
+| 신경망 파트 | 다층 퍼셉트론(MLP, scikit-learn / R nnet), 심층 신경망(PyTorch: 층 구성·드롭아웃·배치 정규화·조기 종료, Python 전용) — 학습 곡선(손실·검증 점수) 표시. PyTorch는 **선택 설치**: 처음 고를 때 [PyTorch (CPU) 설치] 버튼으로 헤르메스 전용 환경에 설치(약 500MB) |
 | 제어판 | `registry/*.yaml` 정의에서 하이퍼파라미터 위젯 자동 생성, 범위 검증 |
 | 코드 | 실행 전 미리보기, 실행된 Python 코드 + 대응 R 코드(rpart/ranger/xgboost/lm/glm/t.test), 복사·다운로드, [▶ Python/R 콘솔에서 실행] — 새 콘솔 창에서 실행하고 끝나면 `>>>`/`>` 에서 변수(model, df …)를 이어서 다룸, 그래프 창 표시, R 탭 [RStudio로 열기] — 실험 폴더를 RStudio 프로젝트로 열고 experiment.R을 편집기에 띄움 |
 | 교차검증 | 3·5·10겹 (분류는 층화) — 조각별 점수, 평균 ± 표준편차, 한 번 나눈 테스트 점수가 운이었는지 판정. Python·R 코드 모두 생성 |

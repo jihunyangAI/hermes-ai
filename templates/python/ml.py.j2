@@ -139,6 +139,20 @@ estimator = TransformedTargetRegressor(regressor=MLPRegressor(
 {% else %}
 ), transformer=StandardScaler())
 {% endif %}
+{% elif algo.id == "torch_mlp" %}
+estimator = HermesTorchNet(
+    task={{ task|py }},
+    hidden=({{ hp.hidden_layers.replace(",", ", ") }},),  # 은닉층별 뉴런 수
+    activation={{ hp.activation|py }},
+    dropout={{ hp.dropout }},
+    batch_norm={{ hp.batch_norm }},
+    lr={{ hp.learning_rate }},
+    weight_decay={{ hp.weight_decay }},  # AdamW의 L2 규제
+    batch_size={{ hp.batch_size }},
+    epochs={{ hp.epochs }},
+    patience={{ hp.patience }},{{ "  # 조기 종료 끔" if hp.patience == 0 else "  # 검증 점수가 " ~ hp.patience ~ "번 연속 안 오르면 멈춤" }}
+    seed=SEED,
+)
 {% endif %}
 model = Pipeline([("preprocess", preprocess), ("model", estimator)])
 
@@ -148,6 +162,9 @@ model.fit(X_train, y_train)
 {% if algo.id == "mlp" %}
 net = model.named_steps["model"]{{ "" if is_clf else ".regressor_" }}
 print(f"[학습] {net.n_iter_}번 반복(에포크) 후 종료 (최대 {{ hp.max_iter }}{{ ', 조기 종료 켬' if hp.early_stopping else '' }})")
+{% elif algo.id == "torch_mlp" %}
+net = model.named_steps["model"]
+print(f"[학습] {net.n_iter_}에포크 후 종료 (최대 {{ hp.epochs }}{{ ', 조기 종료 켬' if hp.patience else '' }})")
 {% endif %}
 
 # 6. 평가
@@ -270,6 +287,8 @@ result = {
         "xgboost": xgboost.__version__,
 {% elif algo.id == "lightgbm" %}
         "lightgbm": lightgbm.__version__,
+{% elif algo.id == "torch_mlp" %}
+        "torch": torch.__version__,
 {% endif %}
     },
 }
@@ -293,7 +312,7 @@ predicted = np.asarray(pred)[idx]
 result["plots"]["actual_vs_pred"] = {"actual": actual.tolist(), "predicted": predicted.tolist()}
 result["plots"]["residuals"] = {"predicted": predicted.tolist(), "residual": (actual - predicted).tolist()}
 {% endif %}
-{% if algo.id == "mlp" %}
+{% if algo.id in ("mlp", "torch_mlp") %}
 result["plots"]["loss_curve"] = {
     "loss": [float(v) for v in net.loss_curve_],
     "val_score": [float(v) for v in net.validation_scores_] if net.validation_scores_ is not None else None,

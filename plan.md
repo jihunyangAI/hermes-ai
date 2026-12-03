@@ -970,3 +970,4 @@ hermes/
 - [x] 다른 웹사이트발 변경 요청 차단 (SameOriginGuard: Origin·Sec-Fetch-Site)
 - [x] 실험 기록 목록 날짜별 묶음 + 시각
 - [x] 모델 확장 1단계: 엑스트라 트리·그래디언트 부스팅·규제 선형/로지스틱·에이다부스트·나이브 베이즈 + 신경망 파트(MLP, 학습 곡선)
+- [x] 신경망: PyTorch 심층 신경망(HermesTorchNet, scikit-learn 호환 래퍼) — 선택 설치 구성요소(components.py, uv pip install CPU 휠), 저장 모델 예측 지원, R 코드 없음(r_support: false)

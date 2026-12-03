@@ -30,6 +30,8 @@ export interface Algorithm {
   id: string
   part: string
   template: string
+  requires?: string[] // 선택 설치 구성요소 (예: torch)
+  r_support?: boolean // false = Python 전용 (R 코드 없음)
   name: string
   tasks: Task[]
   input_mode: 'features' | 'group'
@@ -231,6 +233,16 @@ export interface RRun {
   created_at: string
 }
 
+export interface ComponentStatus {
+  name: string
+  size: string
+  installed: boolean
+  version: string | null
+  installing: boolean
+  error: string | null
+  log: string
+}
+
 export interface ExperimentSummary {
   id: number
   dataset_id: string
@@ -321,6 +333,8 @@ export const api = {
   },
   openConsole: (id: number, lang: 'python' | 'r') => request<{ folder: string }>(`/experiments/${id}/console/${lang}`, { method: 'POST' }),
   openRStudio: (id: number) => request<{ folder: string; project: string }>(`/experiments/${id}/rstudio`, { method: 'POST' }),
+  components: () => request<Record<string, ComponentStatus>>('/components'),
+  installComponent: (id: string) => request<{ started: boolean; installed?: boolean }>(`/components/${id}/install`, { method: 'POST' }),
   openPath: (path: string) => request<{ ok: boolean }>('/open-folder', json({ path })),
   settings: () => request<Settings>('/settings'),
   saveSettings: (s: { source_dir: string | null; save_csv: boolean }) =>

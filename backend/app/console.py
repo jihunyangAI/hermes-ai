@@ -15,7 +15,7 @@ from pathlib import Path
 
 from . import runner
 from .config import EXPERIMENTS_DIR
-from .registry import SpecError
+from .registry import SpecError, get_algorithm
 
 _NEW_CONSOLE = getattr(subprocess, "CREATE_NEW_CONSOLE", 0)
 
@@ -115,6 +115,8 @@ def launch(exp: dict, ds: dict, lang: str) -> dict:
     code = exp["code_python"] if lang == "python" else exp["code_r"]
     if not code:
         raise SpecError("실행할 코드가 없습니다.")
+    if lang == "r" and not get_algorithm(exp["algorithm_id"]).get("r_support", True):
+        raise SpecError("이 모델은 Python 전용이라 R 코드가 없습니다.")
     title = _title_safe(f"Hermes 실험 #{exp['id']} - {exp['algorithm_id']} ({'Python' if lang == 'python' else 'R'})")
     user_profile = os.environ.get("R_PROFILE_USER") or ""  # 사용자가 지정한 R 프로필이 있으면 그것을 읽는다
     env = _clean_env()
@@ -203,8 +205,8 @@ def find_rstudio() -> str | None:
 
 def open_rstudio(exp: dict, ds: dict) -> dict:
     """실험 폴더(console_r)를 RStudio 프로젝트로 열고 experiment.R을 편집기에 띄운다 (작업 폴더 = 데이터가 있는 폴더)."""
-    if not exp.get("code_r"):
-        raise SpecError("실행할 R 코드가 없습니다.")
+    if not exp.get("code_r") or not get_algorithm(exp["algorithm_id"]).get("r_support", True):
+        raise SpecError("이 모델은 Python 전용이라 R 코드가 없습니다.")
     rstudio = find_rstudio()
     if not rstudio:
         raise SpecError("RStudio를 찾을 수 없습니다. RStudio를 설치한 뒤 다시 시도하세요 (https://posit.co/download/rstudio-desktop/).")

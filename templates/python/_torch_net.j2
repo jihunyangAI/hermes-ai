@@ -1,0 +1,127 @@
+
+
+# ---- PyTorch 심층 신경망을 scikit-learn 모델처럼 쓰는 래퍼 (fit / predict / predict_proba / score) ----
+# HERMES-TORCH-NET-BEGIN
+class HermesTorchNet(BaseEstimator):
+    """은닉층(Linear → BatchNorm → 활성화 → Dropout)을 쌓은 신경망. AdamW로 미니배치 학습, 검증 점수로 조기 종료."""
+
+    def __init__(self, task="classification", hidden=(256, 128), activation="relu", dropout=0.1, batch_norm=True,
+                 lr=0.001, weight_decay=0.0001, batch_size=64, epochs=100, patience=10, seed=42):
+        self.task = task
+        self.hidden = hidden
+        self.activation = activation
+        self.dropout = dropout
+        self.batch_norm = batch_norm
+        self.lr = lr
+        self.weight_decay = weight_decay
+        self.batch_size = batch_size
+        self.epochs = epochs
+        self.patience = patience
+        self.seed = seed
+
+    def __sklearn_tags__(self):
+        from sklearn.utils import ClassifierTags, RegressorTags
+
+        tags = super().__sklearn_tags__()
+        if self.task == "classification":
+            tags.estimator_type, tags.classifier_tags = "classifier", ClassifierTags()
+        else:
+            tags.estimator_type, tags.regressor_tags = "regressor", RegressorTags()
+        return tags
+
+    def _build(self, n_in, n_out):
+        act = {"relu": nn.ReLU, "gelu": nn.GELU, "tanh": nn.Tanh}[self.activation]
+        layers, d = [], n_in
+        for h in self.hidden:
+            layers.append(nn.Linear(d, h))
+            if self.batch_norm:
+                layers.append(nn.BatchNorm1d(h))
+            layers.append(act())
+            if self.dropout > 0:
+                layers.append(nn.Dropout(self.dropout))
+            d = h
+        layers.append(nn.Linear(d, n_out))
+        return nn.Sequential(*layers)
+
+    @staticmethod
+    def _tensor(X):
+        X = X.toarray() if hasattr(X, "toarray") else np.asarray(X)  # 원-핫 결과가 희소 행렬일 수 있음
+        return torch.as_tensor(np.asarray(X, dtype=np.float32))
+
+    def _val_score(self, X, y):
+        self.net_.eval()
+        with torch.no_grad():
+            out = self.net_(X)
+        if self.task == "classification":
+            return float((out.argmax(1) == y).float().mean())  # 정확도
+        return 1.0 - float(((out - y) ** 2).sum()) / (float(((y - y.mean()) ** 2).sum()) or 1.0)  # R² (표준화된 타겟)
+
+    def fit(self, X, y):
+        torch.manual_seed(self.seed)
+        X, y = self._tensor(X), np.asarray(y)
+        if self.task == "classification":
+            self.classes_ = np.unique(y)
+            yt = torch.as_tensor(np.searchsorted(self.classes_, y), dtype=torch.long)
+            loss_fn, n_out = nn.CrossEntropyLoss(), len(self.classes_)
+        else:
+            self.y_mean_, self.y_std_ = float(y.mean()), float(y.std()) or 1.0
+            yt = torch.as_tensor((y - self.y_mean_) / self.y_std_, dtype=torch.float32).reshape(-1, 1)  # 타겟 표준화
+            loss_fn, n_out = nn.MSELoss(), 1
+        # 조기 종료용 검증 데이터: 학습 데이터의 10%
+        order = np.random.default_rng(self.seed).permutation(len(X))
+        n_val = max(1, len(X) // 10) if self.patience > 0 and len(X) >= 20 else 0
+        val, tr = order[:n_val], order[n_val:]
+        self.net_ = self._build(X.shape[1], n_out)
+        opt = torch.optim.AdamW(self.net_.parameters(), lr=self.lr, weight_decay=self.weight_decay)
+        gen = torch.Generator().manual_seed(self.seed)
+        self.loss_curve_, self.validation_scores_ = [], ([] if n_val else None)
+        best, best_state, wait = -np.inf, None, 0
+        for _ in range(self.epochs):
+            self.net_.train()
+            total, seen = 0.0, 0
+            batches = tr[torch.randperm(len(tr), generator=gen).numpy()]
+            for s in range(0, len(batches), self.batch_size):
+                b = batches[s:s + self.batch_size]
+                if len(b) < 2 and self.batch_norm:  # BatchNorm은 2개 이상 필요
+                    continue
+                opt.zero_grad()
+                loss = loss_fn(self.net_(X[b]), yt[b])
+                loss.backward()
+                opt.step()
+                total, seen = total + loss.item() * len(b), seen + len(b)
+            self.loss_curve_.append(total / max(seen, 1))
+            if n_val:
+                score = self._val_score(X[val], yt[val])
+                self.validation_scores_.append(score)
+                if score > best + 1e-6:
+                    best, wait = score, 0
+                    best_state = {k: v.clone() for k, v in self.net_.state_dict().items()}
+                else:
+                    wait += 1
+                    if wait >= self.patience:  # 검증 점수가 patience번 연속 나아지지 않으면 멈춤
+                        break
+        if best_state is not None:
+            self.net_.load_state_dict(best_state)  # 검증 점수가 가장 좋았던 시점으로 되돌림
+        self.n_iter_ = len(self.loss_curve_)
+        self.net_.eval()
+        return self
+
+    def _forward(self, X):
+        self.net_.eval()
+        with torch.no_grad():
+            return self.net_(self._tensor(X))
+
+    def predict_proba(self, X):
+        return torch.softmax(self._forward(X), dim=1).numpy()
+
+    def predict(self, X):
+        out = self._forward(X)
+        if self.task == "classification":
+            return self.classes_[out.argmax(1).numpy()]
+        return out.numpy().ravel() * self.y_std_ + self.y_mean_
+
+    def score(self, X, y):
+        from sklearn.metrics import accuracy_score, r2_score
+
+        return accuracy_score(y, self.predict(X)) if self.task == "classification" else r2_score(y, self.predict(X))
+# HERMES-TORCH-NET-END

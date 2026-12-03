@@ -88,7 +88,7 @@ def test_health_and_registry():
     assert client.get("/api/health").json()["status"] == "ok"
     parts = client.get("/api/registry").json()["parts"]
     assert {p["id"] for p in parts} == {"statistics", "machine_learning", "neural_network"}
-    assert sum(len(p["algorithms"]) for p in parts) == 17
+    assert sum(len(p["algorithms"]) for p in parts) == 18
 
 
 def test_profile_titanic():
@@ -1002,3 +1002,80 @@ def test_new_supervised_extras():
                                                    "features": TITANIC, "hyperparams": {"max_iter": 50}, "n_iter": 10})
     assert t.status_code == 200, t.text
     assert t.json()["status"] == "success" and t.json()["tuning"]["n_candidates"] >= 2
+
+
+# ---------------------------------------------------------------- PyTorch 심층 신경망 (선택 설치)
+def _has_torch():
+    import importlib.util
+
+    return importlib.util.find_spec("torch") is not None
+
+
+def test_torch_net_class_same_in_predict_script():
+    """저장된 PyTorch 모델을 불러오려면 예측 스크립트의 클래스가 학습 코드와 같아야 한다."""
+    import textwrap
+
+    def body(text):
+        start = text.rindex("\n", 0, text.index("# HERMES-TORCH-NET-BEGIN")) + 1  # 줄 맨 앞부터 (들여쓰기 포함)
+        return textwrap.dedent(text[start:text.index("# HERMES-TORCH-NET-END")])
+
+    tpl = (Path(__file__).parents[2] / "templates" / "python" / "_torch_net.j2").read_text(encoding="utf-8")
+    ps = (Path(__file__).parents[1] / "app" / "predict_script.py").read_text(encoding="utf-8")
+    assert body(ps).strip() == body(tpl).strip()
+
+
+def test_component_required_and_install_errors(monkeypatch):
+    from app import components
+
+    ds = _load("iris")
+    monkeypatch.setattr(components, "installed", lambda cid: False)
+    r = client.post("/api/experiments", json={"dataset_id": ds, "algorithm_id": "torch_mlp", "target": "species", "features": IRIS})
+    assert r.status_code == 400 and "PyTorch" in r.json()["detail"] and "설치" in r.json()["detail"]
+    st = client.get("/api/components").json()["torch"]
+    assert st["installed"] is False and st["size"]
+    monkeypatch.setattr(components, "_uv", lambda: None)  # 설치 도구가 없으면 오류를 상태로 알려 준다
+    assert client.post("/api/components/torch/install").json()["started"] is True
+    for _ in range(50):
+        st = client.get("/api/components").json()["torch"]
+        if not st["installing"]:
+            break
+        import time
+
+        time.sleep(0.1)
+    assert st["installing"] is False and "uv" in st["error"]
+    assert client.post("/api/components/nope/install").status_code == 400
+
+
+@pytest.mark.skipif(not _has_torch(), reason="PyTorch 미설치")
+@pytest.mark.parametrize("example,target,features,hp,metric", [
+    ("titanic", "survived", TITANIC, {"epochs": 30, "hidden_layers": "64"}, "roc_auc"),
+    ("iris", "species", IRIS, {"epochs": 60, "batch_size": 16}, "accuracy"),
+    ("california_housing", "median_house_value", HOUSING, {"epochs": 5, "batch_size": 256}, "r2"),
+])
+def test_torch_mlp(example, target, features, hp, metric):
+    ds = _load(example)
+    exp = client.post("/api/experiments", json={"dataset_id": ds, "algorithm_id": "torch_mlp", "target": target,
+                                                "features": features, "hyperparams": hp}).json()
+    assert exp["status"] == "success", exp["error"] + "\n" + exp["log"][-2000:]
+    res = exp["result"]
+    assert metric in res["metrics"] and res["versions"]["torch"]
+    assert len(res["plots"]["loss_curve"]["loss"]) >= 1 and res["feature_importance"]
+    assert "HermesTorchNet" in exp["code_python"] and "Python 전용" in exp["code_r"]
+    assert client.post(f"/api/experiments/{exp['id']}/r").status_code == 400  # R 비교 없음
+    assert client.post(f"/api/experiments/{exp['id']}/console/r").status_code == 400
+    # 저장한 모델로 예측 (예측 스크립트가 같은 클래스로 모델을 불러온다)
+    from app import datasets
+
+    df = datasets.read_dataset(store.get_dataset(ds)).head(30)
+    r = _predict(exp["id"], df.drop(columns=[target]))
+    assert r.status_code == 200, r.text
+    assert r.json()["n_predicted"] == 30
+
+
+@pytest.mark.skipif(not _has_torch(), reason="PyTorch 미설치")
+def test_torch_mlp_tuning():
+    ds = _load("iris")
+    r = client.post("/api/experiments/tune", json={"dataset_id": ds, "algorithm_id": "torch_mlp", "target": "species",
+                                                   "features": IRIS, "hyperparams": {"epochs": 20}, "n_iter": 10})
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "success" and r.json()["tuning"]["n_candidates"] >= 2

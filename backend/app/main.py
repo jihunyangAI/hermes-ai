@@ -14,7 +14,7 @@ from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import assistant, codegen, console, datasets, hermes, modelio, providers, rcompare, runner, settings, sources, store
+from . import assistant, codegen, components, console, datasets, hermes, modelio, providers, rcompare, runner, settings, sources, store
 from .config import EXPERIMENTS_DIR, FRONTEND_DIST, MAX_UPLOAD_MB
 from .registry import SpecError, get_algorithm, load_registry
 
@@ -215,6 +215,8 @@ def run_r_compare(exp_id: int):
     exp = get_experiment(exp_id)
     if exp["status"] != "success" or not exp["result"]:
         raise HTTPException(400, "Python 실행이 실패한 실험은 R과 비교할 수 없습니다.")
+    if not get_algorithm(exp["algorithm_id"]).get("r_support", True):
+        raise HTTPException(400, "이 모델은 Python 전용이라 R 코드가 없습니다.")
     ds = _dataset_or_404(exp["dataset_id"])
     algo = get_algorithm(exp["algorithm_id"])
     exp_dir = EXPERIMENTS_DIR / f"exp_{exp_id:05d}"
@@ -324,6 +326,18 @@ async def _predict_upload(exp: dict, file: UploadFile) -> dict:
 def open_folder(payload: dict):
     modelio.open_folder(str(payload.get("path") or ""))
     return {"ok": True}
+
+
+@app.get("/api/components")
+def components_status():
+    """선택 설치 구성요소(PyTorch 등)의 설치 상태."""
+    return components.status()
+
+
+@app.post("/api/components/{cid}/install")
+def components_install(cid: str):
+    """선택 설치 구성요소를 헤르메스 전용 Python 환경에 설치한다 (백그라운드, 상태는 GET /api/components)."""
+    return components.start_install(cid)
 
 
 @app.post("/api/experiments/{exp_id}/rstudio")

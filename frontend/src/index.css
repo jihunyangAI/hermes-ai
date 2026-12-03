@@ -530,3 +530,9 @@ select:focus, input:focus { outline: 2px solid var(--brand-soft); border-color: 
 .pred-table th { position: sticky; top: 0; background: #f1f2fa; }
 .pred-col { background: #eef6ff; font-weight: 600; }
 
+
+/* 선택 설치 구성요소 (PyTorch 등) */
+.requires-box { margin: 8px 0; padding: 10px 12px; border: 1px solid var(--warn); border-radius: var(--radius); background: #fff8ec; display: flex; flex-direction: column; gap: 8px; font-size: 13px; }
+.requires-box .bad, .requires-box.bad { color: var(--bad); }
+.requires-progress { display: flex; align-items: center; gap: 8px; }
+.py-only { margin-top: 4px; }

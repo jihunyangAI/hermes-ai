@@ -1,6 +1,6 @@
-import { useState } from 'react'
-import type { Algorithm, HyperParam, Part, Task } from '../api'
-import { TASK_LABEL } from '../api'
+import { useEffect, useState } from 'react'
+import type { Algorithm, ComponentStatus, HyperParam, Part, Task } from '../api'
+import { TASK_LABEL, api } from '../api'
 
 type HPValue = number | string | boolean
 
@@ -75,6 +75,8 @@ export function ModelPanel(p: Props) {
         {params.length > 0 && <button className="link" onClick={p.onResetHp}>기본값으로</button>}
       </header>
       {algo && <p className="muted">{algo.description}</p>}
+      {algo?.requires?.map((c) => <RequiresBox key={`${algo.id}-${c}`} id={c} />)}
+      {algo?.r_support === false && <p className="muted py-only">ⓘ Python 전용 모델 — R 코드와 Python vs R 비교는 없습니다.</p>}
       {tunable && (
         <div className="tune-box" title={p.tuneBlocked ?? '학습 데이터 교차검증으로 후보 조합을 비교한 뒤, 가장 좋은 값으로 실험을 실행합니다'}>
           <div>
@@ -133,6 +135,51 @@ function HpControl({ h, value, onChange }: { h: HyperParam; value: HPValue; onCh
       )}
       {h.help && <div className="hp-help">{h.help}</div>}
       {outOfRange && <div className="hp-err">허용 범위: {h.min} ~ {h.max}</div>}
+    </div>
+  )
+}
+
+/** 선택 설치 구성요소(PyTorch 등)가 필요한 모델: 설치 상태를 보여 주고 [설치] 버튼으로 헤르메스 전용 환경에 설치 */
+function RequiresBox({ id }: { id: string }) {
+  const [st, setSt] = useState<ComponentStatus | null>(null)
+  const [err, setErr] = useState<string | null>(null)
+  useEffect(() => {
+    let alive = true
+    let timer: number | undefined
+    const poll = async () => {
+      try {
+        const s = (await api.components())[id]
+        if (!alive) return
+        setSt(s)
+        if (s?.installing) timer = window.setTimeout(poll, 2000)
+      } catch (e) {
+        if (alive) setErr((e as Error).message)
+      }
+    }
+    poll()
+    return () => { alive = false; window.clearTimeout(timer) }
+  }, [id, st?.installing])
+  if (!st) return err ? <div className="requires-box bad">{err}</div> : null
+  if (st.installed) return <p className="muted">✓ {st.name} {st.version} 설치됨</p>
+  const install = async () => {
+    setErr(null)
+    try {
+      await api.installComponent(id)
+      setSt({ ...st, installing: true, error: null })
+    } catch (e) {
+      setErr((e as Error).message)
+    }
+  }
+  const lastLine = st.log.trim().split(/\r?\n/).pop() ?? ''
+  return (
+    <div className="requires-box">
+      <div><b>{st.name}이(가) 필요합니다</b> <span className="muted">— 처음 한 번만 설치합니다 ({st.size}, 인터넷 필요)</span></div>
+      {st.installing ? (
+        <div className="requires-progress"><span className="spinner" /> 설치 중… <span className="muted">{lastLine.slice(0, 80)}</span></div>
+      ) : (
+        <button className="primary" onClick={install}>{st.name} 설치</button>
+      )}
+      {(st.error || err) && <div className="bad">{st.error || err}</div>}
     </div>
   )
 }
