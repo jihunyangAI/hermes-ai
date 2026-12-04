@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
+import numpy as np
 import pandas as pd
 from jinja2 import Environment, FileSystemLoader, StrictUndefined
 
@@ -311,6 +312,8 @@ def infer_period(times: pd.Series) -> tuple[int, str]:
 
 def _timeseries_spec(ds: dict, algo: dict, df: pd.DataFrame, cols: list[str], payload: dict) -> Spec:
     """시계열 예측: 타겟(값) 하나를 시간 순서대로 쓴다. group = 시간 열(선택, 순서·그래프 축·계절 주기 추정용)."""
+    if algo.get("series"):
+        return _panel_spec(ds, algo, df, cols, payload)
     target = payload.get("target")
     if target not in cols:
         raise SpecError("예측할 값(시계열) 열을 선택해 주세요.")
@@ -414,6 +417,101 @@ def _timeseries_spec(ds: dict, algo: dict, df: pd.DataFrame, cols: list[str], pa
     return Spec(ds, algo, "forecast", target, features, time_col, hp, test_size, seed, warnings, 0)
 
 
+MAX_SERIES = 500
+
+
+def _panel_spec(ds: dict, algo: dict, df: pd.DataFrame, cols: list[str], payload: dict) -> Spec:
+    """여러 시계열(매장×상품 등): target = 값, group = 시간 열(필수), features = 시계열을 나누는 열 0~2개."""
+    target, time_col = payload.get("target"), payload.get("group") or None
+    if target not in cols:
+        raise SpecError("예측할 값(판매량 등) 열을 선택해 주세요.")
+    if datasets.column_kind(df[target]) != "numeric":
+        raise SpecError(f"예측할 값 열은 수치형이어야 합니다. '{target}'은 수치형이 아닙니다.")
+    if not time_col or time_col not in cols or time_col == target:
+        raise SpecError("시간 열(날짜·주·월)을 선택해 주세요. 여러 시계열을 같은 시점끼리 맞추는 데 필요합니다.")
+    keys = list(dict.fromkeys(f for f in payload.get("features") or [] if f in cols and f not in (target, time_col)))
+    if len(keys) > 2:
+        raise SpecError("시계열을 나누는 열은 2개까지 고를 수 있습니다 (예: 매장, 상품).")
+    try:
+        test_size = float(payload.get("test_size", 0.2))
+    except (TypeError, ValueError):
+        raise SpecError("검증 비율은 숫자여야 합니다.") from None
+    if not 0.05 <= test_size <= 0.5:
+        raise SpecError("검증 비율은 0.05 ~ 0.5 사이여야 합니다.")
+    warnings: list[str] = []
+    d = df[[time_col, target] + keys].dropna()
+    if len(d) < len(df):
+        warnings.append(f"사용하는 열 중 빈 값이 있는 {len(df) - len(d):,}행을 빼고 {len(d):,}행으로 분석합니다.")
+    if algo.get("max_rows") and len(d) > algo["max_rows"]:
+        raise SpecError(f"{algo['name']}은(는) {algo['max_rows']:,}행 이하에만 쓸 수 있습니다 (현재 {len(d):,}행). 기간을 줄이거나 더 큰 단위(일→주)로 모아 주세요.")
+    if (pd.to_numeric(d[target], errors="coerce") < 0).any():
+        raise SpecError(f"'{target}'에 음수가 있습니다. 수요(판매량)는 0 이상이어야 합니다 (반품은 빼고 모아 주세요).")
+    if pd.api.types.is_numeric_dtype(d[time_col]):
+        t = d[time_col].astype(float)
+    else:
+        t = pd.to_datetime(d[time_col].astype(str), errors="coerce", format="mixed")
+        if t.isna().mean() > 0.1:
+            raise SpecError(f"시간 열 '{time_col}'을(를) 날짜로 읽을 수 없습니다 (예: {d[time_col].iloc[0]}). 날짜·숫자 시간 열을 고르세요.")
+        if t.isna().any():
+            warnings.append(f"시간 열에서 날짜로 읽을 수 없는 {int(t.isna().sum())}행을 뺍니다.")
+    for k in keys:
+        if datasets.column_kind(df[k]) == "datetime":
+            raise SpecError(f"'{k}'는 날짜 열입니다. 시계열을 나누는 열에는 매장·상품 같은 구분 열을 고르세요.")
+    sid = d[keys].astype(str).agg("\x1f".join, axis=1) if keys else pd.Series("", index=d.index)
+    ok = t.notna()
+    ti, T, off = _panel_grid(t[ok])
+    if off:
+        raise SpecError(f"시간 간격이 일정하지 않습니다 ({off:,}행이 일정한 간격의 시점에 맞지 않음). "
+                        "주·일·월처럼 한 가지 간격으로 모은 데이터를 쓰세요 (예: 주별이면 모든 날짜가 같은 요일).")
+    if T > 5000:
+        raise SpecError(f"시점이 {T:,}개로 너무 많습니다 (5,000개 이하). 일→주처럼 더 큰 단위로 모아 주세요.")
+    pair = pd.DataFrame({"s": sid[ok], "t": ti})
+    if pair.duplicated().any():
+        ex = d[ok][pair.duplicated().to_numpy()].iloc[0]
+        raise SpecError(f"같은 시계열·같은 시점의 행이 여러 개 있습니다 (예: {', '.join(f'{c}={ex[c]}' for c in [time_col] + keys)}). "
+                        + ("시계열을 나누는 열(매장·상품)을 고르거나, " if not keys else "") + "시점마다 한 행이 되도록 합계로 모아 주세요.")
+    n_series, times = pair["s"].nunique(), pd.Series(np.sort(t[ok].unique()))
+    if n_series > MAX_SERIES:
+        raise SpecError(f"시계열이 {n_series:,}개로 너무 많습니다 ({MAX_SERIES}개 이하). 상품을 묶거나 일부만 골라 주세요.")
+    if n_series == 1 and not keys:
+        warnings.append("시계열을 나누는 열을 고르지 않아 전체를 시계열 하나로 봅니다.")
+    cells = n_series * T
+    if cells - len(pair) > 0:
+        warnings.append(f"기록이 없는 (시계열, 시점) {cells - len(pair):,}칸은 판매 0으로 채웁니다 (전체의 {(cells - len(pair)) / cells:.0%}).")
+    hp = resolve_hyperparams(algo, "forecast", payload.get("hyperparams"))
+    n_test = max(1, int(T * test_size + 0.5))
+    min_train = 10
+    folds = hp["folds"]
+    period, why = infer_period(times.astype(str) if not pd.api.types.is_numeric_dtype(times) else times)
+    if hp["season"] != "auto":
+        period, why = (1, "계절성 없음") if hp["season"] == "none" else (int(hp["season"]), "직접 지정")
+    lags: list[int] = []
+    rolls: list[int] = []
+    while True:
+        first_train = T - n_test * folds
+        if algo["id"] == "lgbm_global":
+            lags, rolls = _panel_lags(period, first_train)
+            min_train = max(lags + rolls) + 10
+        if first_train >= min_train or folds == 1:
+            break
+        folds -= 1
+    if folds < hp["folds"]:
+        warnings.append(f"기간({T}시점)이 짧아 백테스트를 {hp['folds']}회 대신 {folds}회만 합니다.")
+    first_train = T - n_test * folds
+    if first_train < min_train:
+        raise SpecError(f"학습 구간이 {first_train}시점뿐입니다 ({min_train}시점 이상 필요). 검증 비율을 줄이거나 더 긴 데이터를 쓰세요.")
+    if period > 1 and first_train < period + 1:
+        warnings.append(f"계절 주기 {period}는 학습 구간({first_train}시점)보다 길어 기준선을 '마지막 값'으로 바꿉니다.")
+        period = 1
+    if algo["id"] == "lgbm_global":
+        lags, rolls = _panel_lags(period, first_train)
+        hp["lags"], hp["rolls"] = lags, rolls
+    warnings.append(f"계절 주기: {why} → " + (f"{period}시점 주기" if period > 1 else "계절성 없음")
+                    + f" · 검증 마지막 {n_test}시점 · 백테스트 {folds}회")
+    hp.update(period=period, n_test=n_test, folds=folds)
+    return Spec(ds, algo, "forecast", target, keys, time_col, hp, test_size, int(payload.get("seed", 42)), warnings, 0)
+
+
 MAX_EXOG = 30
 
 
@@ -435,6 +533,39 @@ def _exog_features(algo: dict, df: pd.DataFrame, cols: list[str], payload: dict,
     if feats:
         warnings.append(f"영향 변수 {len(feats)}개: 검증 구간에는 실제 값을, 미래 예측에는 과거 같은 시기(월·요일)의 평균·최빈값을 가정해 씁니다.")
     return feats
+
+
+def _panel_grid(t: pd.Series) -> tuple[pd.Series, int, int]:
+    """시점 격자 (panel 템플릿과 같은 규칙): 행마다 격자 번호, 격자 길이, 격자에 맞지 않는 행 수.
+    숫자는 가장 흔한 간격, 28일 이상 간격은 달력 달 번호, 그 밖의 날짜는 처음~끝을 가장 흔한 간격으로."""
+    obs = np.sort(t.unique())
+    if len(obs) < 2:
+        return pd.Series(0, index=t.index), 1, 0
+    if pd.api.types.is_numeric_dtype(t):
+        step = float(np.median(np.diff(obs)))
+        pos = (t - obs[0]) / step
+    else:
+        step = pd.Series(obs).diff().median()
+        if step >= pd.Timedelta(days=28):
+            months = max(1, round(step / pd.Timedelta(days=30.44)))
+            mno = t.dt.year * 12 + t.dt.month - 1
+            pos = (mno - mno.min()) / months
+        else:
+            pos = (t - obs[0]) / step
+    ti = np.rint(pos).astype(int)
+    return ti, int(ti.max()) + 1, int((np.abs(pos - ti) > 1e-6).sum())
+
+
+def _panel_lags(s: int, n_train: int) -> tuple[list[int], list[int]]:
+    """전역 LightGBM의 시차·이동평균 창: 가까운 시차 몇 개 + 한 주기 전 + 짧고 긴 평균 (학습 구간의 절반을 넘는 것은 뺌)."""
+    if s == 7:
+        lags, rolls = [1, 2, 3, 4, 5, 6, 7, 14, 28], [7, 28]
+    elif s == 12:
+        lags, rolls = [1, 2, 3, 6, 12], [3, 12]
+    else:
+        lags, rolls = [1, 2, 3, 4] + ([s] if s > 1 else []), [4, 13]
+    cap = max(4, n_train // 2)
+    return [k for k in lags if k <= cap] or [1], [w for w in rolls if w <= cap] or [min(3, cap)]
 
 
 def _demand_lags(s: int, n_train: int) -> tuple[list[int], list[int]]:
@@ -730,6 +861,8 @@ def _packages(spec: Spec) -> tuple[str, list[str]]:
         return "pandas numpy scipy statsmodels" + (" lightgbm" if a == "lgbm_demand" else ""), []
     if spec.algo["template"] == "survival":
         return "pandas numpy scipy statsmodels", ["survival"]
+    if spec.algo["template"] == "panel":
+        return "pandas numpy" + (" lightgbm" if a == "lgbm_global" else ""), ["lightgbm"] if a == "lgbm_global" else []
     if spec.algo["template"] in ("recommend", "rating"):
         return "pandas numpy scipy" + (" scikit-learn" if a == "content_based" else ""), ["Matrix"] if spec.algo["template"] == "recommend" else []
     py = "pandas numpy scikit-learn matplotlib" + {"xgboost": " xgboost", "lightgbm": " lightgbm", "torch_mlp": " torch"}.get(a, "")

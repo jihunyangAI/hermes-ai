@@ -502,6 +502,67 @@ def _select_points(algo_id: str, task: str, r: dict, hp: dict):
     return points, issues, tries
 
 
+def _panel_points(algo_id: str, r: dict, hp: dict):
+    """여러 시계열 수요예측: 검증·백테스트 WAPE, 단순 예측 대비, 수요 유형 구성, 0으로 채운 칸, 모델별 조언. (시계열 이름은 쓰지 않음)"""
+    m, pn = r["metrics"], r.get("panel") or {}
+    points, issues, tries = [], [], []
+    S, n_test, folds = int(m.get("n_series", 0)), r.get("n_test", 0), pn.get("folds", 1)
+    bt = pn.get("backtest") or {}
+    w, bw = m.get("wape"), m.get("backtest_wape")
+    head = f"시계열 {S:,}개를 한꺼번에 예측했습니다. 마지막 {n_test}시점 검증: 전체 판매량 대비 {_pct(w)} 빗나감 (WAPE), RMSE {m['rmse']:.4g}"
+    points.append(head + (f"; 시작점을 바꾼 백테스트 {folds}회 평균 WAPE {_pct(bw)}." if bw is not None and folds > 1 else "."))
+    ws, nw = bt.get("wape") or [], bt.get("naive_wape") or []
+    wins = sum(1 for a, b in zip(ws, nw) if a is not None and b is not None and a < b)
+    if ws:
+        points.append(f"백테스트 {len(ws)}회 중 {wins}회에서 '직전 주기 그대로' 예측보다 WAPE가 낮았습니다"
+                      + (" — 시점이 바뀌어도 꾸준히 낫습니다." if wins == len(ws) else "."))
+        if wins < len(ws) / 2:
+            issues.append({"issue": "백테스트 절반 이상에서 단순 예측보다 못했습니다.",
+                           "fix": "다른 모델(Croston ↔ 전역 LightGBM)과 비교하거나 시계열을 더 큰 단위(상품군·지역)로 묶어 보세요"})
+    if len(ws) >= 2 and all(v is not None for v in ws) and max(ws) > 1.5 * min(ws):
+        issues.append({"issue": f"백테스트 회차마다 WAPE가 {min(ws):.0%} ~ {max(ws):.0%}로 크게 다릅니다 → 검증 한 번의 점수만 믿기 어렵습니다.",
+                       "fix": "백테스트 횟수를 늘려 평균을 보세요"})
+    steps = [v for v in bt.get("by_step") or [] if v is not None]
+    if len(steps) >= 4 and steps[-1] > 1.3 * steps[0]:
+        points.append(f"멀리 예측할수록 오차가 커집니다: 1시점 앞 WAPE {steps[0]:.0%} → {len(steps)}시점 앞 {steps[-1]:.0%}.")
+    types = pn.get("types") or {}
+    if types:
+        points.append("수요 유형: " + ", ".join(f"{k} {v}개" for k, v in sorted(types.items(), key=lambda kv: -kv[1])) + ".")
+    lumpy = types.get("간헐", 0) + types.get("뭉텅이", 0) + types.get("판매 거의 없음", 0)
+    if algo_id == "lgbm_global" and S and lumpy >= S / 2:
+        tries.append("시계열 절반 이상이 간헐·뭉텅이 수요입니다 → Croston(SBA·TSB)으로도 실행해 WAPE 비교")
+    if algo_id == "croston" and S and lumpy < S / 3:
+        tries.append("대부분 매번 팔리는 수요입니다 → 추세·계절을 배우는 전역 LightGBM으로도 실행해 비교")
+    if algo_id == "croston":
+        meth = pn.get("method") or hp.get("method")
+        desc = {"croston": "Croston: 판매량과 판매 간격을 따로 평활해 '시점당 평균 수요'를 예측합니다 (평평한 선).",
+                       "sba": "SBA: Croston의 과대 예측 경향을 (1 − α/2)로 보정한 방식입니다 (평평한 선).",
+                       "tsb": "TSB: 판매 확률을 매 시점 갱신해, 오래 안 팔린 상품은 예측이 점점 줄어듭니다 (단종 대응)."}.get(meth)
+        if desc:
+            points.append(desc)
+        if meth != "tsb":
+            tries.append("방식을 TSB로 바꿔 보기 — 오래 안 팔리는 상품이 있으면 예측을 빨리 낮춥니다")
+    if algo_id == "lgbm_global":
+        fi = r.get("feature_importance") or []
+        if fi:
+            points.append("모든 시계열을 한 모델로 학습했습니다 (시계열마다 학습 평균으로 나눠 크기를 맞춤). 가장 많이 쓴 피처: "
+                          + ", ".join(f["feature"] for f in fi[:3]) + ".")
+        if hp.get("objective") == "l2":
+            tries.append("손실을 l1로 바꿔 보기 — 가끔 튀는 대량 주문에 덜 휘둘려 WAPE가 낮아지는 경우가 많습니다")
+    filled = pn.get("filled", 0)
+    if filled and S:
+        share = filled / (S * (r.get("n_train", 0) + n_test) or 1)
+        if share > 0.3:
+            points.append(f"기록이 없는 (시계열, 시점) 칸 {filled:,}개({share:.0%})를 판매 0으로 채웠습니다 — 판매 기록만 있는 데이터라면 맞는 가정입니다.")
+    if m.get("zero_share", 0) > 0.5 and algo_id == "lgbm_global":
+        issues.append({"issue": f"판매 0인 칸이 {m['zero_share']:.0%}라 평균에 맞추는 모델은 작은 값을 고르게 예측하기 쉽습니다.",
+                       "fix": "Croston/TSB와 비교하거나 손실을 tweedie로 바꿔 보세요"})
+    if w is not None and w > 0.8:
+        issues.append({"issue": f"검증 WAPE가 {w:.0%}로 큽니다 — 상품 단위 주간 수요는 원래 잡음이 큽니다.",
+                       "fix": "상품군·지역 같은 더 큰 단위로 묶거나 월 단위로 모아 예측하세요"})
+    return points, issues, tries
+
+
 def _forecast_points(algo_id: str, r: dict, hp: dict):
     """시계열 예측: 검증 오차, 단순 예측 대비 개선, 잔차 자기상관, 계수(평활 계수) 해석, 미래 예측 요약."""
     m, fc = r["metrics"], r.get("forecast") or {}
@@ -878,6 +939,18 @@ def _headline(spec, r: dict, issues: list) -> tuple[str, list[dict]]:
                              ("rank_biserial", "순위이연 상관", (0.5, 0.3))):
             if k in m:
                 badge(lab, f"{m[k]:.3f}", tone(abs(m[k]), cuts))
+    elif task == "forecast" and r.get("panel"):
+        w, bt, sk = m.get("wape"), m.get("backtest_wape"), m.get("skill")
+        head = (f"{name}로 시계열 {int(m.get('n_series', 0)):,}개의 `{spec.target}`을(를) 예측했습니다 — 검증 구간 WAPE {_pct(w)}"
+                + (f", 백테스트 평균 {_pct(bt)}" if bt is not None else "")
+                + ((", 단순 예측과 비슷한 수준." if abs(sk) < 0.05 else f", 단순 예측보다 RMSE {abs(sk):.0%} {'작음' if sk > 0 else '큼'}.") if sk is not None else "."))
+        if w is not None:
+            badge("검증 WAPE", _pct(w), "good" if w < 0.3 else "ok" if w < 0.6 else "bad")
+        if bt is not None:
+            badge("백테스트 WAPE", _pct(bt))
+        if sk is not None:
+            badge("단순 예측 대비", f"{sk:+.0%}", tone(sk, (0.2, 0.0)))
+        badge("시계열", f"{int(m.get('n_series', 0)):,}개")
     elif task == "forecast":
         rmse, sk = m["rmse"], m.get("skill")
         head = f"{name}로 `{spec.target}`을(를) 예측했습니다 — 검증 구간 RMSE {rmse:.4g}" + (
@@ -1026,6 +1099,12 @@ def _why(spec, r: dict) -> dict:
                    + (f"그룹 열 `{spec.features[0]}`" if spec.algo["id"] == "kaplan_meier" and spec.features else
                       "전체 곡선" if spec.algo["id"] == "kaplan_meier" else f"설명 변수 {len(spec.features)}개")
                    + " — 데이터를 나누지 않고 전체 행 사용")
+    elif spec.task == "forecast" and r.get("panel"):
+        pn = r["panel"]
+        ctx.append(f"이번 데이터: 시계열 {pn.get('n_series', 0):,}개 × {r.get('n_train', 0) + r.get('n_test', 0):,}시점 "
+                   f"(마지막 {r.get('n_test', 0):,}시점 검증, 백테스트 {pn.get('folds', 1)}회)"
+                   + (f", 나누는 열 {' × '.join(f'`{k}`' for k in pn.get('keys') or [])}" if pn.get("keys") else ", 시계열 하나")
+                   + (f", 계절 주기 {pn['period']}" if pn.get("period", 1) > 1 else ""))
     elif spec.task == "forecast":
         p = (r.get("forecast") or {}).get("period", 1)
         ctx.append(f"이번 데이터: {n:,}시점 (학습 {r.get('n_train', 0):,} / 검증 마지막 {r.get('n_test', 0):,})"
@@ -1060,6 +1139,8 @@ def explain(spec, result: dict, tuning: dict | None = None) -> dict:
         points, issues, tries = _reduction_points(a, result, spec.hyperparams)
     elif spec.algo.get("template") == "select":
         points, issues, tries = _select_points(a, spec.task, result, spec.hyperparams)
+    elif spec.task == "forecast" and result.get("panel"):
+        points, issues, tries = _panel_points(a, result, spec.hyperparams)
     elif spec.task == "forecast":
         points, issues, tries = _forecast_points(a, result, spec.hyperparams)
     elif spec.task == "survival":

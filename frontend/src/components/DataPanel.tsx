@@ -15,6 +15,7 @@ interface Props {
   groupMode: boolean
   tsMode: boolean // 시계열: 값 열 + 시간 열(선택)
   exogMode: boolean // 수요예측: 시계열 + 영향 변수(선택)
+  seriesMode: boolean // 여러 시계열: 시계열을 나누는 열(0~2개)
   svMode: boolean // 생존분석: 시간 열 + 사건 여부 열 + 그룹(KM)·설명 변수(Cox)
   recMode: boolean // 추천: 상품 열 + 사용자 열 + 시간 열(선택)
   ratingMode?: boolean // 평점 예측: 세 번째 열 = 평점 열(필수, 수치형)
@@ -54,7 +55,7 @@ export function DataPanel(p: Props) {
   const n = p.payload?.profile.n_rows ?? 0
   const unsup = !!p.unsupTask
   const excluded = unsup ? p.reference : p.target // 피처 목록에서 빠지는 열
-  const isFeat = (c: Column) => c.name !== excluded && !((p.svMode || p.exogMode) && c.name === p.group) // 생존분석은 사건 여부 열, 수요예측은 시간 열도 뺌
+  const isFeat = (c: Column) => c.name !== excluded && !((p.svMode || p.exogMode || p.seriesMode) && c.name === p.group) // 생존분석은 사건 여부 열, 수요예측은 시간 열도 뺌
   const exampleGroups = (['classification', 'regression', 'test', 'clustering', 'anomaly', 'reduction', 'forecast', 'survival', 'recommend'] as Task[])
     .map((t) => [t, p.examples.filter((ex) => ex.task === t)] as const).filter(([, xs]) => xs.length > 0)
 
@@ -256,11 +257,11 @@ export function DataPanel(p: Props) {
             </label>
           )}
 
-          {!p.groupMode && (!p.tsMode || p.exogMode) && !p.kmMode && !p.recMode && (
+          {!p.groupMode && (!p.tsMode || p.exogMode || p.seriesMode) && !p.kmMode && !p.recMode && (
             <div className="field">
               <span>
-                {p.svMode ? '설명 변수' : p.exogMode ? '영향 변수 (선택 — 날씨·휴일·가격 등)' : '피처'} ({p.features.filter((f) => f !== p.group || !(p.svMode || p.exogMode)).length}/{cols.filter(isFeat).length})
-                <button className="link" onClick={() => p.onFeatures(cols.filter((c) => isFeat(c) && !c.id_like).map((c) => c.name))}>전체</button>
+                {p.svMode ? '설명 변수' : p.seriesMode ? '시계열을 나누는 열 (매장·상품 등, 0~2개)' : p.exogMode ? '영향 변수 (선택 — 날씨·휴일·가격 등)' : '피처'} ({p.features.filter((f) => f !== p.group || !(p.svMode || p.exogMode || p.seriesMode)).length}/{cols.filter(isFeat).length})
+                {!p.seriesMode && <button className="link" onClick={() => p.onFeatures(cols.filter((c) => isFeat(c) && !c.id_like).map((c) => c.name))}>전체</button>}
                 <button className="link" onClick={() => p.onFeatures([])}>해제</button>
               </span>
               <ul className="col-list">
@@ -298,8 +299,11 @@ export function DataPanel(p: Props) {
                 검증 비율 (마지막 구간) <b>{Math.round(p.testSize * 100)}%</b>
                 <input type="range" min={0.1} max={0.5} step={0.05} value={p.testSize} onChange={(e) => p.onTestSize(+e.target.value)} />
               </label>
+              {p.seriesMode ? <p className="muted">여러 시계열은 <b>백테스트</b>로 검증합니다: 마지막 구간과 그 앞 구간들(백테스트 횟수만큼)에서
+                각각 그 전까지로 학습해 다음 구간을 예측하고, 오차를 판매량 합으로 나눈 WAPE를 '직전 주기 그대로' 예측과 비교합니다.
+                기록이 없는 (시계열, 시점) 칸은 판매 0으로 채웁니다. 그다음 전체 기간으로 다시 학습해 미래를 예측합니다.</p> :
               <p className="muted">시계열은 섞어 나누면 미래 정보가 학습에 새므로, 앞부분으로 학습하고 <b>마지막 구간</b>을 예측해 검증합니다.
-                그다음 전체 데이터로 다시 학습해 미래를 예측합니다. 중간의 빈 값은 앞뒤 값을 직선으로 이어 채웁니다.</p>
+                그다음 전체 데이터로 다시 학습해 미래를 예측합니다. 중간의 빈 값은 앞뒤 값을 직선으로 이어 채웁니다.</p>}
             </details>
           )}
 

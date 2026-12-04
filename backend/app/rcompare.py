@@ -6,6 +6,7 @@ import re
 LABEL = {"precision_at_k": "정밀도@K", "recall_at_k": "재현율@K", "ndcg_at_k": "NDCG@K", "hit_rate": "적중률", "coverage": "커버리지",
          "ndcg_vs_popularity": "인기 기반 대비 NDCG", "n_users": "사용자 수", "n_items": "상품 수", "n_eval_users": "검증 사용자 수",
          "density": "채워진 칸 비율", "n_rules": "규칙 수", "n_test_ratings": "숨긴 평점 수",
+         "backtest_wape": "백테스트 평균 WAPE", "n_series": "시계열 수", "zero_share": "판매 0인 칸 비율",
          "accuracy": "정확도", "f1_macro": "F1 (macro)", "roc_auc": "ROC AUC", "rmse": "RMSE", "mae": "MAE",
          "r2": "R²", "t": "t 통계량", "df": "자유도", "p_value": "p-value", "cohens_d": "Cohen's d",
          "F": "F 통계량", "df_num": "자유도 (분자)", "df_denom": "자유도 (분모)", "eta_squared": "eta²",
@@ -343,6 +344,8 @@ def _verdict(algo: dict, metrics: list[dict], coefs: list[dict], same_split: boo
                 "als": "추천 모델은 두 언어가 같은 숨긴 기록·같은 계산식·같은 동점 처리(인기 순 → 상품 이름 순)를 써서 보통 소수 여러 자리까지 같습니다. 행렬 분해의 시작값을 난수 대신 정해진 수열로 두어 두 언어가 같은 해에 도달합니다.",
                 "bias_baseline": "평점 예측은 두 언어가 같은 숨긴 평점으로 같은 계산을 번갈아 반복해 보통 소수 여러 자리까지 같습니다.",
                 "svd_rating": "평점 행렬 분해는 시작값을 난수 대신 정해진 수열로 두고 같은 규제 최소제곱을 번갈아 풀어, 두 언어가 같은 해에 도달합니다.",
+                "croston": "Croston·SBA·TSB는 계산식이 정해진 지수평활이라, 두 언어가 같은 (시계열, 시점) 행렬과 같은 백테스트 구간을 쓰면 소수 여러 자리까지 같습니다.",
+                "lgbm_global": "전역 LightGBM은 두 언어가 같은 LightGBM 4 엔진을 결정적 설정(deterministic·한 스레드)으로 돌리고, 같은 행렬·달력·피처 순서(이동평균도 같은 순서로 더함)를 써서 보통 소수 여러 자리까지 같습니다. LightGBM 버전이 다르면 나무가 달라질 수 있습니다.",
                 "knn": "KNN은 R(kknn)이 원-핫 변수까지 표준화하고 거리가 같은 이웃을 다르게 처리해, 범주형 피처가 있으면 이웃이 조금 달라집니다.",
             }.get(algo["id"], "구현 라이브러리가 달라 약간의 차이가 생길 수 있습니다."))
             cv_gaps = [abs(m["diff"]) for m in metrics if m["diff"] is not None

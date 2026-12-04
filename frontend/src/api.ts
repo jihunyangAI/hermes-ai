@@ -40,6 +40,7 @@ export interface Algorithm {
   group_levels?: [number, number]
   binary_only: boolean
   exog?: boolean // 시계열 + 영향 변수(피처) — 수요예측
+  series?: boolean // 여러 시계열 (피처 = 시계열을 나누는 열)
   rating?: boolean // 추천 중 평점 예측: 피처 자리 = 평점 열
   needs_text?: boolean // 상품 열이 이름·설명 같은 글이어야 함 (콘텐츠 기반)
   description: string
@@ -121,6 +122,7 @@ export interface Example {
   group?: string
   features?: string[]
   hyperparams?: Record<string, number | string | boolean>
+  test_size?: number // 검증 비율 (없으면 지금 값 유지)
   algorithm: string
   description: string
   source: string
@@ -252,6 +254,15 @@ export interface ExperimentResult {
     examples: { user: string; history: { item: string; rating: number }[]; recs: { item: string; pred: number; actual: number | null }[] }[]
     item_bias: { item: string; bias: number; n: number }[]; item_bias_low: { item: string; bias: number; n: number }[]
     user_bias_sd: number; item_bias_sd: number
+  }
+  // 여러 시계열 수요예측: 시계열별 실제·검증 예측·미래 예측(상위 200개, 판매량 순), 백테스트, 수요 유형
+  panel?: {
+    x: (string | number)[]; x_future: (string | number)[]; n_test: number; period: number; folds: number; keys: string[]; filled: number
+    series: { name: string; y: number[]; pred: number[]; future: number[]; lo: number[]; hi: number[]; wape: number | null
+      total: number; zero_share: number; adi: number | null; cv2: number | null; type: string }[]
+    n_series: number; types: Record<string, number>
+    backtest: { origins: (string | number)[]; wape: (number | null)[]; naive_wape: (number | null)[]; by_step: (number | null)[] }
+    method?: string
   }
   selection?: { method: string; score_label: string; features: { name: string; score: number; rank: number; selected: boolean }[]; selected: string[] }
   top_anomalies?: { row: number; score: number; values: Record<string, string | number | boolean | null> }[]
@@ -670,6 +681,9 @@ export const METRIC_LABEL: Record<string, string> = {
   density: '채워진 칸 비율',
   n_rules: '규칙 수',
   n_test_ratings: '숨긴 평점 수',
+  backtest_wape: '백테스트 평균 WAPE',
+  n_series: '시계열 수',
+  zero_share: '판매 0인 칸 비율',
 }
 
 export const PRIMARY_METRIC: Record<Task, string> = {

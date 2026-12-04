@@ -1,0 +1,119 @@
+id: lgbm_global
+part: demand
+name: 전역 LightGBM (여러 시계열 한 번에)
+order: 4
+tasks: [forecast]
+input_mode: timeseries
+series: true  # 피처 = 시계열을 나누는 열 (매장·상품 등, 0~2개)
+description: 매장×상품처럼 여러 시계열을 하나의 LightGBM으로 함께 학습합니다. 시계열마다 크기를 맞춰, 기록이 짧거나 작은 시계열도 다른 시계열의 요일·계절 패턴을 빌려 씁니다. M5 대회 상위권의 기본 방식입니다.
+template: panel
+max_rows: 100000
+hyperparameters:
+  - key: n_estimators
+    label: 트리 개수
+    type: int
+    widget: slider
+    default: 300
+    min: 50
+    max: 1500
+    step: 50
+    help: 많을수록 정교하지만 느리고 과적합 위험이 있습니다.
+    map: { python: n_estimators, r: nrounds }
+  - key: learning_rate
+    label: 학습률
+    type: float
+    widget: slider
+    default: 0.05
+    min: 0.01
+    max: 0.3
+    step: 0.01
+    help: 트리 하나가 고치는 폭입니다. 작게 하면 트리를 늘리세요.
+    map: { python: learning_rate, r: learning_rate }
+  - key: num_leaves
+    label: 잎 수
+    type: int
+    widget: slider
+    default: 15
+    min: 4
+    max: 127
+    step: 1
+    help: 트리 하나의 복잡도입니다.
+    map: { python: num_leaves, r: num_leaves }
+  - key: min_child_samples
+    label: 잎의 최소 행 수
+    type: int
+    widget: slider
+    default: 20
+    min: 5
+    max: 200
+    step: 5
+    help: 잎 하나에 들어갈 최소 (시계열·시점) 수입니다. 크면 드문 경우에 덜 휘둘립니다.
+    map: { python: min_child_samples, r: min_data_in_leaf }
+  - key: objective
+    label: 손실 (무엇에 맞출지)
+    type: enum
+    options: [l1, l2, tweedie]
+    default: l1
+    help: "l1 = 중앙값에 맞춤 (가끔 튀는 대량 주문에 덜 휘둘리고 WAPE에 유리), l2 = 평균에 맞춤 (RMSE에 유리), tweedie = 0이 많고 오른쪽으로 긴 수요용."
+    map: { python: objective, r: objective }
+  - key: season
+    label: 계절 주기
+    type: enum
+    options: [auto, none, "4", "7", "12", "52"]
+    default: auto
+    help: 시차 피처(한 주기 전 값)와 기준선(단순 예측)에 씁니다. auto는 시간 열 간격으로 정합니다.
+    map: { python: PERIOD, r: PERIOD }
+  - key: horizon
+    label: 미래 예측 기간
+    type: int
+    widget: slider
+    default: 12
+    min: 1
+    max: 104
+    step: 1
+    help: 전체 기간으로 다시 학습한 뒤 몇 시점을 예측할지입니다. 한 시점씩 이어 예측하므로 멀수록 오차가 쌓입니다.
+    map: { python: HORIZON, r: HORIZON }
+  - key: folds
+    label: 백테스트 횟수
+    type: int
+    widget: slider
+    default: 3
+    min: 1
+    max: 6
+    step: 1
+    help: 검증 시작점을 검증 길이만큼씩 앞당기며 몇 번 다시 학습해 볼지입니다. 1이면 마지막 구간만 봅니다.
+    map: { python: FOLDS, r: FOLDS }
+references:
+  - { type: paper, title: "Makridakis et al. (2022), M5 accuracy competition: Results, findings, and conclusions", url: "https://doi.org/10.1016/j.ijforecast.2021.11.013" }
+  - { type: paper, title: "Montero-Manso & Hyndman (2021), Principles and algorithms for forecasting groups of time series: Locality and globality", url: "https://doi.org/10.1016/j.ijforecast.2021.03.004" }
+  - { type: book, title: "Hyndman & Athanasopoulos, Forecasting: Principles and Practice (3판) — 5.10 시계열 교차검증", url: "https://otexts.com/fpp3/tscv.html" }
+  - { type: doc, title: "UCI Online Retail II (Chen, 2019) — 예제 데이터, CC BY 4.0", url: "https://archive.ics.uci.edu/dataset/502/online+retail+ii" }
+guide:
+  how: 시계열마다 학습 기간 평균으로 나눠 크기를 맞춘 뒤, '몇 시점 전 값 · 최근 평균 · 월·연중 일자 · 시계열 번호'를 피처로 모든 시계열을 한 모형으로 학습합니다. 미래는 한 시점씩 예측해 다음 시점의 입력으로 다시 씁니다.
+  strengths:
+  - 시계열이 많아도 모형 하나라 빠르고, 짧은 시계열도 다른 시계열에서 배웁니다
+  - 계절·요일 패턴과 시계열 사이 차이를 함께 잡습니다
+  good_when:
+  - 매장×상품처럼 비슷한 시계열이 수십~수천 개일 때
+  - 꾸준히 팔리는 상품이 많을 때
+  weaknesses:
+  - issue: 판매가 드문 상품에서는 0 근처로 예측이 눌리기 쉽습니다
+    fix: 수요 유형이 '간헐·뭉텅이'인 상품은 Croston(SBA)과 비교하세요
+  - issue: 트리는 본 적 없는 수준으로 늘어나지 못해 강한 성장 추세를 따라가지 못합니다
+    fix: 백테스트 구간별 오차를 보고, 추세가 강한 시계열은 따로 SARIMAX로 비교하세요
+  tries:
+  - 같은 데이터로 Croston(SBA)과 백테스트 WAPE 비교
+  - 학습률 0.02·트리 800처럼 천천히 배우게 해 비교
+  params:
+    n_estimators: { meaning: 트리 개수, up: 더 정교하게 (과적합 위험), down: 단순한 모형 }
+    learning_rate: { meaning: 트리 하나가 고치는 폭, up: 빨리 배우지만 불안정, down: 천천히 안정적으로 }
+    num_leaves: { meaning: 트리 하나의 복잡도, up: 복잡한 패턴까지, down: 단순한 규칙 }
+    min_child_samples: { meaning: 잎의 최소 행 수, up: 드문 경우에 덜 휘둘림, down: 세밀한 규칙 }
+    season:
+      meaning: 계절 주기
+      options: { auto: 시간 열 간격으로 자동, none: 계절성 없음, "4": 분기, "7": 요일, "12": 월, "52": 주 }
+    horizon: { meaning: 미래 예측 시점 수, up: 더 먼 미래까지 (오차가 쌓임), down: 가까운 미래만 }
+    objective:
+      meaning: 손실 함수
+      options: { l1: 중앙값 (WAPE·MAE), l2: 평균 (RMSE), tweedie: 0이 많은 수요 }
+    folds: { meaning: 백테스트 횟수, up: 더 믿을 만한 평균 오차 (오래 걸림), down: 빠름 }

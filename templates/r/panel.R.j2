@@ -1,0 +1,192 @@
+{% set m = algo.id %}
+{% include "r/_header.j2" %}
+{% if m == "lgbm_global" %}
+library(lightgbm)
+{% endif %}
+PERIOD <- {{ hp.period }}  # 계절 주기 (단순 예측 기준선에 씀)
+N_TEST <- {{ hp.n_test }}  # 검증 구간: 마지막 {{ hp.n_test }}시점
+HORIZON <- {{ hp.horizon }}  # 미래 예측 시점 수
+FOLDS <- {{ hp.folds }}  # 백테스트 횟수
+SEED <- {{ seed }}
+{% if m == "croston" %}
+METHOD <- {{ hp.method|r }}  # croston = 원래 방식, sba = 치우침 보정, tsb = 판매 확률을 매 시점 갱신
+ALPHA <- {{ hp.alpha }}  # 판매량(·간격) 평활 계수
+{% if hp.method == "tsb" %}
+BETA <- {{ hp.beta }}  # 판매 확률 평활 계수 (TSB)
+{% endif %}
+{% else %}
+PARAMS <- list(objective = {{ {"l1": "regression_l1", "l2": "regression", "tweedie": "tweedie"}[hp.objective]|r }}, learning_rate = {{ hp.learning_rate }}, num_leaves = {{ hp.num_leaves }},
+               min_data_in_leaf = {{ hp.min_child_samples }}, seed = SEED, verbose = -1,
+               deterministic = TRUE, force_row_wise = TRUE, num_threads = 1)  # Python과 같은 설정
+NROUNDS <- {{ hp.n_estimators }}
+LAGS <- {{ hp.lags|r }}  # 몇 시점 전 값을 피처로 쓸지
+ROLLS <- {{ hp.rolls|r }}  # 최근 몇 시점 평균을 피처로 쓸지
+{% endif %}
+
+{% include "r/_load.j2" %}
+TIME <- {{ group|r }}  # 시간 열
+KEYS <- FEATURES  # 시계열을 나누는 열 (매장·상품 등)
+
+# 2. 표 → 시계열 행렬 (시계열 × 시점): 기록이 없는 시점은 판매 0으로 채움
+d <- df[complete.cases(df[c(TIME, TARGET, KEYS)]), c(TIME, TARGET, KEYS), drop = FALSE]
+as_id <- function(x) if (is.numeric(x)) format(x, scientific = FALSE, trim = TRUE, digits = 15) else as.character(x)
+for (k in KEYS) d[[k]] <- as_id(d[[k]])
+sid <- if (length(KEYS)) do.call(paste, c(lapply(KEYS, function(k) d[[k]]), sep = " · ")) else rep("전체", nrow(d))
+parse_time <- function(x) {  # 값마다 가장 자세한 형식부터 시도 (글자를 남김없이 읽은 형식만 인정)
+  x <- trimws(as.character(x)); out <- rep(NA_real_, length(x))
+  for (f in c("%Y-%m-%dT%H:%M:%OS", "%Y-%m-%d %H:%M:%OS", "%Y/%m/%d %H:%M:%OS", "%Y-%m-%dT%H:%M", "%Y-%m-%d %H:%M", "%Y/%m/%d %H:%M",
+              "%Y-%m-%d", "%Y/%m/%d", "%m/%d/%Y %H:%M:%OS", "%m/%d/%Y %H:%M", "%m/%d/%Y", "%d.%m.%Y %H:%M", "%d.%m.%Y", "%Y-%m")) {
+    todo <- is.na(out)
+    if (!any(todo)) break
+    p <- strptime(if (f == "%Y-%m") paste0(x[todo], "-01") else x[todo], if (f == "%Y-%m") "%Y-%m-%d" else f, tz = "UTC")
+    ok <- !is.na(p) & p$year >= -900 & (f == "%Y-%m" | nchar(format(p, f)) >= nchar(sub("\\.\\d+$", "", x[todo])))
+    out[which(todo)[ok]] <- as.numeric(p[ok])
+  }
+  out
+}
+is_date <- !is.numeric(d[[TIME]])
+# 헤르메스 앱의 [R로 실행해 비교]에서는 Python이 만든 (시계열, 시점) 번호와 달력을 그대로 씀 (직접 실행 시 무시됨)
+hdir <- dirname(Sys.getenv("HERMES_TEST_ROWS"))
+parity <- nzchar(Sys.getenv("HERMES_TEST_ROWS")) && file.exists(file.path(hdir, "panel_index.csv"))
+if (parity) {
+  pidx <- read.csv(file.path(hdir, "panel_index.csv"))
+  d <- df[pidx$row, c(TIME, TARGET, KEYS), drop = FALSE]
+  s_idx <- pidx$s; t_idx <- pidx$t
+  S <- max(pidx$s); T <- max(pidx$t)
+} else {
+  tv <- if (is_date) parse_time(d[[TIME]]) else as.numeric(d[[TIME]])
+  d <- d[!is.na(tv), , drop = FALSE]; sid <- sid[!is.na(tv)]; tv <- tv[!is.na(tv)]
+  # 시점 격자: 처음~마지막 시점을 일정한 간격으로 (어느 시계열에도 기록이 없는 주·날도 판매 0인 시점으로 넣음)
+  obs <- sort(unique(tv))
+  step <- if (length(obs) > 1) median(diff(obs)) else 86400
+  if (is_date && step >= 28 * 86400) {  # 월 단위 이상: 달력 달 번호로
+    months <- max(1, round(step / (30.44 * 86400)))
+    lt <- as.POSIXlt(tv, origin = "1970-01-01", tz = "UTC")
+    mno <- (lt$year + 1900) * 12 + lt$mon
+    t_idx <- (mno - min(mno)) %/% months + 1
+    T <- max(t_idx)
+    first <- tapply(tv, t_idx, min)
+    km <- min(mno) + (seq_len(T) - 1) * months
+    times <- as.numeric(as.POSIXct(sprintf("%04d-%02d-01", km %/% 12, km %% 12 + 1), tz = "UTC"))
+    times[as.integer(names(first))] <- first
+  } else {
+    t_idx <- round((tv - obs[1]) / step) + 1
+    T <- max(t_idx)
+    times <- obs[1] + step * (seq_len(T) - 1)
+  }
+  series <- sort(unique(sid), method = "radix")  # 문자 코드 순 (Python과 같은 순서)
+  s_idx <- match(sid, series)
+  S <- length(series)
+}
+Y <- matrix(0, S, T)
+Y[cbind(s_idx, t_idx)] <- as.numeric(d[[TARGET]])
+cat("시계열", S, "개 ×", T, "시점 (기록", nrow(d), "건, 빈 칸", S * T - nrow(d), "개는 0으로 채움)\n")
+if (any(Y < 0)) stop("값에 음수가 있습니다. 수요(판매량)는 0 이상이어야 합니다.")
+
+# 3. 달력 (LightGBM 피처): 월 · 연중 일자 (· 일별 이하면 요일, 월요일 = 0)
+CAL <- matrix(0, T + HORIZON, 0); CAL_NAMES <- character(0)
+if (is_date && !parity) {
+  dt <- as.POSIXct(times, origin = "1970-01-01", tz = "UTC")
+  step <- median(diff(times))
+  fut <- if (step >= 28 * 86400) seq(dt[T], by = paste(max(1, round(step / (30.44 * 86400))), "months"), length.out = HORIZON + 1)[-1] else dt[T] + step * seq_len(HORIZON)
+  all_dt <- as.POSIXlt(c(dt, fut))
+  CAL <- cbind(month = all_dt$mon + 1, doy = all_dt$yday + 1)
+  if (step <= 86400) CAL <- cbind(CAL, dow = (all_dt$wday + 6) %% 7)
+  CAL_NAMES <- colnames(CAL)
+}
+if (parity && file.exists(file.path(hdir, "panel_calendar.csv"))) {
+  CAL <- as.matrix(read.csv(file.path(hdir, "panel_calendar.csv"))); CAL_NAMES <- colnames(CAL)
+}
+ends <- T - N_TEST * (FOLDS - seq_len(FOLDS) + 1)  # 백테스트마다 학습이 끝나는 시점 (마지막 = 기본 검증)
+cat("[진행 20%] 백테스트", FOLDS, "회\n"); flush.console()
+{% if m == "croston" %}
+
+# 4. 간헐 수요 예측: 판매량과 판매 사이 간격을 따로 지수평활 → 시점당 평균 수요 (미래는 같은 값)
+croston_one <- function(y) {
+  nz <- which(y > 0)
+  if (!length(nz)) return(0)
+  if (METHOD == "tsb") {  # 판매 확률 × 판매량
+    z <- mean(y[nz]); pr <- length(nz) / length(y)
+    for (v in y) {
+      if (v > 0) { z <- z + ALPHA * (v - z); pr <- pr + BETA * (1 - pr) } else pr <- pr + BETA * (0 - pr)
+    }
+    return(pr * z)
+  }
+  z <- y[nz[1]]; p <- nz[1]; q <- 1  # 첫 판매량, 첫 판매까지의 간격
+  for (v in y[-seq_len(nz[1])]) {
+    if (v > 0) { z <- z + ALPHA * (v - z); p <- p + ALPHA * (q - p); q <- 1 } else q <- q + 1
+  }
+  z / p * (if (METHOD == "sba") 1 - ALPHA / 2 else 1)
+}
+forecast <- function(end, steps) matrix(vapply(seq_len(S), function(s) croston_one(Y[s, seq_len(end)]), 0), S, steps)
+{% else %}
+
+# 4. 전역 LightGBM: 모든 시계열을 한 모형으로 (시계열마다 학습 평균으로 나눠 크기를 맞춤)
+COLS <- c(paste0("lag", LAGS), paste0("mean", ROLLS), CAL_NAMES, "series")
+START <- max(c(LAGS, ROLLS))
+build <- function(H, j) {  # j번째 시점(1부터)의 피처: j 이전 값만 씀
+  do.call(cbind, c(lapply(LAGS, function(k) H[, j - k]), lapply(ROLLS, function(w) Reduce(`+`, lapply((j - w):(j - 1), function(i) H[, i])) / w),
+                   lapply(seq_along(CAL_NAMES), function(c) rep(CAL[j, c], S)), list(seq_len(S) - 1)))
+}
+fit <- function(end) {
+  scale <- rowSums(Y[, seq_len(end), drop = FALSE]) / end
+  scale[scale <= 0] <- 1
+  Z <- Y[, seq_len(end), drop = FALSE] / scale
+  js <- (START + 1):end
+  X <- do.call(rbind, lapply(js, function(j) build(Z, j)))  # 시점 순 · 그 안에서 시계열 순
+  colnames(X) <- COLS
+  ds <- lgb.Dataset(X, label = as.vector(Z[, js]), categorical_feature = "series")
+  list(model = lgb.train(params = PARAMS, data = ds, nrounds = NROUNDS, verbose = -1), scale = scale, Z = Z)
+}
+last_model <- NULL
+forecast <- function(end, steps) {
+  f <- fit(end)
+  H <- cbind(f$Z, matrix(0, S, steps))
+  for (h in seq_len(steps)) {
+    X <- build(H, end + h); colnames(X) <- COLS
+    H[, end + h] <- pmax(predict(f$model, X), 0)
+  }
+  last_model <<- f$model
+  H[, end + seq_len(steps), drop = FALSE] * f$scale
+}
+{% endif %}
+
+naive <- function(end, steps) {  # 단순 예측 (기준선)
+  if (PERIOD > 1) sapply(seq_len(steps), function(h) Y[, end - PERIOD + ((h - 1) %% PERIOD) + 1]) |> matrix(nrow = S)
+  else matrix(Y[, end], S, steps)
+}
+wape <- function(err, truth) if (sum(abs(truth)) > 0) sum(abs(err)) / sum(abs(truth)) else NA
+
+# 5. 백테스트: 시작점을 바꿔 가며 같은 방식으로 학습·예측
+fold_err <- list(); fold_naive <- list(); fold_truth <- list()
+for (k in seq_len(FOLDS)) {
+  end <- ends[k]
+  truth <- Y[, end + seq_len(N_TEST), drop = FALSE]
+  fold_err[[k]] <- truth - forecast(end, N_TEST)
+  fold_naive[[k]] <- truth - naive(end, N_TEST)
+  fold_truth[[k]] <- truth
+  cat("[진행 ", 20 + as.integer(50 * k / FOLDS), "%] 백테스트 ", k, "/", FOLDS, ": WAPE ", wape(fold_err[[k]], truth), "\n", sep = ""); flush.console()
+}
+E <- fold_err[[FOLDS]]; truth <- fold_truth[[FOLDS]]
+result_metrics <- list(rmse = sqrt(mean(E^2)), mae = mean(abs(E)), wape = wape(E, truth), naive_rmse = sqrt(mean(fold_naive[[FOLDS]]^2)))
+if (result_metrics$naive_rmse > 0) result_metrics$skill <- 1 - result_metrics$rmse / result_metrics$naive_rmse
+bt <- mapply(wape, fold_err, fold_truth)
+result_metrics$backtest_wape <- mean(bt, na.rm = TRUE)
+result_metrics$n_series <- S
+result_metrics$zero_share <- mean(Y == 0)
+by_step <- sapply(seq_len(N_TEST), function(h) wape(sapply(fold_err, function(e) e[, h]), sapply(fold_truth, function(t) t[, h])))
+print(round(unlist(result_metrics), 4))
+
+# 6. 전체 기간으로 다시 학습해 미래 예측
+cat("[진행 80%] 전체 기간으로 미래 예측\n"); flush.console()
+future <- forecast(T, HORIZON)
+print(round(head(t(future), 12), 2))
+{% if m == "lgbm_global" %}
+LABELS <- c(setNames(paste0(LAGS, "시점 전 값"), paste0("lag", LAGS)), setNames(paste0("최근 ", ROLLS, "시점 평균"), paste0("mean", ROLLS)),
+            month = "월", doy = "연중 일자", dow = "요일", series = "시계열 번호")
+imp <- lgb.importance(last_model)
+feature_importance <- lapply(seq_len(nrow(imp)), function(i) list(feature = unname(LABELS[imp$Feature[i]]), value = imp$Gain[i]))
+print(imp)
+{% else %}
+feature_importance <- list()
+{% endif %}

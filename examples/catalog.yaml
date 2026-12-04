@@ -518,3 +518,27 @@
   hyperparams: {}
   description: 멕시코 산루이스포토시 등지의 식당 130곳에 고객 138명이 준 평점 1,161건 (0 = 별로, 1 = 보통, 2 = 좋음). 평점 20%를 숨기고 맞히는 RMSE를 '전체 평균으로 예측'한 기준선과 비교합니다. 평점이 사용자당 8개 남짓으로 적어, 사용자·상품 편향 모델과 RMSE가 비슷하게 나옵니다 — 두 모델을 비교해 '취향 축'이 더하는 몫을 확인해 보세요.
   source: "Vargas-Govea, González-Serna & Ponce-Medellín (2011), UCI Machine Learning Repository — Restaurant & consumer data (CC BY 4.0)"
+- id: retail_weekly
+  name: 지역×상품 주별 판매 예측 (전역 LightGBM)
+  file: retail_weekly.csv
+  task: forecast
+  target: units
+  group: week
+  features: [region, item]
+  algorithm: lgbm_global
+  hyperparams: { horizon: 12 }
+  test_size: 0.1
+  description: 영국 온라인 선물용품 쇼핑몰의 2009년 12월~2011년 11월 주별 판매량 — 지역 2곳(영국·유럽) × 인기 상품 8개 = 시계열 16개 (104주). 모든 시계열을 LightGBM 하나로 학습하고, 백테스트 3회로 검증합니다. 영국과 유럽은 판매 규모가 10배 넘게 달라도 크기를 맞춰 함께 배웁니다.
+  source: "Chen (2019), UCI Machine Learning Repository — Online Retail II (CC BY 4.0). 반품·비정상 코드 제외, 주별 합계, 판매 없는 주 = 0"
+- id: retail_slow_items
+  name: 판매가 드문 상품의 간헐 수요 (Croston TSB)
+  file: retail_slow_items.csv
+  task: forecast
+  target: units
+  group: week
+  features: [item]
+  algorithm: croston
+  hyperparams: { horizon: 12, method: tsb }
+  test_size: 0.1
+  description: 같은 쇼핑몰(영국)에서 104주 중 판매가 있던 주가 25~55주뿐인 상품 12개의 주별 판매량 (0인 주가 66%). Croston TSB(판매 확률을 매 시점 갱신)로 '주당 평균 수요'를 예측하고 수요 유형(간헐·뭉텅이)을 나눕니다. 방식을 SBA로 바꾸거나 전역 LightGBM으로 바꿔 백테스트 WAPE를 비교해 보세요.
+  source: "Chen (2019), UCI Machine Learning Repository — Online Retail II (CC BY 4.0). 반품·비정상 코드 제외, 주별 합계, 판매 없는 주 = 0"

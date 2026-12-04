@@ -1,0 +1,282 @@
+{% set m = algo.id %}
+{% include "python/_header.j2" %}
+import json
+import os
+import sys
+
+import numpy as np
+import pandas as pd
+{% if m == "lgbm_global" %}
+import lightgbm
+from lightgbm import LGBMRegressor
+{% endif %}
+
+PERIOD = {{ hp.period }}  # 계절 주기 (단순 예측 기준선에 씀)
+N_TEST = {{ hp.n_test }}  # 검증 구간: 마지막 {{ hp.n_test }}시점
+HORIZON = {{ hp.horizon }}  # 미래 예측 시점 수
+FOLDS = {{ hp.folds }}  # 백테스트 횟수: 검증 시작점을 {{ hp.n_test }}시점씩 앞당기며 같은 방식으로 다시 학습·예측
+SEED = {{ seed }}
+{% if m == "croston" %}
+METHOD = {{ hp.method|py }}  # croston = 원래 방식, sba = 치우침 보정(Syntetos-Boylan), tsb = 판매 확률을 매 시점 갱신(Teunter-Syntetos-Babai)
+ALPHA = {{ hp.alpha }}  # 판매량(·간격) 평활 계수: 클수록 최근 값에 민감
+{% if hp.method == "tsb" %}
+BETA = {{ hp.beta }}  # 판매 확률 평활 계수 (TSB)
+{% endif %}
+{% else %}
+OBJ = {{ {"l1": "regression_l1", "l2": "regression", "tweedie": "tweedie"}[hp.objective]|py }}  # 손실: regression_l1 = 중앙값에 맞춤 (가끔 튀는 대량 주문에 덜 휘둘림, WAPE에 유리)
+PARAMS = {"n_estimators": {{ hp.n_estimators }}, "learning_rate": {{ hp.learning_rate }}, "num_leaves": {{ hp.num_leaves }},
+          "min_child_samples": {{ hp.min_child_samples }}, "random_state": SEED, "verbose": -1,
+          "deterministic": True, "force_row_wise": True, "n_jobs": 1, "objective": OBJ}  # 같은 결과가 나오도록 (R lightgbm과 비교)
+LAGS = {{ hp.lags|py }}  # 몇 시점 전 값을 피처로 쓸지
+ROLLS = {{ hp.rolls|py }}  # 최근 몇 시점 평균을 피처로 쓸지
+{% endif %}
+
+{% include "python/_load.j2" %}
+TIME = {{ group|py }}  # 시간 열
+KEYS = FEATURES  # 시계열을 나누는 열 (매장·상품 등) -- 비우면 시계열 하나
+
+# 2. 표 → 시계열 행렬 (시계열 × 시점): 기록이 없는 시점은 판매 0으로 채움
+d = df[[TIME, TARGET] + KEYS].dropna().copy()
+for c in KEYS:  # 정수 코드가 빈 값 때문에 실수로 읽혀도 '3.0'이 아니라 '3'으로
+    whole = pd.api.types.is_float_dtype(d[c]) and (d[c] % 1 == 0).all()
+    d[c] = (d[c].astype("Int64") if whole else d[c]).astype(str)
+d["_sid"] = d[KEYS].agg(" · ".join, axis=1) if KEYS else "전체"
+if pd.api.types.is_numeric_dtype(d[TIME]):
+    d["_t"] = d[TIME].astype(float)
+    dates = None
+else:
+    d["_t"] = pd.to_datetime(d[TIME].astype(str), errors="coerce", format="mixed")
+    d = d.dropna(subset=["_t"])
+    dates = True
+# 시점 격자: 처음~마지막 시점을 일정한 간격으로 (어느 시계열에도 기록이 없는 주·날도 판매 0인 시점으로 넣음)
+obs = np.sort(d["_t"].unique())
+if dates is None:  # 숫자 시간 열: 가장 흔한 간격
+    tstep = float(np.median(np.diff(obs))) if len(obs) > 1 else 1.0
+    d["_ti"] = np.rint((d["_t"] - obs[0]) / tstep).astype(int)
+    times = obs[0] + tstep * np.arange(d["_ti"].max() + 1)
+else:
+    gstep = pd.Series(obs).diff().median() if len(obs) > 1 else pd.Timedelta(days=1)
+    if gstep >= pd.Timedelta(days=28):  # 월 단위 이상: 달력 달 번호로 (월말·월초 날짜가 섞여도 같은 달)
+        months = max(1, round(gstep / pd.Timedelta(days=30.44)))
+        mno = d["_t"].dt.year * 12 + d["_t"].dt.month - 1
+        d["_ti"] = ((mno - mno.min()) // months).astype(int)
+        first = d.groupby("_ti")["_t"].min()
+        m0 = int(mno.min())
+        times = np.array([first[k] if k in first.index else pd.Timestamp(year=(m0 + k * months) // 12, month=(m0 + k * months) % 12 + 1, day=1)
+                          for k in range(d["_ti"].max() + 1)], dtype="datetime64[ns]")
+    else:
+        times = pd.date_range(obs[0], obs[-1], freq=gstep).to_numpy()
+        d["_ti"] = np.searchsorted(times, d["_t"])
+series = np.sort(d["_sid"].unique())
+S, T = len(series), len(times)
+d["_s"] = np.searchsorted(series, d["_sid"])
+Y = np.zeros((S, T))
+Y[d["_s"].to_numpy(), d["_ti"].to_numpy()] = d[TARGET].astype(float).to_numpy()
+filled = S * T - len(d)
+print(f"시계열 {S}개 × {T}시점 (기록 {len(d):,}건, 빈 칸 {filled:,}개는 0으로 채움 · 빈 값 {len(df) - len(d):,}행 제외)")
+if (Y < 0).any():
+    raise SystemExit("값에 음수가 있습니다. 수요(판매량)는 0 이상이어야 합니다.")
+
+# 3. 날짜: 그래프 축과 미래 시점, (LightGBM) 달력 피처
+if not pd.api.types.is_numeric_dtype(d[TIME]):
+    dates = pd.DatetimeIndex(times)
+    step = dates.to_series().diff().median()
+    if step >= pd.Timedelta(days=28):  # 월 단위 이상: 달력 달로 더함
+        months = max(1, round(step / pd.Timedelta(days=30.44)))
+        future_dates = pd.DatetimeIndex([dates[-1] + pd.DateOffset(months=months * k) for k in range(1, HORIZON + 1)])
+    else:
+        future_dates = pd.DatetimeIndex([dates[-1] + step * k for k in range(1, HORIZON + 1)])
+    daily = step <= pd.Timedelta(days=1)
+    all_dates = dates.append(future_dates)
+    fmt = "%Y-%m-%d %H:%M" if (all_dates.hour + all_dates.minute).any() else "%Y-%m-%d"
+    CAL = np.column_stack([all_dates.month, all_dates.dayofyear] + ([all_dates.dayofweek] if daily else [])).astype(float)
+    x, x_future = list(dates.strftime(fmt)), list(future_dates.strftime(fmt))
+    CAL_NAMES = ["month", "doy"] + (["dow"] if daily else [])
+else:
+    x, x_future = [float(v) for v in times], [float(times[-1] + tstep * k) for k in range(1, HORIZON + 1)]
+    CAL, CAL_NAMES = np.zeros((T + HORIZON, 0)), []
+ends = [T - N_TEST * (FOLDS - k) for k in range(FOLDS)]  # 백테스트마다 학습이 끝나는 시점 (마지막 = 기본 검증)
+print(f"[진행 20%] 백테스트 {FOLDS}회: 학습 끝 시점 {[x[e - 1] for e in ends]}, 매번 다음 {N_TEST}시점 예측", flush=True)
+{% if m == "croston" %}
+
+
+# 4. 간헐 수요 예측: 판매가 있던 시점의 '판매량'과 '판매 사이 간격'을 따로 지수평활해 '시점당 평균 수요'를 냄 (미래는 같은 값)
+def croston_one(y):
+    nz = np.flatnonzero(y > 0)
+    if len(nz) == 0:
+        return 0.0
+    if METHOD == "tsb":  # 판매 확률 × 판매량: 판매가 없는 시점에도 확률을 낮춰, 단종처럼 수요가 사라지면 예측도 줄어듦
+        z, pi = float(y[nz].mean()), len(nz) / len(y)
+        for v in y:
+            if v > 0:
+                z += ALPHA * (v - z)
+                pi += BETA * (1 - pi)
+            else:
+                pi += BETA * (0 - pi)
+        return pi * z
+    z, p, q = float(y[nz[0]]), float(nz[0] + 1), 1  # 첫 판매량, 첫 판매까지의 간격
+    for v in y[nz[0] + 1:]:
+        if v > 0:
+            z += ALPHA * (v - z)
+            p += ALPHA * (q - p)
+            q = 1
+        else:
+            q += 1
+    return z / p * ((1 - ALPHA / 2) if METHOD == "sba" else 1.0)
+
+
+def forecast(end, steps):
+    """시점 end 전까지로 맞추고 steps시점 앞까지 예측 (시계열 × 시점)."""
+    return np.tile(np.array([croston_one(Y[s, :end]) for s in range(S)])[:, None], (1, steps))
+{% else %}
+
+
+# 4. 전역 LightGBM: 모든 시계열을 한 모형으로 학습 (시계열마다 학습 평균으로 나눠 크기를 맞춤)
+#    피처 = 몇 시점 전 값 · 최근 평균 · 달력 · 시계열 번호(범주형) -- 작은 시계열도 큰 시계열의 패턴을 빌려 씀
+COLS = [f"lag{k}" for k in LAGS] + [f"mean{w}" for w in ROLLS] + CAL_NAMES + ["series"]
+LABELS = {**{f"lag{k}": f"{k}시점 전 값" for k in LAGS}, **{f"mean{w}": f"최근 {w}시점 평균" for w in ROLLS},
+          "month": "월", "doy": "연중 일자", "dow": "요일", "series": "시계열 번호"}
+START = max(LAGS + ROLLS)
+
+
+def roll(H, t, w):
+    """최근 w시점 평균 (한 시점씩 차례로 더함 -- R과 같은 순서로 더해 소수 끝자리까지 같게)."""
+    acc = H[:, t - w].copy()
+    for i in range(t - w + 1, t):
+        acc += H[:, i]
+    return acc / w
+
+
+def build(H, t):
+    """t시점의 피처 (H = 크기를 맞춘 값, t시점 이전만 씀)."""
+    return np.column_stack([H[:, t - k] for k in LAGS] + [roll(H, t, w) for w in ROLLS]
+                           + [np.full(S, v) for v in CAL[t]] + [np.arange(S, dtype=float)])
+
+
+def fit(end):
+    scale = Y[:, :end].mean(axis=1)
+    scale[scale <= 0] = 1.0
+    Z = Y[:, :end] / scale[:, None]
+    X = np.vstack([build(Z, t) for t in range(START, end)])  # 시점 순 · 그 안에서 시계열 순
+    yv = np.concatenate([Z[:, t] for t in range(START, end)])
+    model = LGBMRegressor(**PARAMS).fit(pd.DataFrame(X, columns=COLS), yv, categorical_feature=["series"])
+    return model, scale, Z
+
+
+def forecast(end, steps, keep=None):
+    """end 전까지로 학습하고, 한 시점씩 예측한 값을 다음 시점의 시차 피처로 다시 써서 steps시점 앞까지 예측."""
+    model, scale, Z = fit(end)
+    H = np.hstack([Z, np.zeros((S, steps))])
+    for h in range(steps):
+        H[:, end + h] = np.maximum(model.predict(pd.DataFrame(build(H, end + h), columns=COLS)), 0)
+    if keep is not None:
+        keep.append(model)
+    return H[:, end:] * scale[:, None]
+{% endif %}
+
+
+def naive(end, steps):
+    """단순 예측 (기준선): {{ "한 주기 전 같은 시점 값" if hp.period > 1 else "마지막 값" }}을 그대로."""
+    if PERIOD > 1:
+        return np.column_stack([Y[:, end - PERIOD + (h % PERIOD)] for h in range(steps)])
+    return np.tile(Y[:, end - 1:end], (1, steps))
+
+
+def wape(err, truth):
+    return float(np.abs(err).sum() / np.abs(truth).sum()) if np.abs(truth).sum() > 0 else None
+
+
+# 5. 백테스트: 시작점을 바꿔 가며 같은 방식으로 학습·예측해, 오차가 운 좋은 한 구간의 결과가 아닌지 봄
+fold_err, fold_naive_err, fold_truth, fold_pred = [], [], [], []
+for k, end in enumerate(ends):
+    truth = Y[:, end:end + N_TEST]
+    pred = forecast(end, N_TEST)
+    fold_err.append(truth - pred)
+    fold_naive_err.append(truth - naive(end, N_TEST))
+    fold_truth.append(truth)
+    fold_pred.append(pred)
+    print(f"[진행 {20 + int(50 * (k + 1) / FOLDS)}%] 백테스트 {k + 1}/{FOLDS}: WAPE {wape(fold_err[-1], truth)}", flush=True)
+E, truth, pred = fold_err[-1], fold_truth[-1], fold_pred[-1]  # 기본 검증 = 마지막 구간
+result_metrics = {"rmse": float(np.sqrt(np.mean(E ** 2))), "mae": float(np.mean(np.abs(E))), "wape": wape(E, truth),
+                  "naive_rmse": float(np.sqrt(np.mean(fold_naive_err[-1] ** 2)))}
+if result_metrics["naive_rmse"] > 0:
+    result_metrics["skill"] = 1 - result_metrics["rmse"] / result_metrics["naive_rmse"]
+bt = [wape(e, t) for e, t in zip(fold_err, fold_truth)]
+result_metrics["backtest_wape"] = float(np.mean([v for v in bt if v is not None])) if any(v is not None for v in bt) else None
+result_metrics["n_series"] = S
+all_err, all_truth = np.stack(fold_err), np.stack(fold_truth)  # 백테스트 × 시계열 × 몇 시점 앞
+by_step = [wape(all_err[:, :, h], all_truth[:, :, h]) for h in range(N_TEST)]
+naive_by_fold = [wape(e, t) for e, t in zip(fold_naive_err, fold_truth)]
+print(pd.Series({k: v for k, v in result_metrics.items() if v is not None}).round(4).to_string())
+
+# 6. 전체 기간으로 다시 학습해 미래 {{ hp.horizon }}시점 예측. 구간 = 백테스트에서 그 시계열이 실제로 낸 오차의 95% 크기
+print("[진행 80%] 전체 기간으로 미래 예측", flush=True)
+{% if m == "lgbm_global" %}
+models = []
+future = forecast(T, HORIZON, models)
+gain = pd.Series(models[0].booster_.feature_importance(importance_type="gain"), index=COLS)
+gain = gain / gain.sum() if gain.sum() > 0 else gain
+feature_importance = [{"feature": LABELS.get(k, k), "value": float(v)} for k, v in gain.sort_values(ascending=False).items()]
+print("피처 중요도(gain 비율):")
+print(pd.Series({f["feature"]: f["value"] for f in feature_importance}).round(4).to_string())
+{% else %}
+future = forecast(T, HORIZON)
+feature_importance = []
+{% endif %}
+q95 = np.quantile(np.abs(all_err).transpose(1, 0, 2).reshape(S, -1), 0.95, axis=1)
+future_lo, future_hi = np.maximum(future - q95[:, None], 0), future + q95[:, None]
+
+
+# 7. 시계열마다: 수요 유형(Syntetos-Boylan) -- 평균 수요 간격(ADI)과 판매량 변동(CV²)으로 나눔
+def demand_type(y):
+    nz = y[y > 0]
+    adi = len(y) / len(nz) if len(nz) else None
+    cv2 = float((nz.std() / nz.mean()) ** 2) if len(nz) >= 2 else None
+    if adi is None or cv2 is None:
+        return adi, cv2, "판매 거의 없음"
+    return adi, cv2, ("꾸준" if cv2 < 0.49 else "들쭉날쭉") if adi < 1.32 else ("간헐" if cv2 < 0.49 else "뭉텅이")
+
+
+rows = []
+for s in range(S):
+    adi, cv2, cls = demand_type(Y[s])
+    rows.append({"name": str(series[s]), "y": Y[s].tolist(), "pred": pred[s].tolist(), "future": future[s].tolist(),
+                 "lo": future_lo[s].tolist(), "hi": future_hi[s].tolist(), "wape": wape(E[s], truth[s]),
+                 "total": float(Y[s].sum()), "zero_share": float((Y[s] == 0).mean()), "adi": adi, "cv2": cv2, "type": cls})
+rows.sort(key=lambda r: -r["total"])
+types = pd.Series([r["type"] for r in rows]).value_counts().to_dict()
+print("수요 유형:", types)
+result_metrics["zero_share"] = float((Y == 0).mean())
+panel = {
+    "x": x, "x_future": x_future, "n_test": N_TEST, "period": PERIOD, "folds": FOLDS, "keys": KEYS, "filled": int(filled),
+    "series": rows[:200], "n_series": S, "types": {str(k): int(v) for k, v in types.items()},
+    "backtest": {"origins": [x[e] for e in ends], "wape": bt, "naive_wape": naive_by_fold, "by_step": by_step},
+{% if m == "croston" %}
+    "method": METHOD,
+{% endif %}
+}
+
+result = {
+    "task": "forecast",
+    "metrics": result_metrics,
+    "n_train": int(T - N_TEST),
+    "n_test": int(N_TEST),
+    "n_rows": int(len(d)),
+    "plots": {},
+    "feature_importance": feature_importance,
+    "panel": panel,
+    "versions": {"python": sys.version.split()[0], "numpy": np.__version__, "pandas": pd.__version__{% if m == "lgbm_global" %}, "lightgbm": lightgbm.__version__{% endif %}},
+}
+print("[진행 95%] 결과 정리", flush=True)
+
+# 헤르메스 결과 저장 -- 헤르메스 앱에서 실행할 때만 동작합니다 (직접 실행 시 무시됨)
+if os.environ.get("HERMES_RESULT"):
+    with open(os.environ["HERMES_RESULT"], "w", encoding="utf-8") as f:
+        json.dump(result, f, ensure_ascii=False, default=float)
+    # R 버전이 같은 행렬·같은 달력을 쓰도록: 데이터 행(1부터)마다 시계열·시점 번호, 시점마다 달력 값
+    out = os.path.dirname(os.environ["HERMES_RESULT"])
+    with open(os.path.join(out, "test_rows.txt"), "w") as f:  # 기본 검증 구간(마지막 N_TEST시점)에 든 데이터 행
+        f.write("\n".join(str(i + 1) for i in d.index[d["_ti"] >= T - N_TEST]) + "\n")
+    pd.DataFrame({"row": d.index + 1, "s": d["_s"] + 1, "t": d["_ti"] + 1}).to_csv(os.path.join(out, "panel_index.csv"), index=False)
+    if CAL_NAMES:
+        pd.DataFrame(CAL, columns=CAL_NAMES).to_csv(os.path.join(out, "panel_calendar.csv"), index=False)

@@ -1,0 +1,99 @@
+id: croston
+part: demand
+name: 간헐 수요 예측 (Croston · SBA · TSB)
+order: 3
+tasks: [forecast]
+input_mode: timeseries
+series: true  # 피처 = 시계열을 나누는 열 (매장·상품 등, 0~2개)
+description: 판매가 없는 날(주)이 많은 상품의 수요를 '판매가 있을 때의 판매량'과 '판매 사이 간격'으로 나눠 예측합니다. 부품·저회전 상품처럼 0이 많은 수요의 표준 방법입니다. 여러 상품(매장×상품)을 한 번에 예측하고 백테스트로 검증합니다.
+template: panel
+max_rows: 200000
+hyperparameters:
+  - key: method
+    label: 방식
+    type: enum
+    options: [croston, sba, tsb]
+    default: sba
+    help: "croston = 원래 방식 (예측이 약간 큰 쪽으로 치우침), sba = 그 치우침을 보정 (보통 가장 정확), tsb = 판매 확률을 매 시점 갱신해 단종처럼 수요가 사라지면 예측도 줄어듦."
+    map: { python: METHOD, r: METHOD }
+  - key: alpha
+    label: 평활 계수 (판매량·간격)
+    type: float
+    widget: slider
+    default: 0.1
+    min: 0.01
+    max: 0.5
+    step: 0.01
+    help: 클수록 최근 판매에 민감합니다. 간헐 수요는 보통 0.05~0.2를 씁니다.
+    map: { python: ALPHA, r: ALPHA }
+  - key: beta
+    label: 판매 확률 평활 계수 (TSB)
+    type: float
+    widget: slider
+    default: 0.1
+    min: 0.01
+    max: 0.5
+    step: 0.01
+    help: TSB에서 '이번 시점에 팔릴 확률'을 얼마나 빨리 고칠지입니다. 다른 방식에서는 쓰지 않습니다.
+    map: { python: BETA, r: BETA }
+  - key: season
+    label: 계절 주기 (기준선용)
+    type: enum
+    options: [auto, none, "4", "7", "12", "52"]
+    default: auto
+    help: 비교 기준인 '단순 예측(한 주기 전 같은 시점 값)'에 씁니다. Croston 자체는 계절성을 쓰지 않습니다.
+    map: { python: PERIOD, r: PERIOD }
+  - key: horizon
+    label: 미래 예측 기간
+    type: int
+    widget: slider
+    default: 12
+    min: 1
+    max: 104
+    step: 1
+    help: 전체 기간으로 다시 맞춘 뒤 몇 시점을 예측할지입니다 (예측값은 모든 시점에서 같은 '시점당 평균 수요').
+    map: { python: HORIZON, r: HORIZON }
+  - key: folds
+    label: 백테스트 횟수
+    type: int
+    widget: slider
+    default: 3
+    min: 1
+    max: 6
+    step: 1
+    help: 검증 시작점을 검증 길이만큼씩 앞당기며 몇 번 다시 맞춰 볼지입니다. 1이면 마지막 구간만 봅니다.
+    map: { python: FOLDS, r: FOLDS }
+references:
+  - { type: paper, title: "Croston (1972), Forecasting and stock control for intermittent demands", url: "https://doi.org/10.1057/jors.1972.50" }
+  - { type: paper, title: "Syntetos & Boylan (2005), The accuracy of intermittent demand estimates (SBA)", url: "https://doi.org/10.1016/j.ijforecast.2004.10.001" }
+  - { type: paper, title: "Teunter, Syntetos & Babai (2011), Intermittent demand: Linking forecasting to inventory obsolescence (TSB)", url: "https://doi.org/10.1016/j.ejor.2011.05.018" }
+  - { type: paper, title: "Syntetos, Boylan & Croston (2005), On the categorization of demand patterns (ADI·CV²)", url: "https://doi.org/10.1057/palgrave.jors.2601841" }
+  - { type: doc, title: "UCI Online Retail II (Chen, 2019) — 예제 데이터, CC BY 4.0", url: "https://archive.ics.uci.edu/dataset/502/online+retail+ii" }
+guide:
+  how: 판매가 있던 시점마다 판매량과 '지난 판매 이후 간격'을 각각 지수평활하고, 판매량 ÷ 간격 = 시점당 평균 수요를 예측합니다. 미래 모든 시점에 같은 값을 냅니다.
+  strengths:
+  - 0이 많은 수요에서 일반 시계열 모형보다 안정적입니다
+  - 계산이 빨라 상품 수천 개에도 씁니다
+  - 예측값을 그대로 '기간 합계 = 예측 × 시점 수'로 재고 계획에 씁니다
+  good_when:
+  - 판매가 없는 시점이 절반 가까이 되는 상품 (부품·저회전 상품)
+  - 상품이 많아 하나하나 모형을 고르기 어려울 때
+  weaknesses:
+  - issue: 언제 팔릴지(시점)는 맞히지 못하고 평균 수요만 냅니다
+    fix: 시점별 RMSE보다 기간 합계·WAPE로 평가하세요
+  - issue: 계절·추세를 반영하지 못합니다
+    fix: 꾸준히 팔리는 상품은 전역 LightGBM과 비교하세요
+  tries:
+  - 방식을 sba·tsb로 바꿔 백테스트 WAPE 비교
+  - 수요 유형이 '꾸준'인 상품이 많으면 전역 LightGBM과 비교
+  params:
+    method:
+      meaning: 예측 방식
+      options: { croston: 원래 방식, sba: 치우침 보정, tsb: 판매 확률 갱신 }
+    alpha: { meaning: 평활 계수, up: 최근 판매에 민감, down: 긴 평균에 가깝게 }
+    beta: { meaning: 판매 확률 평활 계수, up: 수요가 사라지면 빨리 줄임, down: 천천히 줄임 }
+    season:
+      meaning: 기준선의 계절 주기
+      options: { auto: 시간 열 간격으로 자동, none: 마지막 값, "4": 분기, "7": 요일, "12": 월, "52": 주 }
+    horizon: { meaning: 미래 예측 시점 수, up: 더 먼 미래까지, down: 가까운 미래만 }
+    folds: { meaning: 백테스트 횟수, up: 더 믿을 만한 평균 오차 (오래 걸림), down: 빠름 }

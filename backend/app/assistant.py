@@ -83,6 +83,10 @@ SYSTEM_PROMPT = """너는 '헤르메스'다. 사용자의 PC에서 동작하는 
      일별 판매량·대여량·방문자 수처럼 날씨·휴일·가격의 영향을 받는 '수요'는 수요예측(sarimax·lgbm_demand)을 쓴다:
      target·group은 같고, features에는 영향 변수(날씨·휴일·가격 등, 값 열·시간 열 제외)를 넣는다(비워도 됨).
      효과를 계수로 설명해야 하면 sarimax, 곡선 효과·상호작용·많은 시점이면 lgbm_demand.
+     매장×상품·지역×상품처럼 **시계열이 여러 개**면(한 표에 시간 열 + 매장·상품 열 + 판매량) 여러 시계열 수요예측(croston·lgbm_global)을 쓴다:
+     target에 판매량 열, group에 시간 열, features에는 시계열을 나누는 열 0~2개(매장·상품 등, 영향 변수 아님).
+     판매가 없는 시점이 많은(0이 많은) 상품 수요는 croston(method sba, 단종 상품이 있으면 tsb), 매번 팔리고 시계열이 많으면 lgbm_global.
+     둘을 함께 실행해 백테스트 WAPE로 비교하길 권한다.
      계절성이 뚜렷하면 holt_winters, 해석 가능한 계수·차수 탐색이 필요하면 arima(auto: true)를 쓴다.
      '사건(사망·이탈·고장·해지)까지 걸린 시간'을 다루면 생존분석(kaplan_meier·cox, input_mode=survival)을 쓴다:
      target에 시간 열(일·개월·가동 시간), group에 사건 여부 열(1/0·참/거짓·'이탈/유지'처럼 두 값), features는
@@ -214,6 +218,12 @@ def _result_summary(result: dict | None) -> dict | None:
         keep["recommend"] = {k: rc.get(k) for k in ("k", "split", "time_col", "top20_share", "n_interactions", "cold_items",
                                                      "n_rules", "n_baskets", "rule_users") if rc.get(k) is not None}
         keep["recommend"]["curve"] = {k: v for k, v in (rc.get("curve") or {}).items()}
+    pn = result.get("panel")
+    if pn:  # 여러 시계열: 집계 수치만 (시계열 이름 = 매장·상품 값과 시계열별 값은 보내지 않음)
+        keep["panel"] = {"n_series": pn.get("n_series"), "keys": pn.get("keys"), "period": pn.get("period"), "folds": pn.get("folds"),
+                         "n_test": pn.get("n_test"), "filled_cells": pn.get("filled"), "demand_types": pn.get("types"),
+                         "method": pn.get("method"),
+                         "backtest": {k: (pn.get("backtest") or {}).get(k) for k in ("wape", "naive_wape", "by_step")}}
     rt = result.get("rating")
     if rt:  # 평점 예측: 집계 수치만 (상품별 편향·사용자 예시는 이름이 들어 있어 보내지 않음)
         keep["rating"] = {k: rt.get(k) for k in ("scale", "mean", "n_cold", "user_bias_sd", "item_bias_sd") if rt.get(k) is not None}

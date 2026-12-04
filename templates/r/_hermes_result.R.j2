@@ -55,6 +55,9 @@ local({
               coefficients = lapply(seq_len(nrow(coef_table)), function(i) as.list(coef_table[i, ])),
               forecast = list(test_pred = pred, test_lo = lo, test_hi = hi, future = future, future_lo = future_lo, future_hi = future_hi{% if algo.id == "arima" %},
                               order = ORDER, seasonal_order = SEASONAL_ORDER{% endif %}))
+{% elif algo.template == "panel" %}
+  res <- list(metrics = result_metrics, n_train = T - N_TEST, n_test = N_TEST, feature_importance = feature_importance,
+              panel = list(backtest = list(wape = bt, by_step = by_step)))
 {% elif algo.template == "recommend" %}
   res <- list(metrics = result_metrics, baseline = base_metrics, n_train = nrow(train), n_test = nrow(test),
               recommend = list(k = K, curve = ev$curve))
@@ -103,7 +106,7 @@ local({
     res$cv <- list(folds = CV_FOLDS, scores = lapply(seq_len(nrow(cv_scores)), function(i) num(cv_scores[i, ])),
                    mean = num(colMeans(cv_scores)), std = num(apply(cv_scores, 2, sd)))
   }
-  pkg ={{ {"decision_tree": "rpart", "random_forest": "ranger", "xgboost": "xgboost", "lightgbm": "lightgbm", "svm": "e1071", "knn": "kknn", "linear_model": "glmnet", "extra_trees": "ranger", "gradient_boosting": "gbm", "adaboost": "adabag", "naive_bayes": "e1071", "mlp": "nnet", "dbscan": "dbscan", "lof": "dbscan", "gmm": "mclust", "isolation_forest": "isotree", "tsne": "Rtsne", "ica": "fastICA", "rfe": "glmnet", "lasso_select": "glmnet", "permutation_select": "ranger"}.get(algo.id, "Matrix" if algo.template == "recommend" else "stats")|r }}
+  pkg ={{ {"decision_tree": "rpart", "random_forest": "ranger", "xgboost": "xgboost", "lightgbm": "lightgbm", "svm": "e1071", "knn": "kknn", "linear_model": "glmnet", "extra_trees": "ranger", "gradient_boosting": "gbm", "adaboost": "adabag", "naive_bayes": "e1071", "mlp": "nnet", "dbscan": "dbscan", "lof": "dbscan", "gmm": "mclust", "isolation_forest": "isotree", "tsne": "Rtsne", "ica": "fastICA", "rfe": "glmnet", "lasso_select": "glmnet", "permutation_select": "ranger"}.get(algo.id, "Matrix" if algo.template == "recommend" else "lightgbm" if algo.id == "lgbm_global" else "stats")|r }}
   res$versions <- setNames(list(paste(R.version$major, R.version$minor, sep = "."), as.character(packageVersion(pkg))),
                            c("R", pkg))
   con <- file(Sys.getenv("HERMES_RESULT"), open = "w", encoding = "UTF-8")

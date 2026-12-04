@@ -806,3 +806,4 @@ input[type='range'], input[type='checkbox'], input[type='radio'] { accent-color:
 @media (max-width: 900px) { .rec-cols, .rec-cols.two { grid-template-columns: 1fr; } }
 .tbl-wrap { max-height: 360px; overflow: auto; margin-top: 8px; }
 .tbl td.left { text-align: left; }
+.tbl-scroll { max-height: 360px; overflow: auto; }

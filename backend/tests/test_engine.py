@@ -88,7 +88,7 @@ def test_health_and_registry():
     assert client.get("/api/health").json()["status"] == "ok"
     parts = client.get("/api/registry").json()["parts"]
     assert {p["id"] for p in parts} == {"statistics", "machine_learning", "neural_network", "unsupervised", "reduction", "feature", "timeseries", "demand", "recommend", "survival"}
-    assert sum(len(p["algorithms"]) for p in parts) == 46
+    assert sum(len(p["algorithms"]) for p in parts) == 48
 
 
 def test_profile_titanic():
@@ -2165,3 +2165,113 @@ def test_recommend_r_parity_odd_data():
         assert rr["status"] == "success", rr["error"] + rr["log"][-3000:]
         assert rr["comparison"]["same_split"] and rr["comparison"]["verdict"]["level"] == "match", rr["comparison"]["metrics"]
     assert "중복 평점" in exp["log"]
+
+
+PANEL_CASES = [("retail_weekly", "lgbm_global", ["region", "item"], {}), ("retail_weekly", "croston", ["region", "item"], {}),
+               ("retail_slow_items", "croston", ["item"], {"method": "tsb"}), ("retail_slow_items", "lgbm_global", ["item"], {"objective": "tweedie"})]
+
+
+@pytest.mark.parametrize("example,algo,keys,hp", PANEL_CASES)
+def test_panel_forecast(example, algo, keys, hp):
+    """여러 시계열 수요예측: 백테스트·시계열별 결과가 있고, 상품·지역 이름은 LLM 요약에 없어야 한다."""
+    from app import assistant
+    ds = _load(example)
+    exp = client.post("/api/experiments", json={"dataset_id": ds, "algorithm_id": algo, "target": "units", "group": "week",
+                                                "features": keys, "hyperparams": hp, "test_size": 0.1, "seed": 42}).json()
+    assert exp["status"] == "success", exp.get("error", "") + exp.get("log", "")[-2000:]
+    r, m = exp["result"], exp["result"]["metrics"]
+    p = r["panel"]
+    S = 16 if example == "retail_weekly" else 12
+    assert m["n_series"] == S == p["n_series"] == len(p["series"]) and r["n_test"] == p["n_test"] == 10
+    assert len(p["backtest"]["wape"]) == p["folds"] == 3 and len(p["backtest"]["by_step"]) == 10
+    assert 0 < m["wape"] < 1.5 and m["backtest_wape"] > 0 and m["skill"] > 0, m  # 네 경우 모두 '직전 주기' 단순 예측보다 나음
+    s0 = p["series"][0]
+    assert len(s0["y"]) == len(p["x"]) == 104 and len(s0["pred"]) == 10 and len(s0["future"]) == len(p["x_future"]) == 12
+    assert all(v >= 0 for s in p["series"] for v in s["future"] + s["lo"]) and all(lo <= f <= hi for lo, f, hi in zip(s0["lo"], s0["future"], s0["hi"]))
+    assert s0["total"] == max(s["total"] for s in p["series"])  # 판매량 순
+    assert sum(p["types"].values()) == S and p["x_future"][0] == "2011-12-05"  # 주 단위 다음 시점
+    if algo == "croston":
+        assert all(len(set(s["future"])) == 1 for s in p["series"])  # 평평한 예측
+    else:
+        assert r["feature_importance"] and {f["feature"] for f in r["feature_importance"]} >= {"1시점 전 값", "시계열 번호"}
+    assert "WAPE" in exp["hermes"]["headline"] and exp["hermes"]["results"]
+    summary = json.dumps(assistant._result_summary(r), ensure_ascii=False)
+    names = {s["name"] for s in p["series"]} | {part for s in p["series"] for part in s["name"].split(" · ")}
+    assert not [n for n in names if n in summary], "상품·지역 이름이 LLM 요약에 들어감"
+    assert "demand_types" in summary and "backtest" in summary
+
+
+def test_panel_validation():
+    """여러 시계열: 시간 열 필수, 나누는 열 2개까지, 중복 (시계열, 시점) 거부, 빈 칸은 0으로 채운다는 경고, 음수 거부."""
+    import pandas as pd
+    ds = _load("retail_weekly")
+    base = {"dataset_id": ds, "algorithm_id": "croston", "target": "units", "hyperparams": {}, "test_size": 0.1, "seed": 42}
+    r = client.post("/api/experiments/preview", json={**base, "group": None, "features": ["item"]})
+    assert r.status_code == 400 and "시간 열" in r.json()["detail"]
+    r = client.post("/api/experiments/preview", json={**base, "group": "week", "features": ["region", "item", "price"]})
+    assert r.status_code == 400 and "2개까지" in r.json()["detail"]
+    r = client.post("/api/experiments/preview", json={**base, "group": "week", "features": ["item"]})
+    assert r.status_code == 400 and "여러 개" in r.json()["detail"]  # 지역을 빼면 같은 주·같은 상품이 두 행
+    r = client.post("/api/experiments/preview", json={**base, "group": "week", "features": ["region", "item"]}).json()
+    assert "FOLDS = 3" in r["code"]["python"] and "PERIOD = 52" in r["code"]["python"] and "library(lightgbm)" not in r["code"]["r"]
+    g = client.post("/api/experiments/preview", json={**base, "algorithm_id": "lgbm_global", "group": "week", "features": ["region", "item"]}).json()
+    assert "LAGS = [1, 2, 3, 4, 52]" not in g["code"]["python"] and "LAGS = [1, 2, 3, 4]" in g["code"]["python"]  # 52 > 학습 절반 → 뺌
+    assert '"regression_l1"' in g["code"]["python"] and "library(lightgbm)" in g["code"]["r"]
+    df = pd.read_csv(Path(__file__).resolve().parents[2] / "examples" / "retail_slow_items.csv")
+    sparse = df[df["units"] > 0].reset_index(drop=True)  # 판매 기록만 남은 데이터 → 빈 칸을 0으로 채움
+    ds2 = _upload_df(sparse, "sparse_sales.csv")
+    w = client.post("/api/experiments/preview", json={**base, "dataset_id": ds2, "group": "week", "features": ["item"]}).json()
+    assert any("0으로 채웁니다" in x for x in w["warnings"]), w["warnings"]
+    neg = df.copy()
+    neg.loc[3, "units"] = -2
+    ds3 = _upload_df(neg, "neg_sales.csv")
+    r = client.post("/api/experiments/preview", json={**base, "dataset_id": ds3, "group": "week", "features": ["item"]})
+    assert r.status_code == 400 and "음수" in r.json()["detail"]
+
+
+@pytest.mark.skipif(RSCRIPT is None, reason="R 없음")
+@pytest.mark.parametrize("example,algo,keys,hp", PANEL_CASES[:3] + [("retail_slow_items", "croston", ["item"], {"method": "croston"})])
+def test_panel_r_parity(example, algo, keys, hp):
+    """R 버전이 같은 (시계열, 시점) 행렬·달력·백테스트로 같은 지표를 내야 한다."""
+    ds = _load(example)
+    exp = client.post("/api/experiments", json={"dataset_id": ds, "algorithm_id": algo, "target": "units", "group": "week",
+                                                "features": keys, "hyperparams": hp, "test_size": 0.1, "seed": 42}).json()
+    assert exp["status"] == "success", exp.get("error", "") + exp.get("log", "")[-2000:]
+    rr = client.post(f"/api/experiments/{exp['id']}/r").json()
+    assert rr["status"] == "success", rr["error"] + rr["log"][-3000:]
+    assert rr["comparison"]["verdict"]["level"] == "match", rr["comparison"]["metrics"]
+
+
+@pytest.mark.skipif(RSCRIPT is None, reason="R 없음")
+def test_panel_time_grid():
+    """어느 시계열에도 기록이 없는 주는 판매 0인 시점으로 채우고(시차가 '한 주 전'을 유지), 간격에 안 맞는 날짜는 거부한다.
+    월별은 월초·월말 날짜가 섞여도 같은 달로 본다. R도 같은 결과."""
+    import pandas as pd
+    ex = Path(__file__).resolve().parents[2] / "examples"
+    df = pd.read_csv(ex / "retail_weekly.csv")
+    gap = df[~df["week"].isin(["2010-03-01", "2011-02-07"])].reset_index(drop=True)  # 두 주가 통째로 빠진 데이터
+    ds = _upload_df(gap, "gap_weeks.csv")
+    exp = client.post("/api/experiments", json={"dataset_id": ds, "algorithm_id": "lgbm_global", "target": "units", "group": "week",
+                                                "features": ["region", "item"], "hyperparams": {}, "test_size": 0.1, "seed": 42}).json()
+    assert exp["status"] == "success", exp.get("error", "") + exp.get("log", "")[-2000:]
+    p = exp["result"]["panel"]
+    assert len(p["x"]) == 104 and "2010-03-01" in p["x"] and p["filled"] == 32
+    assert all(s["y"][p["x"].index("2010-03-01")] == 0 for s in p["series"])
+    rr = client.post(f"/api/experiments/{exp['id']}/r").json()
+    assert rr["status"] == "success" and rr["comparison"]["verdict"]["level"] == "match", rr["comparison"]["metrics"]
+    off = df.copy()
+    off.loc[off["week"] == "2010-03-01", "week"] = "2010-03-03"  # 수요일 -- 주별 격자에 맞지 않음
+    r = client.post("/api/experiments/preview", json={"dataset_id": _upload_df(off, "off_grid.csv"), "algorithm_id": "croston", "target": "units",
+                                                      "group": "week", "features": ["region", "item"], "hyperparams": {}, "test_size": 0.1})
+    assert r.status_code == 400 and "간격이 일정하지" in r.json()["detail"]
+    months = pd.date_range("2019-01-01", periods=48, freq="MS")
+    mo = pd.DataFrame({"month": [(m + pd.offsets.MonthEnd(0)) if i % 3 == 0 else m for i, m in enumerate(months)],
+                       "units": [(i * 7) % 11 + (i % 12) for i in range(48)]})
+    mo = mo[mo.index != 20].reset_index(drop=True)
+    mo["month"] = mo["month"].dt.strftime("%Y-%m-%d")
+    exp = client.post("/api/experiments", json={"dataset_id": _upload_df(mo, "monthly_mixed.csv"), "algorithm_id": "croston", "target": "units",
+                                                "group": "month", "features": [], "hyperparams": {}, "test_size": 0.1, "seed": 42}).json()
+    assert exp["status"] == "success", exp.get("error", "") + exp.get("log", "")[-2000:]
+    assert len(exp["result"]["panel"]["x"]) == 48 and exp["result"]["panel"]["period"] == 12
+    rr = client.post(f"/api/experiments/{exp['id']}/r").json()
+    assert rr["status"] == "success" and rr["comparison"]["verdict"]["level"] == "match", rr["comparison"]["metrics"]
