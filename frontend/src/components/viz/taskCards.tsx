@@ -23,11 +23,14 @@ export function forecastCards(exp: Experiment): ReactElement[] {
   const nOut = f.resid_acf.filter((v) => Math.abs(v) > f.acf_bound).length
   const badges: Badge[] = []
   if (r.metrics.rmse != null) badges.push({ label: '검증 RMSE', value: fmt(r.metrics.rmse, 3) })
+  if (r.metrics.wape != null) badges.push({ label: 'WAPE', value: `${fmt(r.metrics.wape * 100, 1)}%`, tone: r.metrics.wape < 0.1 ? 'good' : r.metrics.wape < 0.25 ? 'warn' : 'bad' })
   if (r.metrics.skill != null) badges.push({ label: '단순 예측 대비', value: `${r.metrics.skill >= 0 ? '+' : ''}${fmt(r.metrics.skill * 100, 0)}%`, tone: r.metrics.skill > 0 ? 'good' : 'bad' })
   return [
     <ChartCard key="fc" wide section="summary" name="시계열_예측" title="앞으로 어떻게 될까 (검증 · 미래 예측)" badges={badges}
-      note={<>앞부분 {nt}시점으로 학습해 마지막 {f.y.length - nt}시점을 예측해 실제와 비교했고, 전체 데이터로 다시 학습해 미래 {f.future.length}시점을 예측했습니다{f.log ? ' (로그 변환 후 맞추고 원래 단위로 되돌림 → 구간이 위로 비대칭)' : ''}.</>}
-      help="회색 = 학습 구간, 검정 = 검증 구간 실제값, 파란 점선 = 검증 구간 예측, 파란 실선 = 미래 예측. 띠 = 95% 예측 구간(멀리 갈수록 넓어짐). 아래 범위 막대를 끌면 원하는 기간만 확대됩니다.">
+      note={<>앞부분 {nt}시점으로 학습해 마지막 {f.y.length - nt}시점을 예측해 실제와 비교했고, 전체 데이터로 다시 학습해 미래 {f.future.length}시점을 예측했습니다{f.log ? ' (로그 변환 후 맞추고 원래 단위로 되돌림 → 구간이 위로 비대칭)' : ''}.
+        {f.exog?.features.length ? ` 영향 변수 ${f.exog.features.length}개: 검증 구간은 실제 값, 미래는 ${f.exog.assumption}으로 가정했습니다.` : ''}
+        {f.interval === 'empirical' ? ' 띠는 과거 예측 오차로 정한 경험적 95% 폭입니다.' : ''}</>}
+      help={`회색 = 학습 구간, 검정 = 검증 구간 실제값, 파란 점선 = 검증 구간 예측, 파란 실선 = 미래 예측. 띠 = 95% 예측 구간${f.interval === 'empirical' ? '(과거 예측 오차로 정한 일정한 폭)' : '(멀리 갈수록 넓어짐)'}. 아래 범위 막대를 끌면 원하는 기간만 확대됩니다.`}>
       <Plot height={360} data={[
         { type: 'scatter', mode: 'lines', x: f.x.slice(0, nt + 1), y: f.y.slice(0, nt + 1), name: '학습 구간', line: { color: C.train, width: 1.6 } },
         { type: 'scatter', mode: 'lines', x: xTest, y: f.y.slice(nt), name: '검증 구간 실제', line: { color: C.ink, width: 1.8 } },
@@ -513,4 +516,30 @@ export function reductionCards(exp: Experiment): ReactElement[] {
     )
   }
   return cards
+}
+
+/** 수요예측(SARIMAX): 영향 변수가 수요를 얼마나 바꾸나 — 계수(로그면 % 변화)와 95% 신뢰구간 */
+export function exogEffectCard(exp: Experiment): ReactElement | null {
+  const ex = exp.result?.forecast?.exog
+  const eff = (ex?.effects ?? []).filter((e) => e.ci_low != null && e.ci_high != null)
+  if (!eff.length) return null
+  const pct = exp.result!.forecast!.log
+  const tf = (v: number) => (pct ? Math.expm1(v) * 100 : v)
+  const rows = [...eff].sort((a, b) => Math.abs(tf(a.coef)) - Math.abs(tf(b.coef)))
+  const sig = (e: typeof eff[number]) => e.p_value != null && e.p_value < 0.05
+  const nSig = eff.filter(sig).length
+  return (
+    <ChartCard key="exog" section="explain" name="영향_변수_효과" title={`날씨·휴일 같은 영향 변수가 ${exp.target}을 얼마나 바꾸나`}
+      badges={[{ label: '뚜렷한 영향 변수', value: `${nSig}/${eff.length}`, tone: nSig ? 'good' : 'plain' }]}
+      note={pct ? '값 = 변수가 1 늘 때(범주는 기준 범주 대비) 수요의 변화율(%). 파란 점 = p < 0.05' : `값 = 변수가 1 늘 때(범주는 기준 범주 대비) ${exp.target}의 변화량. 파란 점 = p < 0.05`}
+      help="다른 영향 변수·요일·연간 주기·직전 값이 같다고 할 때, 그 변수 하나만 바뀌면 수요가 얼마나 달라지는지 SARIMAX가 추정한 값입니다. 막대 = 95% 신뢰구간 — 빨간 0선을 지나면 효과가 0일 수도 있습니다. 범주형(예: 날씨)은 가장 앞 범주(가나다순)를 기준으로 한 차이입니다. 효과는 직선(같은 폭)으로 가정하므로, 너무 덥거나 추우면 줄어드는 곡선 효과는 LightGBM 수요예측과 비교해 보세요.">
+      <Plot height={Math.max(200, 60 + rows.length * 26)} data={[{
+        type: 'scatter', mode: 'markers', name: '효과', y: rows.map((e) => e.term), x: rows.map((e) => tf(e.coef)),
+        error_x: { type: 'data', symmetric: false, array: rows.map((e) => tf(e.ci_high!) - tf(e.coef)), arrayminus: rows.map((e) => tf(e.coef) - tf(e.ci_low!)), color: C.muted },
+        marker: { size: 10, color: rows.map((e) => (sig(e) ? C.model : '#c3c8d5')) },
+        hovertemplate: pct ? '%{y}<br>%{x:+.1f}%<extra></extra>' : '%{y}<br>%{x:+.4g}<extra></extra>',
+      }]} layout={{ margin: { l: 10, r: 16, t: 10, b: 40 }, yaxis: { automargin: true, type: 'category' },
+        xaxis: { title: { text: pct ? '수요 변화율 (%)' : `${exp.target} 변화량` }, zeroline: true, zerolinecolor: C.bad }, showlegend: false }} />
+    </ChartCard>
+  )
 }

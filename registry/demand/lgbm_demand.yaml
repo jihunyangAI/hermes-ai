@@ -1,0 +1,111 @@
+id: lgbm_demand
+part: demand
+name: LightGBM 수요예측 (시차 피처)
+order: 2
+tasks: [forecast]
+input_mode: timeseries
+exog: true  # 피처 = 영향 변수 (선택)
+r_support: false  # 1차는 Python만
+description: "'어제·지난주 같은 요일의 수요, 최근 평균, 요일·월, 날씨·휴일' 같은 피처를 자동으로 만들어 LightGBM으로 학습하고, 한 시점씩 이어서 미래를 예측합니다. 실무 수요예측에서 가장 많이 쓰는 방식입니다."
+template: demand
+max_rows: 20000
+hyperparameters:
+  - key: n_estimators
+    label: 트리 개수
+    type: int
+    widget: slider
+    default: 300
+    min: 50
+    max: 2000
+    step: 50
+    help: 학습률이 작을수록 트리가 더 필요합니다.
+    map: { python: n_estimators }
+  - key: learning_rate
+    label: 학습률
+    type: float
+    widget: slider
+    default: 0.05
+    min: 0.005
+    max: 0.3
+    step: 0.005
+    help: 트리 하나가 고치는 폭입니다. 작을수록 천천히, 안정적으로 배웁니다.
+    map: { python: learning_rate }
+  - key: num_leaves
+    label: 잎 개수
+    type: int
+    widget: slider
+    default: 15
+    min: 4
+    max: 128
+    step: 1
+    help: 트리 하나의 복잡도입니다. 데이터가 수백~수천 시점이면 8~31.
+    map: { python: num_leaves }
+  - key: min_child_samples
+    label: 잎의 최소 시점 수
+    type: int
+    widget: slider
+    default: 10
+    min: 2
+    max: 100
+    step: 1
+    help: 잎 하나에 들어갈 최소 시점 수입니다. 키우면 드문 날(폭설 등)에 덜 휘둘립니다.
+    map: { python: min_child_samples }
+  - key: season
+    label: 계절 주기
+    type: enum
+    options: [auto, none, "4", "7", "12", "24", "52"]
+    default: auto
+    help: "시차 피처(한 주기 전 값)와 단순 예측 비교 기준에 씁니다. 일별 데이터는 7(요일). auto는 시간 열 간격으로 정합니다."
+    map: { python: "LAGS" }
+  - key: log
+    label: 로그 변환 (log(1+값))
+    type: bool
+    default: false
+    help: 값이 커질수록 변동 폭도 커지면 켭니다. 0이 있어도 됩니다.
+    map: { python: np.log1p }
+  - key: horizon
+    label: 미래 예측 기간
+    type: int
+    widget: slider
+    default: 30
+    min: 1
+    max: 365
+    step: 1
+    help: 전체 데이터로 다시 학습한 뒤 몇 시점을 예측할지입니다. 한 시점씩 예측값을 다음 시점의 입력으로 쓰므로 멀수록 오차가 쌓입니다.
+    map: { python: recursive }
+references:
+  - { type: book, title: "Hyndman & Athanasopoulos, Forecasting: Principles and Practice (3판) — 12장 실무 예측 문제", url: "https://otexts.com/fpp3/practical.html" }
+  - { type: doc, title: "LightGBM LGBMRegressor", url: "https://lightgbm.readthedocs.io/en/latest/pythonapi/lightgbm.LGBMRegressor.html" }
+  - { type: paper, title: "Makridakis et al. (2022), M5 accuracy competition: Results, findings, and conclusions", url: "https://doi.org/10.1016/j.ijforecast.2021.11.013" }
+guide:
+  how: 시점마다 '1·2·3시점 전 값, 한 주기 전 값, 최근 평균, 요일·월, 영향 변수'를 피처로 만들어 회귀 트리 부스팅으로 학습합니다. 미래는 한 시점씩 예측하고, 그 예측값을 다음 시점의 '1시점 전 값'으로 다시 씁니다.
+  strengths:
+  - 기온처럼 곡선 효과, '주말이면서 맑은 날' 같은 상호작용을 자동으로 잡습니다
+  - 영향 변수가 많고 시점이 수천 개여도 빠릅니다
+  - 어떤 피처가 예측에 크게 기여했는지 중요도를 봅니다
+  good_when:
+  - 일별 데이터가 1년 이상 있을 때
+  - 수요가 날씨·요일 등과 복잡하게 얽혀 있을 때
+  weaknesses:
+  - issue: 트리는 본 적 없는 범위로 늘어나지 못해, 수요가 계속 커지는 추세를 따라가지 못합니다
+    fix: 추세가 강하면 SARIMAX(d=1)와 비교하거나, 로그 변환을 켜세요
+  - issue: 예측 구간은 모형 이론이 아니라 과거 오차에서 정한 경험적 폭입니다
+    fix: 구간을 참고용으로 보고, 검증 구간에서 실제 값이 구간 안에 얼마나 드는지 확인하세요
+  - issue: 미래의 영향 변수(날씨 등)는 가정값이라 실제 미래 예측은 검증 점수보다 덜 정확합니다
+    fix: 검증 점수는 '날씨를 알았을 때'의 정확도로 읽으세요
+  tries:
+  - 같은 데이터로 SARIMAX와 검증 WAPE 비교
+  - 영향 변수를 빼고 실행해 날씨·휴일의 기여 확인
+  - 학습률 0.02·트리 800처럼 천천히 배우게 해 비교
+  params:
+    n_estimators: { meaning: 트리 개수, up: 더 정교하게 (과적합 위험), down: 단순한 모형 }
+    learning_rate: { meaning: 트리 하나가 고치는 폭, up: 빨리 배우지만 불안정, down: 천천히 안정적으로 (트리를 늘려야 함) }
+    num_leaves: { meaning: 트리 하나의 복잡도, up: 복잡한 상호작용까지 (과적합 위험), down: 단순한 규칙 }
+    min_child_samples: { meaning: 잎의 최소 시점 수, up: 드문 날에 덜 휘둘림, down: 세밀한 규칙 }
+    season:
+      meaning: 계절 주기
+      options: { auto: 시간 열 간격으로 자동, none: 계절성 없음, "4": 분기, "7": 요일, "12": 월, "24": 시간, "52": 주 }
+    log:
+      meaning: 로그 변환
+      options: { "True": 변동 폭이 값에 비례할 때, "False": 원래 단위로 학습 }
+    horizon: { meaning: 미래 예측 시점 수, up: 더 먼 미래까지 (오차가 쌓임), down: 가까운 미래만 }

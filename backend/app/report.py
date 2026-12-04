@@ -27,6 +27,7 @@ METRIC_LABEL = {
     "accuracy": "정확도", "f1_macro": "F1 (macro)", "roc_auc": "ROC AUC", "rmse": "RMSE", "mae": "MAE", "r2": "R²",
     "silhouette": "실루엣", "calinski_harabasz": "Calinski-Harabasz", "davies_bouldin": "Davies-Bouldin", "ari": "ARI", "nmi": "NMI",
     "p_value": "p값", "concordance": "C-index", "skill": "단순 예측 대비 개선", "naive_rmse": "단순 예측 RMSE",
+    "mape": "MAPE", "wape": "WAPE",
 }
 
 

@@ -463,3 +463,25 @@
   algorithm: kaplan_meier
   description: 설비 800대의 가동 시간과 고장 여부(참/거짓, 거짓 = 관찰 끝까지 고장 없음). 점검 주기(월간·분기)별 생존곡선으로 '고장 없이 버틸 확률'을 비교합니다. 기종·온도·진동을 넣은 Cox 회귀로도 바꿔 보세요.
   source: "헤르메스 합성 데이터 (examples/make_examples.py, 시드 고정)"
+- id: bike_demand
+  name: 자전거 대여 수요 예측 (LightGBM)
+  file: bike_demand.csv
+  task: forecast
+  target: rentals
+  group: date
+  features: [holiday, workingday, weather, temp_c, humidity, windspeed_kmh]
+  algorithm: lgbm_demand
+  hyperparams: { horizon: 30 }
+  description: 워싱턴 D.C. 공공자전거(Capital Bikeshare)의 2011~2012년 일별 대여 수 731일. 요일·계절 패턴 위에 날씨·휴일 효과와 2년째의 성장 추세가 겹칩니다. 영향 변수(날씨·휴일)를 빼고 실행해 검증 WAPE가 얼마나 나빠지는지 비교해 보세요.
+  source: "Fanaee-T & Gama (2013), UCI Machine Learning Repository — Bike Sharing Dataset (CC BY 4.0)"
+- id: bike_demand_sarimax
+  name: 자전거 대여 수요 예측 (SARIMAX)
+  file: bike_demand.csv
+  task: forecast
+  target: rentals
+  group: date
+  features: [holiday, workingday, weather, temp_c, humidity, windspeed_kmh]
+  algorithm: sarimax
+  hyperparams: { horizon: 30 }
+  description: 같은 자전거 대여 데이터를 SARIMAX로 예측합니다. 결과의 '영향 변수 효과'에서 비·눈 오는 날, 기온 1도, 휴일이 하루 대여 수를 얼마나 바꾸는지 계수와 신뢰구간으로 확인하세요. LightGBM 예제와 검증 WAPE를 비교해 보세요.
+  source: "Fanaee-T & Gama (2013), UCI Machine Learning Repository — Bike Sharing Dataset (CC BY 4.0)"

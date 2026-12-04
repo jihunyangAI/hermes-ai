@@ -340,7 +340,9 @@ def _timeseries_spec(ds: dict, algo: dict, df: pd.DataFrame, cols: list[str], pa
     if (ok[0], ok[-1]) != (0, len(df) - 1):
         warnings.append(f"앞뒤의 빈 값을 잘라 {n}시점을 썼습니다.")
     hp = resolve_hyperparams(algo, "forecast", payload.get("hyperparams"))
-    if hp["log"] and (y.dropna() <= 0).any():
+    if hp["log"] and algo["template"] == "demand" and (y.dropna() < 0).any():
+        raise SpecError("로그 변환(log(1+값))은 값에 음수가 없을 때만 쓸 수 있습니다. 로그 변환을 끄세요.")
+    if hp["log"] and algo["template"] != "demand" and (y.dropna() <= 0).any():
         raise SpecError("로그 변환은 값이 모두 0보다 클 때만 쓸 수 있습니다. 로그 변환을 끄세요.")
     period, why = 1, "시간 열 없음"
     if time_col:
@@ -387,6 +389,18 @@ def _timeseries_spec(ds: dict, algo: dict, df: pd.DataFrame, cols: list[str], pa
     if s > 1 and n_train < 2 * s + 2:
         raise SpecError(f"계절 주기 {s}로 맞추려면 학습 구간에 두 주기 이상({2 * s + 2}시점)이 필요합니다 (현재 {n_train}시점). "
                         "계절 주기를 '없음'으로 하거나 더 긴 데이터를 쓰세요.")
+    features = _exog_features(algo, df, cols, payload, target, time_col, warnings) if algo.get("exog") else []
+    if algo["id"] == "lgbm_demand":
+        lags, rolls = _demand_lags(s, n_train)
+        hp["lags"], hp["rolls"] = lags, rolls
+        if n_train - max(lags + rolls) < 30:
+            raise SpecError(f"LightGBM 수요예측은 시차 피처를 만든 뒤에도 학습 시점이 30개 이상 필요합니다 (현재 학습 {n_train}시점). 데이터를 늘리거나 검증 비율을 줄이세요.")
+    if algo["id"] == "sarimax":
+        d = hp["d"] + (hp["D"] if s > 1 else 0) * s
+        n_exog = sum(1 if datasets.column_kind(df[f]) == "numeric" else max(1, df[f].nunique() - 1) for f in features)  # 범주형은 원-핫 열 수
+        k = hp["p"] + hp["q"] + ((hp["P"] + hp["Q"]) * s if s > 1 else 0) + n_exog + (2 * hp["fourier"] if hp["yearly"] else 0)
+        if n_train - d <= k + 10:
+            raise SpecError(f"차분 후 남는 학습 시점({n_train - d})이 추정할 계수({k}개)에 비해 너무 적습니다. 차수·영향 변수·연간 곡선 굴곡 수를 줄이세요.")
     if algo["id"] == "arima":
         d = hp["d"] + (hp["D"] if s > 1 else 0) * s
         k = hp["p"] + hp["q"] + ((hp["P"] + hp["Q"]) * s if s > 1 else 0)
@@ -395,7 +409,42 @@ def _timeseries_spec(ds: dict, algo: dict, df: pd.DataFrame, cols: list[str], pa
         if hp["auto"] and n_train > 1500:
             raise SpecError("차수 자동 탐색은 학습 구간 1,500시점 이하에서만 쓸 수 있습니다 (조합마다 모형을 다시 맞춰 오래 걸림).")
     seed = 42
-    return Spec(ds, algo, "forecast", target, [], time_col, hp, test_size, seed, warnings, 0)
+    return Spec(ds, algo, "forecast", target, features, time_col, hp, test_size, seed, warnings, 0)
+
+
+MAX_EXOG = 30
+
+
+def _exog_features(algo: dict, df: pd.DataFrame, cols: list[str], payload: dict, target: str, time_col: str | None,
+                   warnings: list[str]) -> list[str]:
+    """수요예측의 영향 변수(선택): 값 열·시간 열이 아닌 열. 범주형은 값 종류가 너무 많으면 막는다."""
+    feats = list(dict.fromkeys(f for f in payload.get("features") or [] if f in cols and f not in (target, time_col)))
+    if len(feats) > MAX_EXOG:
+        raise SpecError(f"영향 변수는 {MAX_EXOG}개까지 고를 수 있습니다 (현재 {len(feats)}개).")
+    for f in feats:
+        s = df[f]
+        kind = datasets.column_kind(s)
+        if s.isna().all():
+            raise SpecError(f"영향 변수 '{f}'의 값이 모두 비어 있습니다.")
+        if kind != "numeric" and s.nunique() > 20:
+            raise SpecError(f"영향 변수 '{f}'는 값의 종류가 {s.nunique()}개로 너무 많습니다 (범주형은 20개 이하). 빼거나 묶어 주세요.")
+        if kind == "datetime":
+            raise SpecError(f"'{f}'는 날짜 열입니다. 날짜는 시간 열로 고르면 요일·연간 주기를 자동으로 씁니다.")
+    if feats:
+        warnings.append(f"영향 변수 {len(feats)}개: 검증 구간에는 실제 값을, 미래 예측에는 과거 같은 시기(월·요일)의 평균·최빈값을 가정해 씁니다.")
+    return feats
+
+
+def _demand_lags(s: int, n_train: int) -> tuple[list[int], list[int]]:
+    """LightGBM 수요예측의 시차·이동평균 창: 계절 주기에 맞추고, 학습 구간의 1/3을 넘는 것은 뺌."""
+    if s == 7:
+        lags, rolls = [1, 2, 3, 7, 14, 28], [7, 28]
+    elif s > 1:
+        lags, rolls = [1, 2, 3, s, 2 * s], [s]
+    else:
+        lags, rolls = [1, 2, 3, 6], [3, 6]
+    cap = max(3, n_train // 3)
+    return [k for k in lags if k <= cap] or [1], [w for w in rolls if w <= cap] or [min(3, cap)]
 
 
 EVENT_WORDS = re.compile(r"(?i)^(1|true|yes|y|event|dead|death|died|deceased|fail|failed|failure|churn|churned|left|"
@@ -476,6 +525,8 @@ def _season_fits(algo: dict, hp: dict, n_train: int, s: int) -> bool:
         return False
     if algo["id"] == "arima":
         return n_train - hp["d"] - hp["D"] * s > hp["p"] + hp["q"] + (hp["P"] + hp["Q"]) * s + 2
+    if algo["id"] == "sarimax":  # 영향 변수·연간 항은 아직 모르므로 넉넉히
+        return n_train - hp["d"] - hp["D"] * s > hp["p"] + hp["q"] + (hp["P"] + hp["Q"]) * s + 12
     return True
 
 
@@ -568,6 +619,8 @@ def _packages(spec: Spec) -> tuple[str, list[str]]:
         return "pandas numpy scipy scikit-learn", ["glmnet"] + (["ranger"] if a == "permutation_select" else [])
     if spec.algo["template"] == "timeseries":
         return "pandas numpy scipy statsmodels", []
+    if spec.algo["template"] == "demand":
+        return "pandas numpy scipy statsmodels" + (" lightgbm" if a == "lgbm_demand" else ""), []
     if spec.algo["template"] == "survival":
         return "pandas numpy scipy statsmodels", ["survival"]
     py = "pandas numpy scikit-learn matplotlib" + {"xgboost": " xgboost", "lightgbm": " lightgbm", "torch_mlp": " torch"}.get(a, "")

@@ -511,11 +511,43 @@ def _forecast_points(algo_id: str, r: dict, hp: dict):
         o, so = fc["order"], fc.get("seasonal_order") or [0, 0, 0]
         name = f"ARIMA({o[0]},{o[1]},{o[2]})" + (f"({so[0]},{so[1]},{so[2]})[{period}]" if period > 1 else "")
         points.append(f"모형: {name}" + (" — 차수 자동 탐색(AIC 최소)으로 골랐습니다." if hp.get("auto") else "."))
+    if algo_id == "sarimax" and fc.get("order"):
+        o, so = fc["order"], fc.get("seasonal_order") or [0, 0, 0]
+        points.append(f"모형: SARIMAX({o[0]},{o[1]},{o[2]})" + (f"({so[0]},{so[1]},{so[2]})[{period}]" if period > 1 else "")
+                      + (" + 연간 주기 사인·코사인 항" if hp.get("yearly") else "") + ".")
     rmse, mae = m.get("rmse"), m.get("mae")
     head = f"마지막 {n_test}시점(검증 구간) 예측 오차: RMSE {rmse:.4g}, MAE {mae:.4g}"
-    if m.get("mape") is not None:
+    if m.get("wape") is not None:
+        head += f", 전체 수요 대비 {m['wape']:.1%} 빗나감 (WAPE)"
+    if m.get("mape") is not None and (m.get("wape") is None or m["mape"] < 2 * m["wape"]):
         head += f", 평균 {m['mape']:.1%} 빗나감 (MAPE)"
     points.append(head + ".")
+    if m.get("wape") is not None and m.get("mape") is not None and m["mape"] >= 2 * m["wape"]:
+        points.append(f"MAPE({m['mape']:.0%})가 WAPE보다 훨씬 큽니다 → 수요가 아주 적은 날(0에 가까운 날)의 작은 오차가 비율로는 크게 잡힌 것입니다. "
+                      "수요예측에서는 WAPE(전체 수요 대비 오차)를 기준으로 보세요.")
+    ex = fc.get("exog") or {}
+    if ex.get("features"):
+        points.append(f"영향 변수 {len(ex['features'])}개({', '.join(ex['features'][:8])})를 썼습니다. 검증 구간에는 실제 값을 넣었으므로 "
+                      "이 점수는 '영향 변수의 미래 값을 정확히 알 때'의 정확도입니다.")
+        issues.append({"issue": f"미래 예측의 영향 변수 값은 {ex.get('assumption') or '과거 평균'}으로 가정했습니다 → 실제 날씨·행사와 다르면 미래 예측은 검증 점수보다 덜 정확합니다.",
+                       "fix": "날씨 예보·행사 계획처럼 미래 값을 아는 변수 위주로 쓰고, 미래 구간은 참고용으로 보세요"})
+    elif algo_id in ("sarimax", "lgbm_demand"):
+        tries.append("날씨·휴일·가격 같은 영향 변수를 골라 다시 실행하고 검증 WAPE 비교")
+    eff = ex.get("effects") or []
+    if eff:
+        sig = sorted([e for e in eff if e.get("p_value") is not None and e["p_value"] < 0.05], key=lambda e: -abs(e.get("pct") or e["coef"]))
+        if sig:
+            desc = [f"`{e['term']}` " + (f"{e['pct']:+.1%}" if e.get("pct") is not None else f"{e['coef']:+.4g}") for e in sig[:5]]
+            unit = "1 늘 때(범주는 기준 범주 대비) 수요 변화율" if hp.get("log") else "1 늘 때(범주는 기준 범주 대비) 수요 변화량"
+            points.append(f"유의한 영향 변수 효과 ({unit}): " + ", ".join(desc) + ".")
+        weak = [e["term"] for e in eff if e.get("p_value") is not None and e["p_value"] >= 0.05]
+        if weak:
+            points.append(f"효과가 뚜렷하지 않은 영향 변수 (p ≥ 0.05): {', '.join(weak[:6])} → 빼고 실행해 WAPE·AIC를 비교해 볼 만합니다.")
+    if algo_id == "lgbm_demand":
+        fi = [f["feature"] for f in r.get("feature_importance") or []][:3]
+        if fi:
+            points.append(f"예측에 크게 기여한 피처: {', '.join(fi)}.")
+        points.append("예측 구간은 모형 이론이 아니라 과거 예측 오차에서 정한 경험적 95% 폭입니다.")
     sk = m.get("skill")
     naive = "한 주기 전 같은 시점 값" if period > 1 else "마지막 값"
     if sk is not None:
@@ -530,7 +562,8 @@ def _forecast_points(algo_id: str, r: dict, hp: dict):
     if lb is not None:
         if lb < 0.05:
             issues.append({"issue": f"잔차에 자기상관이 남아 있습니다 (Ljung-Box p = {lb:.3g}) → 모형이 잡지 못한 패턴이 있습니다.",
-                           "fix": "차수를 늘리거나(ARIMA 자동 탐색) 계절 주기를 확인하세요"})
+                           "fix": "계절 주기를 확인하고, 영향 변수를 더하거나 트리 개수·잎 개수를 바꿔 보세요" if algo_id == "lgbm_demand"
+                           else "차수를 늘리거나(ARIMA 자동 탐색) 계절 주기를 확인하세요"})
         else:
             points.append(f"잔차에 남은 자기상관이 없습니다 (Ljung-Box p = {lb:.3g}) → 남은 오차는 예측할 수 없는 잡음에 가깝습니다.")
     coefs = {c["term"]: c["coef"] for c in r.get("coefficients") or []}
@@ -552,7 +585,7 @@ def _forecast_points(algo_id: str, r: dict, hp: dict):
         lo, hi = fc["future_lo"][-1], fc["future_hi"][-1]
         band = f"95% 구간 {lo:.4g} ~ {hi:.4g}" if fc.get("log") else f"95% 구간 ±{(hi - lo) / 2:.3g}"
         points.append(f"전체 데이터로 다시 학습해 {len(fut)}시점 앞까지 예측: 마지막 예측{f'({xs[-1]})' if xs else ''} {fut[-1]:.4g} "
-                      f"({band}). 먼 미래일수록 구간이 넓어집니다.")
+                      f"({band})." + (" 먼 미래일수록 구간이 넓어집니다." if fc.get("interval") != "empirical" else ""))
     if not hp.get("log") and (m.get("mape") is not None):
         tries.append("로그 변환을 켜고 검증 RMSE 비교 (변동 폭이 값에 비례해 커질 때 유리)")
     tries.append("검증 비율을 바꿔(예: 마지막 10%·30%) 오차가 비슷한지 확인")
@@ -768,7 +801,9 @@ def _headline(spec, r: dict, issues: list) -> tuple[str, list[dict]]:
             (", 단순 예측과 비슷한 수준." if abs(sk) < 0.05 else f", 단순 예측보다 오차 {abs(sk):.0%} {'작음' if sk > 0 else '큼'}.")
             if sk is not None else ".")
         badge("검증 RMSE", f"{rmse:.4g}")
-        if m.get("mape") is not None:
+        if m.get("wape") is not None:
+            badge("WAPE", _pct(m["wape"]), "good" if m["wape"] < 0.1 else "ok" if m["wape"] < 0.25 else "bad")
+        elif m.get("mape") is not None:
             badge("MAPE", _pct(m["mape"]), "good" if m["mape"] < 0.05 else "ok" if m["mape"] < 0.15 else "bad")
         if sk is not None:
             badge("단순 예측 대비", f"{sk:+.0%}", tone(sk, (0.2, 0.0)))

@@ -39,6 +39,7 @@ export interface Algorithm {
   max_rows?: number // 이 행 수를 넘으면 쓸 수 없음 (메모리·시간)
   group_levels?: [number, number]
   binary_only: boolean
+  exog?: boolean // 시계열 + 영향 변수(피처) — 수요예측
   description: string
   hyperparameters: HyperParam[]
   references?: Reference[]
@@ -218,6 +219,10 @@ export interface ExperimentResult {
     resid_acf: number[]; acf_bound: number; order?: number[]; seasonal_order?: number[]
     resid_pacf?: number[]
     decomp?: { trend: number[]; seasonal: number[]; resid: number[]; log: boolean; strength_seasonal: number } | null
+    interval?: 'model' | 'empirical' // 예측 구간: 모형 이론 / 과거 오차로 정한 경험적 폭 (LightGBM 수요예측)
+    // 수요예측 영향 변수: 미래 값 가정 방법과 (SARIMAX) 변수별 효과
+    exog?: { features: string[]; columns: string[]; assumption: string | null
+      effects: { term: string; coef: number; p_value: number | null; ci_low: number | null; ci_high: number | null; pct: number | null }[] }
   }
   // 생존분석: 그룹별(KM) 또는 위험 점수 1/3 구간별(Cox) 카플란-마이어 곡선과 중앙 생존시간
   survival?: {
@@ -620,6 +625,7 @@ export const METRIC_LABEL: Record<string, string> = {
   n_selected: '고른 피처 수',
   n_features: '전체 피처 수',
   mape: 'MAPE (평균 백분율 오차)',
+  wape: 'WAPE (전체 수요 대비 오차)',
   naive_rmse: 'RMSE (단순 예측)',
   skill: '단순 예측 대비 개선',
   ljung_box_p: '잔차 자기상관 p',

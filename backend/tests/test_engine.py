@@ -87,8 +87,8 @@ def _load(example: str) -> str:
 def test_health_and_registry():
     assert client.get("/api/health").json()["status"] == "ok"
     parts = client.get("/api/registry").json()["parts"]
-    assert {p["id"] for p in parts} == {"statistics", "machine_learning", "neural_network", "unsupervised", "reduction", "feature", "timeseries", "survival"}
-    assert sum(len(p["algorithms"]) for p in parts) == 37
+    assert {p["id"] for p in parts} == {"statistics", "machine_learning", "neural_network", "unsupervised", "reduction", "feature", "timeseries", "demand", "survival"}
+    assert sum(len(p["algorithms"]) for p in parts) == 39
 
 
 def test_profile_titanic():
@@ -1975,3 +1975,70 @@ def test_report_edge_cases():
         report.build(exp, "d", [{"title": "t", "png": broken}])
     with pytest.raises(report.ReportError):
         report.build(exp, "d", [{"title": "t", "png": png}] * (report.MAX_CHARTS + 1))
+
+
+# ---------------------------------------------------------------- 수요예측 (SARIMAX · LightGBM 시차 피처, 영향 변수)
+BIKE_EXOG = ["holiday", "workingday", "weather", "temp_c", "humidity", "windspeed_kmh"]
+
+
+@pytest.mark.parametrize("algo", ["sarimax", "lgbm_demand"])
+def test_demand_forecast(algo):
+    ds = _load("bike_demand")
+    body = {"dataset_id": ds, "algorithm_id": algo, "target": "rentals", "group": "date", "hyperparams": {"horizon": 14}}
+    plain = client.post("/api/experiments", json={**body, "features": []}).json()
+    exp = client.post("/api/experiments", json={**body, "features": BIKE_EXOG + ["date", "rentals"]}).json()  # 시간·값 열은 빠져야 함
+    for e in (plain, exp):
+        assert e["status"] == "success", e.get("error", "") + e.get("log", "")[-2000:]
+    assert exp["features"] == BIKE_EXOG and plain["features"] == []
+    m, fc = exp["result"]["metrics"], exp["result"]["forecast"]
+    assert 0 < m["wape"] < 0.3 and m["skill"] > 0.2
+    assert m["wape"] < plain["result"]["metrics"]["wape"]  # 날씨·휴일을 쓰면 더 정확해야 한다
+    assert fc["period"] == 7 and len(fc["future"]) == 14 and fc["x_future"][0] == "2013-01-01"
+    assert all(v >= 0 for v in fc["future_lo"]) and all(lo <= p <= hi for lo, p, hi in zip(fc["future_lo"], fc["future"], fc["future_hi"]))
+    assert fc["exog"]["features"] == BIKE_EXOG and "같은 달·같은 요일" in fc["exog"]["assumption"]
+    if algo == "sarimax":
+        eff = {e["term"]: e for e in fc["exog"]["effects"]}
+        assert {"holiday", "workingday", "temp_c"} <= set(eff) and eff["temp_c"]["coef"] > 0  # 따뜻하면 더 많이 빌림
+        assert any(t.startswith("weather_") and eff[t]["coef"] < 0 for t in eff)  # 비·눈 오는 날은 줄어듦
+        assert fc["interval"] == "model"
+    else:
+        names = [f["feature"] for f in exp["result"]["feature_importance"]]
+        assert "temp_c" in names and any("시점" in n for n in names) and fc["interval"] == "empirical"
+    assert any("WAPE" in p for p in exp["hermes"]["results"]) and any("영향 변수" in p for p in exp["hermes"]["results"])
+
+
+def test_demand_validation():
+    ds = _load("bike_demand")
+    base = {"dataset_id": ds, "target": "rentals", "group": "date", "hyperparams": {}}
+    r = client.post("/api/experiments/preview", json={**base, "algorithm_id": "lgbm_demand", "features": ["date", "weather"]}).json()
+    assert 'FEATURES = ["weather"]' in r["code"]["python"] and "LAGS = [1, 2, 3, 7, 14, 28]" in r["code"]["python"]
+    # 다른 시계열(ARIMA)은 피처를 보내도 쓰지 않음
+    ar = client.post("/api/experiments/preview", json={**base, "algorithm_id": "arima", "features": BIKE_EXOG}).json()
+    assert "EXOG" not in ar["code"]["python"]
+    # 시차·이동평균 창은 계절 주기에 맞추고 학습 구간의 1/3을 넘지 않음
+    from app.codegen import _demand_lags
+    assert _demand_lags(7, 600) == ([1, 2, 3, 7, 14, 28], [7, 28])
+    assert _demand_lags(12, 60) == ([1, 2, 3, 12], [12]) and _demand_lags(1, 50) == ([1, 2, 3, 6], [3, 6])
+
+
+def test_demand_future_categories_and_privacy(tmp_path):
+    """미래 범주의 원-핫이 학습 기준과 같고, 쉼표 등이 든 범주 이름도 LightGBM이 받으며, 범주 값은 LLM 요약에 들어가지 않는다."""
+    import numpy as np
+    import pandas as pd
+
+    from app import assistant
+    rng = np.random.default_rng(0)
+    d = pd.date_range("2022-01-01", periods=420, freq="D")
+    # 기준 범주 'A, 맑음'은 드물고, 미래에 가정될 가장 흔한 값은 'B:흐림' → 예전 버그면 미래가 모두 기준 범주로 바뀜
+    w = np.where(rng.random(420) < 0.1, "A, 맑음", np.where(rng.random(420) < 0.8, "B:흐림", "C 비"))
+    y = 100 + 30 * (d.dayofweek >= 5) + np.select([w == "A, 맑음", w == "B:흐림"], [80, 0], -40) + rng.normal(0, 5, 420)
+    text = pd.DataFrame({"day": d.strftime("%Y-%m-%d"), "sales": y.round(1), "weather": w}).to_csv(index=False)
+    ds = _upload(tmp_path, "demand_cat.csv", text)["profile"]["dataset"]["id"]
+    for algo in ("sarimax", "lgbm_demand"):
+        exp = client.post("/api/experiments", json={"dataset_id": ds, "algorithm_id": algo, "target": "sales", "group": "day",
+                                                    "features": ["weather"], "hyperparams": {"horizon": 14, "yearly": False}}).json()
+        assert exp["status"] == "success", exp.get("error", "") + exp.get("log", "")[-2000:]
+        fut = np.array(exp["result"]["forecast"]["future"])
+        assert 85 < fut.mean() < 130, fut  # 미래는 'B:흐림'(효과 0) 가정 → 약 100~130. 기준 범주(+80)로 잘못 바뀌면 180 근처
+        summary = json.dumps(assistant._result_summary(exp["result"]), ensure_ascii=False)
+        assert "맑음" not in summary and "흐림" not in summary and "weather" in summary

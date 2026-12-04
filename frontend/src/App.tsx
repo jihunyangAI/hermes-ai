@@ -60,6 +60,7 @@ export default function App() {
   const groupMode = algo?.input_mode === 'group'
   const unsupervised = algo?.input_mode === 'unsupervised'
   const tsMode = algo?.input_mode === 'timeseries' // 시계열: 값 열 + 시간 열(group 자리), 피처 없음
+  const exogMode = tsMode && !!algo?.exog // 수요예측: 시계열 + 영향 변수(피처, 선택)
   const svMode = algo?.input_mode === 'survival' // 생존분석: 시간 열(target) + 사건 여부 열(group) + 그룹(KM)·설명 변수(Cox)
   const effectiveTask: Task = groupMode ? 'test' : unsupervised ? algo.tasks[0] : tsMode ? 'forecast' : svMode ? 'survival' : task
   const cols = payload?.profile.columns ?? []
@@ -112,6 +113,18 @@ export default function App() {
     const pick = cs.find((c) => c.name !== target && c.kind === 'datetime') ?? cs.find((c) => c.name !== target && timeName.test(c.name))
     setGroup(pick?.name ?? null)
   }, [tsMode, payload]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // 수요예측 모델로 바꾸면 영향 변수를 비운다: 업로드한 데이터의 '모든 열'이 같은 시점 영향 변수로 들어가면
+  // 값 열에서 파생된 열(합계의 일부 등)이 새어 검증 점수가 부풀 수 있음. 예제·실험·시나리오가 정한 값은 그대로 둠
+  const keepExog = useRef(false)
+  const prevExog = useRef<{ on: boolean; payload: unknown }>({ on: false, payload: null })
+  useEffect(() => {
+    const entering = exogMode && (!prevExog.current.on || prevExog.current.payload !== payload)
+    prevExog.current = { on: exogMode, payload }
+    if (!entering) return
+    if (keepExog.current) { keepExog.current = false; return }
+    setFeatures([])
+  }, [exogMode, payload]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // 생존분석 모델: 사건 여부 열이 비었거나 맞지 않으면 값이 두 가지인 열(참/거짓·event·status 같은 이름 우선)을 고른다
   const prevSv = useRef<{ sv: boolean; payload: unknown }>({ sv: false, payload: null })
@@ -168,6 +181,7 @@ export default function App() {
     setFeatures(ex?.features ?? columns.filter((c) => c.name !== t && !c.id_like && c.name !== ex?.group
       && !(p.from_experiment && derived.includes(c.name))).map((c) => c.name))
     setGroup(ex?.group ?? null)
+    keepExog.current = !!ex?.features && !!allAlgos.find((x) => x.id === ex.algorithm)?.exog // 수요예측 예제가 정한 영향 변수는 그대로
     // 실험 결과로 만든 데이터셋: 군집 번호를 타겟으로 지도학습 (군집 규칙 설명)
     const fe = p.from_experiment
     if (fe && fe.task === 'reduction' && fe.components?.length) {
@@ -252,11 +266,11 @@ export default function App() {
     if (!payload || !algo || (!target && !unsupervised)) return null
     return {
       dataset_id: payload.profile.dataset.id, algorithm_id: algo.id, target: unsupervised ? reference : target, task: effectiveTask,
-      features: groupMode || tsMode ? [] : features, group: groupMode || tsMode || svMode ? group : null, hyperparams: hp, test_size: testSize, seed,
+      features: groupMode || (tsMode && !exogMode) ? [] : exogMode ? features.filter((f) => f !== target && f !== group) : features, group: groupMode || tsMode || svMode ? group : null, hyperparams: hp, test_size: testSize, seed,
       cv_folds: unsupervised || tsMode || svMode ? 0 : cvFolds,
       deep_diagnostics: algo.template === 'ml' && deep,
     }
-  }, [payload, target, reference, algo, unsupervised, tsMode, svMode, effectiveTask, groupMode, features, group, hp, testSize, seed, cvFolds, deep])
+  }, [payload, target, reference, algo, unsupervised, tsMode, exogMode, svMode, effectiveTask, groupMode, features, group, hp, testSize, seed, cvFolds, deep])
   const chat = useChat(payload?.profile.dataset.id ?? null, experiment?.id ?? null, spec ?? {})
   const advice = useMemo(() => latestAdvice(chat.msgs), [chat.msgs])
   const specKey = spec ? JSON.stringify(spec) : ''
@@ -323,6 +337,7 @@ export default function App() {
     else setTarget(exp.target)
     if (exp.task === 'classification' || exp.task === 'regression') setTask(exp.task)
     setFeatures(exp.features)
+    keepExog.current = true
     keepGroup.current = true
     keepEvent.current = true
     setGroup(exp.group_col)
@@ -333,7 +348,7 @@ export default function App() {
     setExperiment(exp)
     setExpSpecKey(JSON.stringify({
       dataset_id: exp.dataset_id, algorithm_id: exp.algorithm_id, target: exp.target, task: exp.task,
-      features: exp.task === 'test' || exp.task === 'forecast' ? [] : exp.features,
+      features: exp.task === 'test' || (exp.task === 'forecast' && !a?.exog) ? [] : exp.features,
       group: exp.task === 'test' || exp.task === 'forecast' || exp.task === 'survival' ? exp.group_col : null,
       hyperparams: exp.hyperparams, test_size: exp.test_size, seed: exp.seed, cv_folds: exp.cv_folds ?? 0,
       deep_diagnostics: !!exp.deep,
@@ -408,7 +423,8 @@ export default function App() {
     const supTask: Task = isGroup || isSv || isUnsup || !a.task || isUnsupervised(a.task) || a.task === 'test' ? task : a.task
     const nextTask: Task = isUnsup ? al.tasks[0] : supTask
     const nextHp = { ...defaultsOf(al), ...(a.hyperparams ?? {}) }
-    const feats = isGroup ? features : (a.features ?? []).filter((f) => !isUnsup || f !== a.target)
+    const exogTs = al.input_mode === 'timeseries' && !!al.exog // 수요예측은 시나리오의 영향 변수를 씀
+    const feats = isGroup && !exogTs ? features : (a.features ?? []).filter((f) => (!isUnsup && !exogTs) || (f !== a.target && f !== a.group))
     setAlgoId(al.id)
     setPartId(al.part)
     setHp(nextHp)
@@ -416,6 +432,7 @@ export default function App() {
     else setTarget(a.target!)
     setTask(supTask)
     setFeatures(feats)
+    if (exogTs) keepExog.current = true
     if (isGroup) keepGroup.current = true
     if (isSv) keepEvent.current = true
     setGroup(isGroup || isSv ? a.group ?? null : group)
@@ -425,7 +442,7 @@ export default function App() {
       runSpec({
         dataset_id: payload.profile.dataset.id, algorithm_id: al.id, target: isUnsup ? a.target ?? '' : a.target!,
         task: al.input_mode === 'timeseries' ? 'forecast' : isSv ? 'survival' : isGroup ? 'test' : nextTask,
-        features: isGroup ? [] : feats, group: isGroup || isSv ? a.group ?? null : null, hyperparams: nextHp,
+        features: isGroup && !exogTs ? [] : feats, group: isGroup || isSv ? a.group ?? null : null, hyperparams: nextHp,
         test_size: testSize, seed, cv_folds: isUnsup || isSv || al.input_mode === 'timeseries' ? 0 : a.cv_folds ?? 0,
         deep_diagnostics: al.template === 'ml' && deep,
       })
@@ -512,7 +529,7 @@ export default function App() {
         <DataPanel
           examples={examples} payload={payload} loading={loading} onUpload={upload} onExample={loadExample}
           target={target} onTarget={changeTarget} task={task} onTask={setTask}
-          groupMode={groupMode} tsMode={tsMode} svMode={svMode} kmMode={algo?.id === 'kaplan_meier'} group={group} onGroup={(g) => setGroup(g || null)}
+          groupMode={groupMode} tsMode={tsMode} exogMode={exogMode} svMode={svMode} kmMode={algo?.id === 'kaplan_meier'} group={group} onGroup={(g) => setGroup(g || null)}
           unsupTask={unsupervised ? effectiveTask : null} reference={reference}
           onReference={(r) => { setReference(r); if (r) setFeatures((fs) => fs.filter((f) => f !== r)) }}
           features={features} onFeatures={setFeatures}

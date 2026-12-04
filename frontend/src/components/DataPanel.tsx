@@ -14,6 +14,7 @@ interface Props {
   onTask: (t: Task) => void
   groupMode: boolean
   tsMode: boolean // 시계열: 값 열 + 시간 열(선택)
+  exogMode: boolean // 수요예측: 시계열 + 영향 변수(선택)
   svMode: boolean // 생존분석: 시간 열 + 사건 여부 열 + 그룹(KM)·설명 변수(Cox)
   kmMode: boolean // 카플란-마이어: 피처 대신 그룹 열 하나(선택)
   group: string | null
@@ -51,7 +52,7 @@ export function DataPanel(p: Props) {
   const n = p.payload?.profile.n_rows ?? 0
   const unsup = !!p.unsupTask
   const excluded = unsup ? p.reference : p.target // 피처 목록에서 빠지는 열
-  const isFeat = (c: Column) => c.name !== excluded && !(p.svMode && c.name === p.group) // 생존분석은 사건 여부 열도 뺌
+  const isFeat = (c: Column) => c.name !== excluded && !((p.svMode || p.exogMode) && c.name === p.group) // 생존분석은 사건 여부 열, 수요예측은 시간 열도 뺌
   const exampleGroups = (['classification', 'regression', 'test', 'clustering', 'anomaly', 'reduction', 'forecast', 'survival'] as Task[])
     .map((t) => [t, p.examples.filter((ex) => ex.task === t)] as const).filter(([, xs]) => xs.length > 0)
 
@@ -218,10 +219,10 @@ export function DataPanel(p: Props) {
             </label>
           )}
 
-          {!p.groupMode && !p.tsMode && !p.kmMode && (
+          {!p.groupMode && (!p.tsMode || p.exogMode) && !p.kmMode && (
             <div className="field">
               <span>
-                {p.svMode ? '설명 변수' : '피처'} ({p.features.filter((f) => f !== p.group || !p.svMode).length}/{cols.filter(isFeat).length})
+                {p.svMode ? '설명 변수' : p.exogMode ? '영향 변수 (선택 — 날씨·휴일·가격 등)' : '피처'} ({p.features.filter((f) => f !== p.group || !(p.svMode || p.exogMode)).length}/{cols.filter(isFeat).length})
                 <button className="link" onClick={() => p.onFeatures(cols.filter((c) => isFeat(c) && !c.id_like).map((c) => c.name))}>전체</button>
                 <button className="link" onClick={() => p.onFeatures([])}>해제</button>
               </span>

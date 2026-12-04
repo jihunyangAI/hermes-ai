@@ -7,7 +7,7 @@ import { C, Empty, runDate } from './common'
 
 const SELECT_ALGOS = ['mutual_info', 'rfe', 'lasso_select', 'permutation_select'] // 특성 선택 실험은 모델 성능 비교에서 뺌 (기준 선형 모델 점수라 의미가 다름)
 /** 낮을수록 좋은 지표 */
-const LOWER_BETTER = new Set(['rmse', 'mae', 'mape', 'naive_rmse', 'rmse_all', 'davies_bouldin', 'inertia', 'bic', 'aic', 'p_value', 'kl_divergence', 'noise_ratio', 'relative_error', 'rmsr', 'bartlett_p', 'lr_p_value'])
+const LOWER_BETTER = new Set(['rmse', 'mae', 'mape', 'wape', 'naive_rmse', 'rmse_all', 'davies_bouldin', 'inertia', 'bic', 'aic', 'p_value', 'kl_divergence', 'noise_ratio', 'relative_error', 'rmsr', 'bartlett_p', 'lr_p_value'])
 /** 좋고 나쁨이 없는 지표 (개수·크기) — 비교 대상 지표 목록에서 뺌 */
 const NEUTRAL = new Set(['n_clusters', 'n_anomalies', 'anomaly_rate', 'n', 'n_events', 'n_components', 'n_selected', 'n_features', 'components_for_80', 't', 'df', 'F', 'df_num', 'df_denom', 'U', 'median_survival', 'logrank_chi2', 'lr_chi2'])
 

@@ -1,0 +1,378 @@
+{% set m = algo.id %}
+{% set seasonal = hp.period > 1 %}
+{% include "python/_header.j2" %}
+import json
+import os
+import sys
+import warnings
+
+import numpy as np
+import pandas as pd
+import statsmodels
+from scipy import stats
+from statsmodels.stats.diagnostic import acorr_ljungbox
+from statsmodels.tsa.seasonal import STL
+from statsmodels.tsa.stattools import acf, pacf
+{% if m == "sarimax" %}
+from statsmodels.tsa.statespace.sarimax import SARIMAX
+{% else %}
+import lightgbm
+from lightgbm import LGBMRegressor
+{% endif %}
+
+warnings.filterwarnings("ignore", module="statsmodels")  # 수렴·빈도 안내 경고는 로그를 어지럽혀 숨김
+PERIOD = {{ hp.period }}  # 계절 주기 ({{ "계절성 없음" if not seasonal else "한 주기 = " ~ hp.period ~ "시점" }})
+N_TEST = {{ hp.n_test }}  # 검증 구간: 마지막 {{ hp.n_test }}시점 (전체의 약 {{ (test_size * 100)|round|int }}%)
+HORIZON = {{ hp.horizon }}  # 미래 예측 시점 수
+LOG = {{ hp.log|py }}  # log(1 + 값) 변환 (0이 있어도 됨)
+{% if m == "sarimax" %}
+ORDER = ({{ hp.p }}, {{ hp.d }}, {{ hp.q }})  # (p, d, q)
+SEASONAL_ORDER = ({{ hp.P if seasonal else 0 }}, {{ hp.D if seasonal else 0 }}, {{ hp.Q if seasonal else 0 }})  # (P, D, Q)
+YEARLY = {{ hp.yearly|py }}  # 연간 주기를 사인·코사인 항(푸리에 {{ hp.fourier }}쌍)으로 추가
+FOURIER = {{ hp.fourier }}
+{% else %}
+PARAMS = {"n_estimators": {{ hp.n_estimators }}, "learning_rate": {{ hp.learning_rate }}, "num_leaves": {{ hp.num_leaves }},
+          "min_child_samples": {{ hp.min_child_samples }}, "random_state": {{ seed }}, "verbose": -1}
+LAGS = {{ hp.lags|py }}  # 몇 시점 전 값을 피처로 쓸지 (데이터 간격·계절 주기로 정함)
+ROLLS = {{ hp.rolls|py }}  # 최근 몇 시점 평균을 피처로 쓸지
+{% endif %}
+
+{% include "python/_load.j2" %}
+TIME = {{ group|py }}  # 시간 열 (없으면 행 순서)
+EXOG = FEATURES  # 영향 변수 (날씨·가격·휴일 등) -- 비워도 됨
+
+# 2. 시계열 준비: 앞뒤의 빈 값은 자르고, 중간의 빈 값은 앞뒤 값을 직선으로 이어 채움
+y = df[TARGET].astype(float).to_numpy()
+ok = np.flatnonzero(~np.isnan(y))
+df = df.iloc[ok[0]:ok[-1] + 1].reset_index(drop=True)
+y = y[ok[0]:ok[-1] + 1]
+if np.isnan(y).any():
+    print(f"중간의 빈 값 {int(np.isnan(y).sum())}개를 직선 보간으로 채웠습니다")
+    y = pd.Series(y).interpolate(method="linear").to_numpy()
+z = np.log1p(y) if LOG else y  # 모형은 z에 맞추고, 예측은 원래 단위로 되돌림
+back = np.expm1 if LOG else (lambda v: v)
+n = len(z)
+n_train = n - N_TEST
+print(f"시계열 {n}시점 → 학습 {n_train} / 검증(마지막) {N_TEST}")
+
+# 3. 날짜와 미래 날짜: 날짜로 읽히면 요일·월 같은 달력 정보를 쓸 수 있음
+times = df[TIME] if TIME else None
+dates = None
+if times is not None and not pd.api.types.is_numeric_dtype(times):
+    dt = pd.to_datetime(times.astype(str), errors="coerce", format="mixed")
+    if not dt.isna().any():
+        dates = pd.DatetimeIndex(dt)
+if dates is not None:
+    freq = pd.infer_freq(dates) if n >= 3 else None
+    future_dates = pd.date_range(dates[-1], periods=HORIZON + 1, freq=freq)[1:] if freq else \
+        pd.DatetimeIndex([dates[-1] + dates.to_series().diff().median() * k for k in range(1, HORIZON + 1)])
+    step_med = dates.to_series().diff().median()
+    daily = step_med <= pd.Timedelta(days=1)
+    hourly = step_med < pd.Timedelta(days=1)  # 하루보다 짧은 간격: 시각(시)도 씀
+    print(f"날짜 {dates[0].date()} ~ {dates[-1].date()}, 미래 {future_dates[0].date()} ~ {future_dates[-1].date()}")
+else:
+    future_dates, daily, hourly = None, False, False
+    print("시간 열이 날짜가 아니라 달력 정보(요일·월) 없이 예측합니다")
+
+
+# 4. 영향 변수: 빈 값을 채우고 범주형은 원-핫(첫 범주 기준)으로
+for c in [c for c in EXOG if df[c].isna().all()]:  # 값 열이 있는 기간에 값이 하나도 없으면 뺌
+    print(f"영향 변수 '{c}'는 이 기간에 값이 없어 뺍니다")
+EXOG = [c for c in EXOG if df[c].notna().any()]
+LEVELS = {}  # 범주형 열의 범주 목록 (학습 데이터 기준) -- 미래 값도 같은 기준으로 원-핫
+
+
+def prepare_exog(frame):
+    out = pd.DataFrame(index=frame.index)
+    kinds = {}
+    for c in EXOG:
+        s = frame[c]
+        if pd.api.types.is_numeric_dtype(s) and s.nunique() > 2:
+            out[c] = s.astype(float).interpolate().bfill().ffill()
+            kinds[c] = "num"
+        elif pd.api.types.is_numeric_dtype(s) and set(s.dropna().unique()) <= {0, 1}:  # 0/1 열(휴일 등)은 그대로 한 열
+            out[c] = s.fillna(s.mode().iloc[0]).astype(float)
+            kinds[c] = "bin"
+        else:  # 범주형
+            s = s.astype(str).where(s.notna(), s.mode().astype(str).iloc[0])
+            kinds[c] = "cat"
+            LEVELS[c] = sorted(s.unique())
+            out[c] = s
+    return out, kinds
+
+
+raw_exog, KINDS = prepare_exog(df)
+
+
+def season_key(idx_dates, pos):
+    """미래 값을 가정할 때 묶는 기준: 일별 이하는 (월, 요일), 그보다 긴 간격은 월, 날짜가 없으면 계절 위치."""
+    if idx_dates is not None:
+        if hourly:
+            return list(zip(idx_dates.month, idx_dates.dayofweek, idx_dates.hour))
+        return list(zip(idx_dates.month, idx_dates.dayofweek)) if daily else list(idx_dates.month)
+    return [p % PERIOD if PERIOD > 1 else 0 for p in pos]
+
+
+def assume_future(hist, fut_len):
+    """미래의 영향 변수 값은 알 수 없으므로 '과거 같은 시기(월·요일)'의 평균(수치형)·최빈값(범주형)으로 가정."""
+    hk = season_key(dates, range(n))
+    fk = season_key(future_dates, range(n, n + fut_len))
+    out = {}
+    for c in EXOG:
+        s = pd.Series(hist[c].to_numpy(), index=pd.Index(hk, tupleize_cols=False))
+        g = s.groupby(level=0).mean() if KINDS[c] == "num" else s.groupby(level=0).agg(lambda v: v.mode().iloc[0])  # 0/1·범주는 가장 흔한 값
+        overall = s.mean() if KINDS[c] == "num" else s.mode().iloc[0]
+        out[c] = [g.get(k, overall) for k in fk]
+    return pd.DataFrame(out)
+
+
+future_raw = assume_future(raw_exog, HORIZON) if EXOG else pd.DataFrame(index=range(HORIZON))
+if EXOG:
+    print("미래 영향 변수 가정 (과거 같은 시기 평균·최빈값):")
+    print(future_raw.head(min(HORIZON, 7)).to_string())
+ASSUME = ("과거 같은 달·같은 요일·같은 시각" if hourly else "과거 같은 달·같은 요일" if daily else "과거 같은 달" if dates is not None else "과거 같은 계절 위치") + \
+    "의 평균(수치형)·가장 흔한 값(범주형·0/1)"
+
+
+def encode(frame, columns=None):
+    """범주형 열을 원-핫으로 (학습 때 만든 열 목록에 맞춤)."""
+    cats = [c for c in EXOG if KINDS[c] == "cat"]
+    frame = frame.copy()
+    for c in cats:  # 범주 목록을 학습 기준으로 고정해야 '첫 범주(기준)'가 미래에도 같음
+        frame[c] = pd.Categorical(frame[c].astype(str), categories=LEVELS[c])
+    X = pd.get_dummies(frame, columns=cats, drop_first=True, dtype=float) if cats else frame.astype(float)
+    return X.reindex(columns=columns, fill_value=0.0) if columns is not None else X
+
+
+X_all = encode(raw_exog) if EXOG else pd.DataFrame(index=range(n))
+X_future = encode(future_raw, list(X_all.columns)) if EXOG else pd.DataFrame(index=range(HORIZON))
+X_all = X_all.loc[:, X_all.std() > 0] if EXOG else X_all  # 한 값뿐인 열은 정보가 없어 뺌
+X_future = X_future.reindex(columns=X_all.columns, fill_value=0.0)
+EXOG_COLS = list(X_all.columns)
+print(f"영향 변수 {len(EXOG)}개 → 모형 입력 {len(EXOG_COLS)}열: {', '.join(EXOG_COLS) if EXOG_COLS else '(없음)'}")
+{% if m == "sarimax" %}
+
+
+# 5. 연간 주기(푸리에 항): 날짜만으로 계산되므로 미래 값도 정확히 앎
+def fourier(idx_dates):
+    doy = (idx_dates.dayofyear.to_numpy() - 1) / 365.25
+    return pd.DataFrame({f"{f}_{k}": fn(2 * np.pi * k * doy) for k in range(1, FOURIER + 1) for f, fn in (("연간sin", np.sin), ("연간cos", np.cos))})
+
+
+if YEARLY and dates is not None:
+    X_all = pd.concat([X_all.reset_index(drop=True), fourier(dates)], axis=1)
+    X_future = pd.concat([X_future.reset_index(drop=True), fourier(future_dates)], axis=1)
+elif YEARLY:
+    print("시간 열이 날짜가 아니라 연간 주기 항은 넣지 않습니다")
+XA = X_all.reset_index(drop=True).astype(float) if X_all.shape[1] else None  # 표로 넘겨 계수에 열 이름이 붙게
+XF = X_future.reset_index(drop=True).astype(float) if X_future.shape[1] else None
+COLS = list(X_all.columns)
+
+
+# 6. SARIMAX 적합: ARIMA + 영향 변수의 선형 효과 (최대우도, 칼만 필터)
+def fit(series, exog):
+    return SARIMAX(series, exog=exog, order=ORDER, seasonal_order=SEASONAL_ORDER + (PERIOD if any(SEASONAL_ORDER) else 0,),
+                   trend="c" if ORDER[1] + SEASONAL_ORDER[1] == 0 else "n").fit(disp=False, maxiter=200)
+
+
+print("[진행 20%] 모형 적합", flush=True)
+model = fit(z[:n_train], XA.iloc[:n_train] if XA is not None else None)
+print(model.summary())
+fc = model.get_forecast(N_TEST, exog=XA.iloc[n_train:] if XA is not None else None)
+pred_z, se_z = np.asarray(fc.predicted_mean), np.asarray(fc.se_mean)
+skip = ORDER[1] + SEASONAL_ORDER[1] * PERIOD  # 차분 때문에 첫 시점들의 잔차는 의미가 없어 뺌
+resid = np.asarray(model.resid)[skip:]
+fitdf = ORDER[0] + ORDER[2] + SEASONAL_ORDER[0] + SEASONAL_ORDER[2]
+{% else %}
+
+
+# 5. 피처 만들기: 몇 시점 전 값(시차) · 최근 평균 · 달력 · 영향 변수
+def calendar(d):
+    if d is None:
+        return {}
+    cal = {"dow": d.dayofweek, "month": d.month, "doy": d.dayofyear, "weekend": int(d.dayofweek >= 5)} if daily else \
+        {"month": d.month, "doy": d.dayofyear}
+    if hourly:
+        cal["hour"] = d.hour
+    return cal
+
+
+XKEY = {c: f"x{i}" for i, c in enumerate(EXOG_COLS)}  # 영향 변수는 내부 이름(x0, x1…)으로: 달력·시차 이름과 겹치지 않고, LightGBM이 못 받는 글자(쉼표 등)도 피함
+
+
+def row(hist, t, d, ex):
+    """t시점의 피처 (hist = t시점 이전까지의 값만 씀 -- 미래 정보를 쓰지 않음)."""
+    f = {f"lag{k}": hist[t - k] for k in LAGS}
+    for w in ROLLS:
+        f[f"mean{w}"] = float(np.mean(hist[t - w:t]))
+    f.update(calendar(d))
+    f.update({XKEY[k]: v for k, v in ex.items()})
+    return f
+
+
+START = max(LAGS + ROLLS)  # 앞부분은 시차 값이 없어 학습에서 뺌
+LABELS = {**{f"lag{k}": f"{k}시점 전 값" for k in LAGS}, **{f"mean{w}": f"최근 {w}시점 평균" for w in ROLLS},
+          "dow": "요일", "month": "월", "doy": "연중 일자", "weekend": "주말", "hour": "시각", **{v: k for k, v in XKEY.items()}}
+
+
+def design(series, upto):
+    rows = [row(series, t, dates[t] if dates is not None else None, X_all.iloc[t].to_dict()) for t in range(START, upto)]
+    return pd.DataFrame(rows), series[START:upto]
+
+
+def fit(series, upto):
+    Xd, yd = design(series, upto)
+    return LGBMRegressor(**PARAMS).fit(Xd, yd), list(Xd.columns)
+
+
+def recursive(model, cols, series, start, steps, date_list, exog_rows):
+    """한 시점씩 예측하고, 그 예측값을 다음 시점의 시차 피처로 다시 씀 (실제 미래처럼)."""
+    hist = list(series[:start])
+    out = []
+    for i in range(steps):
+        t = start + i
+        f = row(hist, t, date_list[i] if date_list is not None else None, exog_rows.iloc[i].to_dict())
+        v = float(model.predict(pd.DataFrame([f])[cols])[0])
+        hist.append(v)
+        out.append(v)
+    return np.array(out)
+
+
+print(f"시차 {LAGS}, 최근 평균 {ROLLS}{', 달력(요일·월·연중 일자)' if dates is not None else ''} 피처로 학습합니다")
+if n_train - START < 30:
+    raise SystemExit(f"시차 피처를 만들고 나면 학습 시점이 {n_train - START}개뿐입니다. 데이터를 늘리거나 검증 비율을 줄이세요.")
+print("[진행 20%] 모형 적합", flush=True)
+# 예측 구간의 폭: 학습 구간 끝부분을 한 번 더 떼어 같은 방식으로 예측해 본 오차로 정함 (경험적 95% 구간)
+n_in = max(5, min(N_TEST, (n_train - START) // 4))
+inner, cols_in = fit(z, n_train - n_in)
+inner_err = z[n_train - n_in:n_train] - recursive(inner, cols_in, z, n_train - n_in, n_in,
+                                                  dates[n_train - n_in:n_train] if dates is not None else None, X_all.iloc[n_train - n_in:n_train])
+Q95 = float(np.quantile(np.abs(inner_err), 0.95))
+model, cols = fit(z, n_train)
+pred_z = recursive(model, cols, z, n_train, N_TEST, dates[n_train:] if dates is not None else None, X_all.iloc[n_train:])
+se_z = np.full(N_TEST, Q95 / stats.norm.ppf(0.975))
+fitdf = 0
+{% endif %}
+
+# 7. 검증: 마지막 {{ hp.n_test }}시점을 예측해 실제 값과 비교 (원래 단위). 영향 변수는 검증 구간의 실제 값을 씀
+print("[진행 60%] 검증 구간 예측", flush=True)
+Z = stats.norm.ppf(0.975)  # 95% 예측 구간
+pred, lo, hi = back(pred_z), back(pred_z - Z * se_z), back(pred_z + Z * se_z)
+if LOG or (y >= 0).all():  # 수요는 음수가 될 수 없음
+    pred, lo, hi = np.maximum(pred, 0), np.maximum(lo, 0), np.maximum(hi, 0)
+truth = y[n_train:]
+err = truth - pred
+{% if m != "sarimax" %}
+# 잔차 자기상관은 '한 시점 앞' 오차로 봄 (실제 직전 값을 넣고 검증 구간을 예측) -- 여러 시점 이어 예측한 오차는 원래 서로 이어져 있음
+one = pd.DataFrame([row(z, t, dates[t] if dates is not None else None, X_all.iloc[t].to_dict()) for t in range(n_train, n)])[cols]
+resid = z[n_train:] - model.predict(one)
+{% endif %}
+# 비교 기준: 단순 예측 ({{ "한 주기 전 같은 시점 값" if seasonal else "마지막 값" }}을 그대로 씀)
+naive = np.array([y[n_train - PERIOD + (h % PERIOD)] for h in range(N_TEST)]) if PERIOD > 1 else np.full(N_TEST, y[n_train - 1])
+result_metrics = {"rmse": float(np.sqrt(np.mean(err ** 2))), "mae": float(np.mean(np.abs(err)))}
+if (truth > 0).all():
+    result_metrics["mape"] = float(np.mean(np.abs(err) / truth))
+if np.abs(truth).sum() > 0:  # WAPE: 전체 수요 대비 오차 합 (0이 있어도 계산되는 수요예측 표준 지표)
+    result_metrics["wape"] = float(np.abs(err).sum() / np.abs(truth).sum())
+result_metrics["naive_rmse"] = float(np.sqrt(np.mean((truth - naive) ** 2)))
+if result_metrics["naive_rmse"] > 0:
+    result_metrics["skill"] = 1 - result_metrics["rmse"] / result_metrics["naive_rmse"]
+{% if m == "sarimax" %}
+result_metrics["aic"] = float(model.aic)
+{% endif %}
+LAG = max(1, min(2 * PERIOD if PERIOD > 1 else 10, len(resid) // 5))
+if LAG > fitdf and np.var(resid) > 0:
+    result_metrics["ljung_box_p"] = float(acorr_ljungbox(resid, lags=[LAG], model_df=fitdf)["lb_pvalue"].iloc[0])
+print(pd.Series(result_metrics).round(4).to_string())
+
+# 8. 전체 데이터로 다시 학습해 미래 {{ hp.horizon }}시점 예측 (미래의 영향 변수는 가정값)
+print("[진행 80%] 전체 데이터로 미래 예측", flush=True)
+{% if m == "sarimax" %}
+final = fit(z, XA)
+ffc = final.get_forecast(HORIZON, exog=XF)
+fz, fse = np.asarray(ffc.predicted_mean), np.asarray(ffc.se_mean)
+names = []
+for k in final.model.param_names:
+    if k.startswith(("ar.S.L", "ma.S.L")):
+        names.append(("s" + k[:2]) + str(int(k.split("L")[1]) // PERIOD))
+    elif k.startswith(("ar.L", "ma.L")):
+        names.append(k[:2] + k.split("L")[1])
+    else:
+        names.append({"intercept": "intercept", "const": "intercept"}.get(k, k))
+ci = np.asarray(final.conf_int())
+coefficients = [{"term": t, "coef": float(c), "std_err": float(s), "p_value": float(p), "ci_low": float(a), "ci_high": float(b)}
+                for t, c, s, p, (a, b) in zip(names, final.params, final.bse, final.pvalues, ci) if t != "sigma2"]
+# 영향 변수 효과: 다른 조건이 같을 때 그 변수가 1 늘면(범주는 기준 범주 대비) 수요가 얼마나 달라지나
+effects = [{"term": c["term"], "coef": c["coef"], "p_value": c["p_value"], "ci_low": c["ci_low"], "ci_high": c["ci_high"],
+            "pct": float(np.expm1(c["coef"])) if LOG else None}
+           for c in coefficients if c["term"] in EXOG_COLS]
+feature_importance = []
+{% else %}
+final, fcols = fit(z, n)
+fz = recursive(final, fcols, z, n, HORIZON, future_dates, X_future.reset_index(drop=True))
+fq = float(np.quantile(np.abs(z[n_train:] - pred_z), 0.95)) if N_TEST >= 5 else Q95  # 미래 구간 폭: 검증 구간의 실제 오차
+fse = np.full(HORIZON, fq / Z)
+coefficients = []
+effects = []
+gain = pd.Series(final.booster_.feature_importance(importance_type="gain"), index=fcols)
+gain = gain / gain.sum() if gain.sum() > 0 else gain
+feature_importance = [{"feature": LABELS.get(k, k), "value": float(v)} for k, v in gain.sort_values(ascending=False).head(20).items()]
+print("피처 중요도(gain 비율):")
+print(pd.Series({f["feature"]: f["value"] for f in feature_importance}).round(4).to_string())
+{% endif %}
+future, future_lo, future_hi = back(fz), back(fz - Z * fse), back(fz + Z * fse)
+if LOG or (y >= 0).all():
+    future, future_lo, future_hi = np.maximum(future, 0), np.maximum(future_lo, 0), np.maximum(future_hi, 0)
+print(pd.DataFrame({"예측": future, "하한(95%)": future_lo, "상한(95%)": future_hi}).round(2).head(24).to_string())
+
+
+# 9. 그래프용 시간 축
+def fmt_dates(d):
+    monthly = (d.day == 1).all() and len(d) > 1 and pd.Series(d).diff().median() >= pd.Timedelta(days=28)
+    return list(d.strftime("%Y-%m-%d %H:%M" if (d.hour + d.minute).any() else "%Y-%m" if monthly else "%Y-%m-%d"))
+
+
+if dates is not None:
+    x, x_future = fmt_dates(dates), fmt_dates(future_dates)
+elif times is not None and pd.api.types.is_numeric_dtype(times):
+    t = times.astype(float).to_numpy()
+    step = float(np.median(np.diff(t))) if n > 1 else 1.0
+    x, x_future = [float(v) for v in t], [float(t[-1] + step * k) for k in range(1, HORIZON + 1)]
+else:
+    x, x_future = list(range(1, n + 1)), list(range(n + 1, n + HORIZON + 1))
+acf_vals = acf(resid, nlags=min(24 if PERIOD <= 12 else 2 * PERIOD, len(resid) - 1), fft=False)[1:] if np.var(resid) > 0 else []
+pacf_lags = min(24 if PERIOD <= 12 else 2 * PERIOD, len(resid) // 2 - 1)
+pacf_vals = pacf(resid, nlags=pacf_lags, method="ywm")[1:] if pacf_lags >= 1 and np.var(resid) > 0 else []
+decomp = None
+if PERIOD > 1 and n >= 2 * PERIOD + 1:
+    stl = STL(pd.Series(z), period=PERIOD, robust=True).fit()
+    decomp = {"trend": stl.trend.round(6).tolist(), "seasonal": stl.seasonal.round(6).tolist(), "resid": stl.resid.round(6).tolist(),
+              "log": bool(LOG), "strength_seasonal": float(max(0.0, 1 - np.var(stl.resid) / np.var(stl.seasonal + stl.resid)))}
+result = {
+    "task": "forecast",
+    "metrics": result_metrics,
+    "n_train": int(n_train),
+    "n_test": int(N_TEST),
+    "plots": {},
+    "coefficients": coefficients,
+    "feature_importance": feature_importance,
+    "forecast": {
+        "x": x, "y": [float(v) for v in y], "n_train": int(n_train), "period": PERIOD, "log": LOG,
+        "test_pred": pred.tolist(), "test_lo": lo.tolist(), "test_hi": hi.tolist(),
+        "x_future": x_future, "future": future.tolist(), "future_lo": future_lo.tolist(), "future_hi": future_hi.tolist(),
+        "resid_acf": [float(v) for v in acf_vals], "acf_bound": float(Z / np.sqrt(len(resid))),
+        "resid_pacf": [float(v) for v in pacf_vals], "decomp": decomp,
+        "interval": "{{ 'model' if m == 'sarimax' else 'empirical' }}",
+        "exog": {"features": list(EXOG), "columns": EXOG_COLS, "assumption": ASSUME if EXOG else None, "effects": effects},
+{% if m == "sarimax" %}
+        "order": list(ORDER), "seasonal_order": list(SEASONAL_ORDER),
+{% endif %}
+    },
+    "versions": {"python": sys.version.split()[0], "statsmodels": statsmodels.__version__, "pandas": pd.__version__{% if m != "sarimax" %}, "lightgbm": lightgbm.__version__{% endif %}},
+}
+print("[진행 95%] 결과 정리", flush=True)
+
+# 헤르메스 결과 저장 -- 헤르메스 앱에서 실행할 때만 동작합니다 (직접 실행 시 무시됨)
+if os.environ.get("HERMES_RESULT"):
+    with open(os.environ["HERMES_RESULT"], "w", encoding="utf-8") as f:
+        json.dump(result, f, ensure_ascii=False, default=float)

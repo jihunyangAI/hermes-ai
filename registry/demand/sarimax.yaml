@@ -1,0 +1,153 @@
+id: sarimax
+part: demand
+name: SARIMAX (영향 변수를 더한 ARIMA)
+order: 1
+tasks: [forecast]
+input_mode: timeseries
+exog: true  # 피처 = 영향 변수 (선택)
+r_support: false  # 1차는 Python만 (R forecast 패키지 대응은 2차)
+description: 계절 ARIMA에 날씨·휴일·가격 같은 영향 변수의 선형 효과와 연간 주기(사인·코사인 항)를 더해 수요를 예측합니다. 영향 변수마다 '수요를 얼마나 바꾸는지' 계수와 신뢰구간을 줍니다.
+template: demand
+max_rows: 3000
+hyperparameters:
+  - key: p
+    label: AR 차수 (p)
+    type: int
+    widget: slider
+    default: 1
+    min: 0
+    max: 3
+    step: 1
+    help: 직전 몇 개의 값을 쓸지입니다. 어제 수요가 오늘 수요와 비슷하면 1~2.
+    map: { python: "order[0]" }
+  - key: d
+    label: 차분 (d)
+    type: int
+    widget: slider
+    default: 1
+    min: 0
+    max: 1
+    step: 1
+    help: 수요가 해마다 늘거나 줄면(추세) 1, 일정한 수준을 오르내리면 0.
+    map: { python: "order[1]" }
+  - key: q
+    label: MA 차수 (q)
+    type: int
+    widget: slider
+    default: 1
+    min: 0
+    max: 3
+    step: 1
+    help: 직전 몇 개의 예측 오차를 쓸지입니다. 갑작스러운 충격이 며칠 이어지면 1~2.
+    map: { python: "order[2]" }
+  - key: season
+    label: 계절 주기
+    type: enum
+    options: [auto, none, "4", "7", "12", "24", "52"]
+    default: auto
+    help: "한 주기의 길이입니다 (일별 데이터 7 = 요일 주기, 월별 12). auto는 시간 열의 간격으로 정합니다."
+    map: { python: "seasonal_order[3]" }
+  - key: P
+    label: 계절 AR (P)
+    type: int
+    widget: slider
+    default: 1
+    min: 0
+    max: 1
+    step: 1
+    help: 한 주기 전(지난주 같은 요일) 값을 쓸지입니다.
+    map: { python: "seasonal_order[0]" }
+  - key: D
+    label: 계절 차분 (D)
+    type: int
+    widget: slider
+    default: 0
+    min: 0
+    max: 1
+    step: 1
+    help: 지난주 같은 요일과의 차이를 모형화할지입니다. 요일 모양이 매주 똑같이 반복되면 1.
+    map: { python: "seasonal_order[1]" }
+  - key: Q
+    label: 계절 MA (Q)
+    type: int
+    widget: slider
+    default: 1
+    min: 0
+    max: 1
+    step: 1
+    help: 한 주기 전의 예측 오차를 쓸지입니다.
+    map: { python: "seasonal_order[2]" }
+  - key: yearly
+    label: 연간 주기 (사인·코사인 항)
+    type: bool
+    default: true
+    help: 여름 성수기·겨울 비수기처럼 1년 주기를 매끈한 곡선으로 더합니다. 날짜로 계산하므로 미래 값도 정확합니다 (일별 데이터에서 계절 주기 365는 너무 길어 이 방법을 씀).
+    map: { python: "푸리에 항 (exog)" }
+  - key: fourier
+    label: 연간 곡선의 굴곡 수
+    type: int
+    widget: slider
+    default: 2
+    min: 1
+    max: 6
+    step: 1
+    help: 사인·코사인 쌍의 수입니다. 1이면 한 번 오르내리는 완만한 곡선, 클수록 봄·가을 두 봉우리 같은 복잡한 모양.
+    map: { python: "K" }
+  - key: log
+    label: 로그 변환 (log(1+값))
+    type: bool
+    default: false
+    help: 값이 커질수록 변동 폭도 커지면 켭니다. 0이 있어도 됩니다. 켜면 영향 변수 효과가 '몇 % 늘어나나'로 해석됩니다.
+    map: { python: np.log1p }
+  - key: horizon
+    label: 미래 예측 기간
+    type: int
+    widget: slider
+    default: 30
+    min: 1
+    max: 365
+    step: 1
+    help: 전체 데이터로 다시 학습한 뒤 마지막 시점 이후 몇 시점을 예측할지입니다. 미래의 영향 변수는 과거 같은 시기의 평균으로 가정합니다.
+    map: { python: get_forecast }
+references:
+  - { type: book, title: "Hyndman & Athanasopoulos, Forecasting: Principles and Practice (3판) — 10장 동적 회귀 모형", url: "https://otexts.com/fpp3/dynamic.html" }
+  - { type: doc, title: "statsmodels SARIMAX", url: "https://www.statsmodels.org/stable/generated/statsmodels.tsa.statespace.sarimax.SARIMAX.html" }
+  - { type: doc, title: "UCI Bike Sharing Dataset (Fanaee-T & Gama, 2013, CC BY 4.0)", url: "https://archive.ics.uci.edu/dataset/275/bike+sharing+dataset" }
+guide:
+  how: "'수요 = 영향 변수들의 선형 효과 + 연간 곡선 + (남은 부분을 계절 ARIMA로)'로 맞춥니다. 영향 변수로 설명되지 않은 흐름(관성·요일 패턴)은 ARIMA 항이 잡습니다. 계수는 최대우도(칼만 필터)로 추정합니다."
+  strengths:
+  - 영향 변수마다 효과 크기·신뢰구간·p값을 줘서 '비 오는 날 수요가 얼마나 주나'를 설명할 수 있습니다
+  - 예측 구간(불확실성)을 이론적으로 계산합니다
+  - 수백~수천 시점의 일별 데이터에 적당합니다
+  good_when:
+  - 날씨·휴일·가격처럼 수요를 움직이는 원인을 알고, 그 효과를 숫자로 알고 싶을 때
+  - 수요가 영향 변수와 대체로 직선 관계일 때
+  weaknesses:
+  - issue: 미래의 영향 변수(날씨 등)를 모르면 가정값으로 예측하므로, 실제 미래 예측은 검증 점수보다 덜 정확합니다
+    fix: 검증 점수는 '날씨를 알았을 때'의 정확도로 읽고, 날씨 예보처럼 미래 값을 아는 변수 위주로 쓰세요
+  - issue: 기온처럼 효과가 곡선(너무 덥거나 추우면 줄어듦)이면 직선 효과로는 못 잡습니다
+    fix: LightGBM 수요예측과 비교하거나, 기온 제곱 열을 만들어 넣으세요
+  - issue: 시점이 수천 개를 넘으면 적합이 느립니다
+    fix: 주 단위로 모으거나 LightGBM 수요예측을 쓰세요
+  tries:
+  - 영향 변수를 빼고(달력만) 실행해 검증 WAPE가 얼마나 나빠지는지 비교
+  - 같은 데이터로 LightGBM 수요예측과 검증 WAPE 비교
+  - 로그 변환을 켜고 영향 변수 효과를 '%'로 읽기
+  params:
+    p: { meaning: 직전 값 몇 개로 다음 값을 설명할지, up: 더 긴 관성을 반영, down: 단순한 모형 }
+    d: { meaning: 추세 제거를 위한 차분, up: 추세가 있다고 봄, down: 일정한 수준을 오르내린다고 봄 }
+    q: { meaning: 직전 예측 오차 몇 개를 쓸지, up: 충격의 여파를 더 길게 반영, down: 단순한 모형 }
+    season:
+      meaning: 계절 주기
+      options: { auto: 시간 열 간격으로 자동, none: 계절성 없음, "4": 분기, "7": 요일, "12": 월, "24": 시간, "52": 주 }
+    P: { meaning: 지난 주기 같은 위치 값의 영향, up: 요일 관성을 반영, down: 계절 AR 없음 }
+    D: { meaning: 계절 차분, up: 요일 모양이 매주 같다고 봄, down: 계절 차분 없음 }
+    Q: { meaning: 지난 주기 예측 오차의 영향, up: 계절 충격을 반영, down: 계절 MA 없음 }
+    yearly:
+      meaning: 연간 주기 항
+      options: { "True": 1년 주기 곡선을 더함, "False": 연간 주기 없음 }
+    fourier: { meaning: 연간 곡선의 굴곡 수, up: 더 복잡한 연간 모양 (과적합 위험), down: 완만한 곡선 }
+    log:
+      meaning: 로그 변환
+      options: { "True": "변동 폭이 값에 비례할 때, 효과를 % 로 해석", "False": 원래 단위로 모형화 }
+    horizon: { meaning: 미래 예측 시점 수, up: 더 먼 미래까지 (구간이 넓어짐), down: 가까운 미래만 }

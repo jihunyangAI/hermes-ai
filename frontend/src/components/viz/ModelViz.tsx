@@ -9,7 +9,7 @@ import { C, Empty, mean, normInv, pdpPick, sd } from './common'
 import { diagnosticCards } from './diagCards'
 import { explainCards } from './explainCards'
 import { ReportBar } from './ReportBar'
-import { forecastCards, reductionCards, selectionCards, survivalCards, unsupervisedCards } from './taskCards'
+import { exogEffectCard, forecastCards, reductionCards, selectionCards, survivalCards, unsupervisedCards } from './taskCards'
 
 // ---------------------------------------------------------------- 모델 결과 탭: 카드를 만들고 묶음(한눈에 / 진단 / 영향)으로 나눠 놓는다
 export function ModelViz({ exp, onNotify }: { exp: Experiment; onNotify: (m: string) => void }) {
@@ -20,6 +20,8 @@ export function ModelViz({ exp, onNotify }: { exp: Experiment; onNotify: (m: str
 
   if (r.selection) cards.push(...selectionCards(exp))
   if (r.forecast) cards.push(...forecastCards(exp))
+  const exogCard = r.forecast ? exogEffectCard(exp) : null
+  if (exogCard) cards.push(exogCard)
   if (r.survival) cards.push(...survivalCards(exp))
   if (pl.confusion_matrix) cards.push(<ConfusionCard key="cm" section="summary" exp={exp} />)
   if (pl.roc_curve) {
@@ -70,7 +72,7 @@ export function ModelViz({ exp, onNotify }: { exp: Experiment; onNotify: (m: str
     )
   }
   cards.push(...explainCards(exp)) // 심화 진단 (켰을 때만)
-  if (!r.survival && r.coefficients?.length && r.coefficients.every((c) => c.ci_low != null && c.ci_high != null)) {
+  if (!r.survival && !exogCard && r.coefficients?.length && r.coefficients.every((c) => c.ci_low != null && c.ci_high != null)) {
     const cs = r.coefficients.filter((c) => c.term !== 'const').slice(0, 25).reverse()
     const nSig = cs.filter((c) => c.p_value != null && c.p_value < 0.05).length
     cards.push(

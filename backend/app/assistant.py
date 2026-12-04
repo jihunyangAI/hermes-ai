@@ -78,8 +78,11 @@ SYSTEM_PROMPT = """너는 '헤르메스'다. 사용자의 PC에서 동작하는 
      '섞인 신호 분리(센서·뇌파)'는 ICA, '음수가 없는 데이터(구매액·단어 수)를 성향·토픽으로 나누기'는 NMF(둘 다 task=reduction).
      '피처가 너무 많다·어떤 피처가 중요한가·피처를 줄여도 성능이 유지되나'는 특성 선택(mutual_info·rfe·lasso_select·
      permutation_select: 지도학습처럼 target과 features를 쓰고, 피처를 고른 뒤 같은 기준 모델로 전체 피처와 비교)을 쓴다.
-     '앞으로의 값 예측·다음 달 매출·수요 예측'처럼 시간 순서로 쌓인 수치 하나를 예측하면 시계열(arima·holt_winters,
+     '앞으로의 값 예측·다음 달 매출'처럼 시간 순서로 쌓인 수치 하나를 예측하면 시계열(arima·holt_winters,
      input_mode=timeseries)을 쓴다: target에 예측할 수치 열, group에 시간 열(날짜·연도·월), features는 비운다.
+     일별 판매량·대여량·방문자 수처럼 날씨·휴일·가격의 영향을 받는 '수요'는 수요예측(sarimax·lgbm_demand)을 쓴다:
+     target·group은 같고, features에는 영향 변수(날씨·휴일·가격 등, 값 열·시간 열 제외)를 넣는다(비워도 됨).
+     효과를 계수로 설명해야 하면 sarimax, 곡선 효과·상호작용·많은 시점이면 lgbm_demand.
      계절성이 뚜렷하면 holt_winters, 해석 가능한 계수·차수 탐색이 필요하면 arima(auto: true)를 쓴다.
      '사건(사망·이탈·고장·해지)까지 걸린 시간'을 다루면 생존분석(kaplan_meier·cox, input_mode=survival)을 쓴다:
      target에 시간 열(일·개월·가동 시간), group에 사건 여부 열(1/0·참/거짓·'이탈/유지'처럼 두 값), features는
@@ -195,6 +198,14 @@ def _result_summary(result: dict | None) -> dict | None:
                             "future_change_pct": round(100 * (fut[-1] / fut[0] - 1), 1) if len(fut) > 1 and fut[0] else None,
                             "last_interval_width_over_rmse": round((fc["future_hi"][-1] - fc["future_lo"][-1]) / rmse, 2) if fut and rmse else None,
                             "resid_acf_outside_bound": sum(abs(v) > fc.get("acf_bound", 1) for v in fc.get("resid_acf") or [])}
+        ex = fc.get("exog") or {}
+        if ex.get("features"):  # 수요예측 영향 변수: 열 이름과 수치형·0/1 열의 효과만 (원-핫 항은 이름에 범주 값이 있어 뺌)
+            keep["forecast"]["exog_features"] = ex["features"]
+            keep["forecast"]["exog_effects"] = {e["term"]: {"coef": e["coef"], "p_value": e["p_value"], "pct": e.get("pct")}
+                                                for e in ex.get("effects") or [] if e["term"] in ex["features"]}
+    # 수요예측의 원-핫 항(weather_비 등)은 이름에 범주 값이 들어 있어 계수·중요도에서도 뺌
+    fx = (fc or {}).get("exog") or {}
+    onehot = set(fx.get("columns") or []) - set(fx.get("features") or [])
     sv = result.get("survival")
     if sv:  # 생존분석: 그룹별 요약 수치만 (곡선 점은 보내지 않음). 5행 미만 그룹은 이름(범주 값)과 함께 뺌
         big = [g for g in sv.get("groups") or [] if g.get("n", 0) >= 5]
@@ -205,9 +216,9 @@ def _result_summary(result: dict | None) -> dict | None:
     if scan:
         keep["k_scan"] = scan
     if result.get("feature_importance"):
-        keep["feature_importance_top15"] = result["feature_importance"][:15]
+        keep["feature_importance_top15"] = [f for f in result["feature_importance"] if f["feature"] not in onehot][:15]
     if result.get("coefficients"):  # 범주 더미 항은 이름에 범주 값이 들어 있어, 5행 미만 범주는 뺌
-        keep["coefficients"] = [c for c in result["coefficients"] if (c.get("n_level") is None or c["n_level"] >= 5)][:40]
+        keep["coefficients"] = [c for c in result["coefficients"] if (c.get("n_level") is None or c["n_level"] >= 5) and c["term"] not in onehot][:40]
     cm = (result.get("plots") or {}).get("confusion_matrix")
     if cm and len(cm["labels"]) <= 10:
         keep["confusion_matrix_test"] = cm
@@ -312,7 +323,8 @@ def _scenario(a: dict, dataset_id: str | None, columns: list[str], current: dict
         a = {**a, "group": next((c for c in columns if re.fullmatch(r"(?i)(date|time|datetime|timestamp|day|week|month|quarter|year|hour|ds|날짜|일자|시간|연도|월)", c)), None)}
     unsupervised = algo.get("input_mode") == "unsupervised"
     raw_feats = a.get("features") if isinstance(a.get("features"), list) else []
-    feats = [] if algo.get("input_mode") in ("group", "timeseries") else [f for f in raw_feats if isinstance(f, str) and f in columns]
+    feats = [] if algo.get("input_mode") == "group" or (algo.get("input_mode") == "timeseries" and not algo.get("exog")) \
+        else [f for f in raw_feats if isinstance(f, str) and f in columns]
     payload = {"dataset_id": dataset_id, "algorithm_id": algo["id"], "target": a.get("target") or ("" if unsupervised else None),
                "features": list(dict.fromkeys(feats)), "group": a.get("group") if group_mode else None,
                "hyperparams": hp_in, "cv_folds": a.get("cv_folds") or 0,
