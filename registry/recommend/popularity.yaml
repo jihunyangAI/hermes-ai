@@ -4,7 +4,6 @@ name: 인기 기반 추천 (기준선)
 order: 1
 tasks: [recommend]
 input_mode: recommend
-r_support: false  # 1차는 Python만
 description: 모든 사용자에게 '가장 많은 사람이 산 상품'을 같은 순서로 추천합니다. 개인화는 없지만 의외로 강해서, 다른 추천 모델이 이것보다 나은지 보는 기준선입니다.
 template: recommend
 max_rows: 1000000
@@ -18,7 +17,7 @@ hyperparameters:
     max: 50
     step: 1
     help: 사용자마다 몇 개를 추천할지입니다. 지표(정밀도·재현율·NDCG@K)도 상위 K개로 계산합니다.
-    map: { python: K }
+    map: { python: K, r: K }
 references:
   - { type: paper, title: "Cremonesi, Koren & Turrin (2010), Performance of recommender algorithms on top-N recommendation tasks", url: "https://doi.org/10.1145/1864708.1864721" }
   - { type: book, title: "Aggarwal (2016), Recommender Systems: The Textbook — 7장 평가", url: "https://doi.org/10.1007/978-3-319-29659-3" }

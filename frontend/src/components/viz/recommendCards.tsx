@@ -116,7 +116,9 @@ function SimilarCard({ exp }: { exp: Experiment; section: string }) {
   const sim = exp.result!.recommend!.similar!
   return (
     <ChartCard ask={false} exportable={false} name="비슷한_상품" title="많이 팔린 상품과 가장 비슷한 상품"
-      help="유사도 = 두 상품을 함께 산 사용자 수 ÷ 각 상품 구매자 수의 기하평균 (코사인 유사도, 0~1). 이 상품을 산 사용자에게 오른쪽 상품들이 추천됩니다 — '함께 보면 좋은 상품' 목록으로도 쓸 수 있습니다.">
+      help={exp.algorithm_id === 'content_based'
+        ? "유사도 = 두 상품 이름의 단어(TF-IDF) 코사인 유사도 (0~1, 드문 단어가 겹칠수록 큼). 구매 기록이 아니라 이름만 보므로 같은 시리즈·같은 색 상품이 주로 나옵니다. 이 상품을 산 사용자에게 오른쪽 상품들이 추천됩니다."
+        : "유사도 = 두 상품을 함께 산 사용자 수 ÷ 각 상품 구매자 수의 기하평균 (코사인 유사도, 0~1). 이 상품을 산 사용자에게 오른쪽 상품들이 추천됩니다 — '함께 보면 좋은 상품' 목록으로도 쓸 수 있습니다."}>
       <div className="tbl-wrap">
         <table className="tbl">
           <thead><tr><th>많이 팔린 상품</th><th>비슷한 상품 (유사도)</th></tr></thead>

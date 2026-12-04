@@ -119,8 +119,8 @@ function Summary({ exp, onNotify, onDataset, onSelectFeatures }: { exp: Experime
             <div className="m-value">{fmt(v)}</div>
           </div>
         ))}
-        {r.n_train !== undefined && <div className="metric alt"><div className="m-label">{r.forecast ? '학습 / 검증 (시점)' : r.recommend ? '학습 / 숨긴 기록' : '학습 / 테스트'}</div><div className="m-value small">{r.n_train} / {r.n_test}</div></div>}
-        {r.n_rows !== undefined && !r.survival && !r.recommend && <div className="metric alt"><div className="m-label">사용한 행 · 열</div><div className="m-value small">{r.n_rows.toLocaleString()} · {r.n_encoded}</div></div>}
+        {r.n_train !== undefined && <div className="metric alt"><div className="m-label">{r.forecast ? '학습 / 검증 (시점)' : r.recommend ? '학습 / 숨긴 기록' : r.rating ? '학습 / 숨긴 평점' : '학습 / 테스트'}</div><div className="m-value small">{r.n_train} / {r.n_test}</div></div>}
+        {r.n_rows !== undefined && !r.survival && !r.recommend && !r.rating && <div className="metric alt"><div className="m-label">사용한 행 · 열</div><div className="m-value small">{r.n_rows.toLocaleString()} · {r.n_encoded}</div></div>}
       </div>
 
       {isUnsupervised(r.task) && <Unsupervised exp={exp} r={r} onNotify={onNotify} onDataset={onDataset} />}

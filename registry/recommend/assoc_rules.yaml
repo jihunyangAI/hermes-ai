@@ -4,7 +4,6 @@ name: 연관 규칙 (장바구니 분석)
 order: 4
 tasks: [recommend]
 input_mode: recommend
-r_support: false  # 1차는 Python만
 description: "'빵을 담으면 우유도 담는다'처럼 함께 담기는 상품 규칙을 지지도·신뢰도·향상도로 찾고, 사용자가 산 상품에서 출발하는 규칙으로 추천합니다. 결과를 설명하기 가장 쉬운 방법입니다."
 template: recommend
 max_rows: 1000000
@@ -18,7 +17,7 @@ hyperparameters:
     max: 50
     step: 1
     help: 사용자마다 몇 개를 추천할지입니다. 지표(정밀도·재현율·NDCG@K)도 상위 K개로 계산합니다.
-    map: { python: K }
+    map: { python: K, r: K }
   - key: min_support
     label: 최소 지지도
     type: float
@@ -28,7 +27,7 @@ hyperparameters:
     max: 0.2
     step: 0.001
     help: 두 상품이 함께 담긴 장바구니가 전체의 몇 % 이상이어야 규칙으로 볼지입니다. 낮추면 드문 규칙까지 찾습니다.
-    map: { python: MIN_SUPPORT }
+    map: { python: MIN_SUPPORT, r: MIN_SUPPORT }
   - key: min_confidence
     label: 최소 신뢰도
     type: float
@@ -38,7 +37,7 @@ hyperparameters:
     max: 0.9
     step: 0.01
     help: A를 담은 장바구니 중 B도 담은 비율의 최솟값입니다.
-    map: { python: MIN_CONF }
+    map: { python: MIN_CONF, r: MIN_CONF }
 references:
   - { type: paper, title: "Agrawal, Imieliński & Swami (1993), Mining association rules between sets of items in large databases", url: "https://doi.org/10.1145/170035.170072" }
   - { type: book, title: "Tan, Steinbach & Kumar, Introduction to Data Mining — 5장 연관 분석", url: "https://www-users.cse.umn.edu/~kumar001/dmbook/index.php" }

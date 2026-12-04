@@ -9,7 +9,7 @@ const SELECT_ALGOS = ['mutual_info', 'rfe', 'lasso_select', 'permutation_select'
 /** 낮을수록 좋은 지표 */
 const LOWER_BETTER = new Set(['rmse', 'mae', 'mape', 'wape', 'naive_rmse', 'rmse_all', 'davies_bouldin', 'inertia', 'bic', 'aic', 'p_value', 'kl_divergence', 'noise_ratio', 'relative_error', 'rmsr', 'bartlett_p', 'lr_p_value'])
 /** 좋고 나쁨이 없는 지표 (개수·크기) — 비교 대상 지표 목록에서 뺌 */
-const NEUTRAL = new Set(['n_clusters', 'n_anomalies', 'anomaly_rate', 'n', 'n_events', 'n_components', 'n_selected', 'n_features', 'components_for_80', 't', 'df', 'F', 'df_num', 'df_denom', 'U', 'median_survival', 'logrank_chi2', 'lr_chi2', 'n_users', 'n_items', 'n_eval_users', 'density', 'n_rules'])
+const NEUTRAL = new Set(['n_clusters', 'n_anomalies', 'anomaly_rate', 'n', 'n_events', 'n_components', 'n_selected', 'n_features', 'components_for_80', 't', 'df', 'F', 'df_num', 'df_denom', 'U', 'median_survival', 'logrank_chi2', 'lr_chi2', 'n_users', 'n_items', 'n_eval_users', 'density', 'n_rules', 'n_test_ratings'])
 
 export function CompareViz({ history, target, task: curTask, algoName, onPick, current }: {
   history: ExperimentSummary[]; target: string; task: Task; algoName: (id: string) => string; onPick: (id: number) => void; current?: number
@@ -18,8 +18,10 @@ export function CompareViz({ history, target, task: curTask, algoName, onPick, c
   const rows = useMemo(() => {
     // 지도학습은 같은 타겟끼리, 비지도학습은 같은 과제(군집/이상치)끼리 비교
     const ok = history.filter((h) => h.status === 'success' && h.metrics && !SELECT_ALGOS.includes(h.algorithm_id) && (unsup ? h.task === curTask : h.target === target))
-    const task = unsup ? curTask : ok.find((h) => h.id === current)?.task ?? ok[0]?.task
-    return ok.filter((h) => h.task === task).slice(0, 30).reverse()
+    const ref = unsup ? undefined : ok.find((h) => h.id === current) ?? ok[0]
+    const task = unsup ? curTask : ref?.task
+    const rating = (h: ExperimentSummary) => h.task === 'recommend' && h.metrics?.rmse != null // 추천 안에서도 평점 예측(RMSE)과 상위 K 추천(NDCG)은 따로 비교
+    return ok.filter((h) => h.task === task && (!ref || rating(h) === rating(ref))).slice(0, 30).reverse()
   }, [history, target, current, unsup, curTask])
   const task = rows[rows.length - 1]?.task
   // 표에는 모든 지표, 그래프·선택 상자에는 좋고 나쁨이 있는 지표만 (없으면 개수형 지표라도 그림)

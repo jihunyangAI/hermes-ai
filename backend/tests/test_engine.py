@@ -88,7 +88,7 @@ def test_health_and_registry():
     assert client.get("/api/health").json()["status"] == "ok"
     parts = client.get("/api/registry").json()["parts"]
     assert {p["id"] for p in parts} == {"statistics", "machine_learning", "neural_network", "unsupervised", "reduction", "feature", "timeseries", "demand", "recommend", "survival"}
-    assert sum(len(p["algorithms"]) for p in parts) == 43
+    assert sum(len(p["algorithms"]) for p in parts) == 46
 
 
 def test_profile_titanic():
@@ -2045,7 +2045,7 @@ def test_demand_future_categories_and_privacy(tmp_path):
 
 
 
-@pytest.mark.parametrize("algo", ["popularity", "item_cf", "als", "assoc_rules"])
+@pytest.mark.parametrize("algo", ["popularity", "item_cf", "als", "assoc_rules", "content_based"])
 def test_recommend(algo):
     """온라인 쇼핑몰 예제: 마지막 구매를 숨기고 맞히기. 개인화 모델은 인기 기반보다 나아야 하고, 상품명·고객 ID는 LLM 요약에 없어야 한다."""
     from app import assistant
@@ -2068,7 +2068,7 @@ def test_recommend(algo):
         assert rc["curve"]["baseline_ndcg"]
     if algo == "assoc_rules":
         assert rc["rules"] and all(x["lift"] > 1 and x["confidence"] >= 0.1 for x in rc["rules"]) and rc["rule_users"] > 0
-    if algo == "item_cf":
+    if algo in ("item_cf", "content_based"):
         assert rc["similar"] and rc["similar"][0]["neighbors"]
     assert "NDCG" in exp["hermes"]["headline"] and exp["hermes"]["results"]
     summary = json.dumps(assistant._result_summary(r), ensure_ascii=False)
@@ -2081,7 +2081,7 @@ def test_recommend_validation():
     ds = _load("online_retail")
     base = {"dataset_id": ds, "algorithm_id": "item_cf", "target": "item", "group": "customer_id", "features": ["invoice_date"]}
     r = client.post("/api/experiments/preview", json=base).json()
-    assert "TIME = FEATURES[0]" in r["code"]["python"] and "다음 단계" in r["code"]["r"]
+    assert "TIME = FEATURES[0]" in r["code"]["python"] and "library(Matrix)" in r["code"]["r"]
     r = client.post("/api/experiments/preview", json={**base, "features": []}).json()
     assert any("무작위" in w for w in r["warnings"])
     for bad, msg in (({"group": "item"}, "사용자 열"), ({"features": ["invoice_date", "quantity"]}, "하나만")):
@@ -2090,3 +2090,78 @@ def test_recommend_validation():
     # 시간 열이 날짜가 아니면 거부
     r = client.post("/api/experiments/preview", json={**base, "features": ["item"], "target": "quantity"})
     assert r.status_code == 400
+    # 콘텐츠 기반은 상품 열이 글이어야 함 (숫자 ID 거부)
+    r = client.post("/api/experiments/preview", json={**base, "algorithm_id": "content_based", "target": "quantity"})
+    assert r.status_code == 400 and "글" in r.json()["detail"], r.text
+    # 평점 예측: 평점 열은 하나, 수치형
+    rb = {**base, "algorithm_id": "bias_baseline"}
+    for bad in ([], ["invoice_date"], ["quantity", "unit_price"]):
+        r = client.post("/api/experiments/preview", json={**rb, "features": bad})
+        assert r.status_code == 400 and "평점 열" in r.json()["detail"], r.text
+
+
+@pytest.mark.skipif(RSCRIPT is None, reason="R 없음")
+@pytest.mark.parametrize("ex,target,group,feats,algo", [
+    ("online_retail", "item", "customer_id", ["invoice_date"], "item_cf"),
+    ("online_retail", "item", "customer_id", [], "content_based"),
+    ("online_retail", "item", "customer_id", ["invoice_date"], "als"),
+    ("online_retail", "item", "customer_id", [], "assoc_rules"),
+    ("restaurant_ratings", "restaurant", "user_id", ["rating"], "bias_baseline"),
+    ("restaurant_ratings", "restaurant", "user_id", ["rating"], "svd_rating"),
+])
+def test_recommend_r_parity(ex, target, group, feats, algo):
+    """추천·평점 예측의 R 코드는 같은 숨긴 기록으로 Python과 소수 여러 자리까지 같아야 한다."""
+    ds = _load(ex)
+    exp = client.post("/api/experiments", json={"dataset_id": ds, "algorithm_id": algo, "target": target, "group": group,
+                                                "features": feats, "hyperparams": {}, "test_size": 0.2, "seed": 42}).json()
+    assert exp["status"] == "success", exp.get("error", "") + exp.get("log", "")[-2000:]
+    rr = client.post(f"/api/experiments/{exp['id']}/r").json()
+    assert rr["status"] == "success", rr["error"] + rr["log"][-3000:]
+    cmp_ = rr["comparison"]
+    assert cmp_["same_split"] and cmp_["verdict"]["level"] == "match", cmp_["metrics"]
+
+
+def test_rating_prediction():
+    """식당 평점 예제: 숨긴 평점의 RMSE가 전체 평균 예측보다 낮아야 하고, 식당 이름·사용자 ID는 LLM 요약에 없어야 한다."""
+    from app import assistant
+    ds = _load("restaurant_ratings")
+    for algo in ("bias_baseline", "svd_rating"):
+        exp = client.post("/api/experiments", json={"dataset_id": ds, "algorithm_id": algo, "target": "restaurant", "group": "user_id",
+                                                    "features": ["rating"], "hyperparams": {}, "test_size": 0.2, "seed": 42}).json()
+        assert exp["status"] == "success", exp.get("error", "") + exp.get("log", "")[-2000:]
+        r, m = exp["result"], exp["result"]["metrics"]
+        assert m["n_test_ratings"] == 232 and m["rmse"] < r["baseline"]["rmse"] and m["skill"] > 0.1, m
+        rt = r["rating"]
+        assert rt["scale"] == [0, 2] and rt["levels"] == [0, 1, 2] and len(rt["test_pred"]) == 232
+        assert all(0 <= p <= 2 for p in rt["test_pred"])
+        ex = rt["examples"][0]
+        rated = {h["item"] for h in ex["history"]}
+        assert ex["recs"] and not rated & {x["item"] for x in ex["recs"]}  # 이미 평점을 준 식당은 추천하지 않음
+        assert "RMSE" in exp["hermes"]["headline"] and exp["hermes"]["results"]
+        summary = json.dumps(assistant._result_summary(r), ensure_ascii=False)
+        names = {ex["user"]} | rated | {x["item"] for x in ex["recs"]} | {x["item"] for x in rt["item_bias"]}
+        assert not [n for n in names if n in summary], "식당 이름·사용자 ID가 LLM 요약에 들어감"
+        assert "user_bias_sd" in summary
+
+
+@pytest.mark.skipif(RSCRIPT is None, reason="R 없음")
+def test_recommend_r_parity_odd_data():
+    """날짜가 ISO 'T' 형식 + 해석 안 되는 값 1개, 평점이 중복된 데이터에서도 R이 Python과 같아야 한다."""
+    import pandas as pd
+    ex = Path(__file__).resolve().parents[2] / "examples"
+    df = pd.read_csv(ex / "online_retail.csv")
+    df["invoice_date"] = pd.to_datetime(df["invoice_date"]).dt.strftime("%Y-%m-%dT%H:%M:%S")
+    df.loc[5, "invoice_date"] = "not a date"
+    rt = pd.read_csv(ex / "restaurant_ratings.csv")
+    dup = rt.head(40).assign(rating=lambda x: 2 - x["rating"])  # 같은 사용자·식당에 다른 평점
+    rt = pd.concat([rt, dup], ignore_index=True)
+    for frame, name, target, group, feats, algo in ((df, "odd_retail.csv", "item", "customer_id", ["invoice_date"], "assoc_rules"),
+                                                    (rt, "dup_ratings.csv", "restaurant", "user_id", ["rating"], "svd_rating")):
+        ds = _upload_df(frame, name)
+        exp = client.post("/api/experiments", json={"dataset_id": ds, "algorithm_id": algo, "target": target, "group": group,
+                                                    "features": feats, "hyperparams": {}, "test_size": 0.2, "seed": 42}).json()
+        assert exp["status"] == "success", exp.get("error", "") + exp.get("log", "")[-2000:]
+        rr = client.post(f"/api/experiments/{exp['id']}/r").json()
+        assert rr["status"] == "success", rr["error"] + rr["log"][-3000:]
+        assert rr["comparison"]["same_split"] and rr["comparison"]["verdict"]["level"] == "match", rr["comparison"]["metrics"]
+    assert "중복 평점" in exp["log"]

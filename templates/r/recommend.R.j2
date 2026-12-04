@@ -1,0 +1,225 @@
+{% set m = algo.id %}
+{% include "r/_header.j2" %}
+library(Matrix)
+K <- {{ hp.k }}  # 추천 목록 길이 (사용자마다 상위 K개 추천)
+SEED <- {{ seed }}
+TEST_SIZE <- {{ test_size }}  # 시간 열이 없을 때 사용자마다 검증용으로 숨길 상품 비율
+{% if m == "item_cf" %}
+NEIGHBORS <- {{ hp.neighbors }}  # 상품마다 남길 가장 비슷한 상품 수
+{% elif m == "als" %}
+FACTORS <- {{ hp.factors }}  # 숨은 취향 축의 개수
+REG <- {{ hp.reg }}  # 규제 (클수록 단순한 모형)
+ALPHA <- {{ hp.alpha }}  # 구매 횟수를 확신도로 바꾸는 가중치 (확신도 = 1 + ALPHA × 횟수)
+ITERS <- {{ hp.iterations }}  # 사용자·상품 축을 번갈아 푸는 횟수
+{% elif m == "content_based" %}
+NGRAM <- {{ hp.ngram }}  # 상품명을 단어 몇 개 묶음까지 볼지 (1 = 단어, 2 = 단어 + 두 단어 묶음)
+{% elif m == "assoc_rules" %}
+MIN_SUPPORT <- {{ hp.min_support }}  # 규칙에 든 두 상품이 함께 담긴 장바구니 비율의 최솟값
+MIN_CONF <- {{ hp.min_confidence }}  # 신뢰도 최솟값: A를 담은 장바구니 중 B도 담은 비율
+{% endif %}
+
+{% include "r/_load.j2" %}
+USER <- {{ group|r }}  # 사용자 열
+ITEM <- TARGET  # 상품(아이템) 열
+TIME <- if (length(FEATURES)) FEATURES[1] else NULL  # 시간 열 (있으면 사용자마다 마지막 구매를 숨겨 맞히는지 봄)
+
+# 2. 상호작용 기록: '누가 무엇을 샀나(봤나)'만 씀 -- 평점·수량 대신 '한 적 있음'을 쓰는 암묵적 피드백
+d <- df[complete.cases(df[c(USER, ITEM, TIME)]), c(USER, ITEM, TIME), drop = FALSE]
+as_id <- function(x) if (is.numeric(x)) format(x, scientific = FALSE, trim = TRUE, digits = 15) else as.character(x)
+d[[USER]] <- as_id(d[[USER]])
+d[[ITEM]] <- as_id(d[[ITEM]])
+if (!is.null(TIME)) {
+  parse_time <- function(x) {  # 값마다 가장 자세한 형식부터 시도 (글자를 남김없이 읽은 형식만 인정)
+    x <- trimws(as.character(x)); out <- rep(NA_real_, length(x))
+    for (f in c("%Y-%m-%dT%H:%M:%OS", "%Y-%m-%d %H:%M:%OS", "%Y/%m/%d %H:%M:%OS", "%Y-%m-%dT%H:%M", "%Y-%m-%d %H:%M", "%Y/%m/%d %H:%M",
+                "%Y-%m-%d", "%Y/%m/%d", "%m/%d/%Y %H:%M:%OS", "%m/%d/%Y %H:%M", "%m/%d/%Y", "%d.%m.%Y %H:%M", "%d.%m.%Y")) {
+      todo <- is.na(out)
+      if (!any(todo)) break
+      p <- strptime(x[todo], f, tz = "UTC")
+      ok <- !is.na(p) & p$year >= -900 & nchar(format(p, f)) >= nchar(sub("\\.\\d+$", "", x[todo]))
+      out[which(todo)[ok]] <- as.numeric(p[ok])
+    }
+    out
+  }
+  d$.t <- if (is.numeric(d[[TIME]])) d[[TIME]] else parse_time(d[[TIME]])
+  # 헤르메스 앱에서는 Python이 읽은 시간 값을 그대로 씀 (날짜 형식 해석 차이로 장바구니가 갈리지 않게)
+  tf <- file.path(dirname(Sys.getenv("HERMES_TEST_ROWS")), "rec_times.csv")
+  if (nzchar(Sys.getenv("HERMES_TEST_ROWS")) && file.exists(tf)) {
+    tt <- read.csv(tf)
+    d$.t <- tt$t[match(rownames(d), as.character(tt$row))]
+  }
+  d <- d[!is.na(d$.t), ]
+  d$.basket <- paste(d[[USER]], d$.t, sep = "\x1f")  # 장바구니 = 같은 사용자 · 같은 시점
+} else {
+  d$.basket <- d[[USER]]  # 시간이 없으면 사용자의 전체 기록을 장바구니 하나로 봄
+}
+cat("상호작용", nrow(d), "건 · 사용자", length(unique(d[[USER]])), "명 · 상품", length(unique(d[[ITEM]])), "개\n")
+
+# 3. 검증 나누기: 사용자마다 나중 구매를 숨김
+if (!is.null(TIME)) {
+  last <- ave(d$.t, d[[USER]], FUN = max)
+  n_times <- ave(d$.t, d[[USER]], FUN = function(v) length(unique(v)))
+  test_mask <- d$.t == last & n_times >= 2  # 구매 시점이 두 번 이상인 사용자의 마지막 장바구니
+} else {
+  set.seed(SEED)  # (R 난수는 Python과 달라, 직접 실행하면 숨기는 상품이 Python과 다름)
+  pairs <- unique(d[c(USER, ITEM)])
+  pairs$.r <- runif(nrow(pairs))
+  size <- ave(pairs$.r, pairs[[USER]], FUN = length)
+  rk <- ave(pairs$.r, pairs[[USER]], FUN = function(v) rank(v, ties.method = "first"))
+  hide <- pairs[size >= 5 & rk <= pmax(1, round(TEST_SIZE * size)), ]
+  test_mask <- paste(d[[USER]], d[[ITEM]], sep = "\x1f") %in% paste(hide[[USER]], hide[[ITEM]], sep = "\x1f")
+}
+# 헤르메스 앱의 [R로 실행해 비교]에서는 Python과 같은 숨긴 행을 쓴다 (직접 실행 시 무시됨)
+if (nzchar(Sys.getenv("HERMES_TEST_ROWS"))) test_mask <- rownames(d) %in% readLines(Sys.getenv("HERMES_TEST_ROWS"))
+train <- d[!test_mask, ]
+test <- d[test_mask, ]
+cat("[진행 20%] 검증 분할: 학습", nrow(train), "건 / 숨김", nrow(test), "건\n"); flush.console()
+
+users <- sort(unique(train[[USER]]), method = "radix")  # 문자 코드 순 (Python과 같은 순서)
+items <- sort(unique(train[[ITEM]]), method = "radix")
+n_users <- length(users); n_items <- length(items)
+Rm <- sparseMatrix(i = match(train[[USER]], users), j = match(train[[ITEM]], items), x = 1,
+                   dims = c(n_users, n_items))  # 같은 칸은 더해짐 = 사용자가 그 상품을 산 횟수(행 수)
+B <- Rm; B@x[] <- 1  # 산 적 있음(0/1)
+popularity <- colSums(B)
+
+# 정답: 숨긴 상품 중 학습 기간에 그 사용자가 사 본 적 없는 새 상품
+seen <- split(train[[ITEM]], train[[USER]])
+hidden <- split(test[[ITEM]], test[[USER]])
+truth <- list()
+for (u in sort(names(hidden), method = "radix")) {
+  new <- setdiff(unique(hidden[[u]]), seen[[u]])
+  if (u %in% users && length(new)) truth[[u]] <- new
+}
+eval_users <- sort(match(names(truth), users))
+if (length(eval_users) < 10) stop("검증할 사용자가 ", length(eval_users), "명뿐입니다. 10명 이상 필요합니다.")
+if (n_items <= K) stop("학습 기간의 상품이 ", n_items, "개뿐이라 ", K, "개를 추천할 수 없습니다.")
+cat("학습: 사용자", n_users, "명 × 상품", n_items, "개 · 검증 사용자", length(eval_users), "명\n")
+cat("[진행 30%] 모형 학습\n"); flush.console()
+
+pop_score <- popularity / max(max(popularity), 1)
+pop_rows <- function(rows) matrix(pop_score, nrow = length(rows), ncol = n_items, byrow = TRUE)
+{% if m == "popularity" %}
+
+# 4. 인기 기반: 모두에게 '가장 많은 사람이 산 상품'을 같은 순서로 추천 (개인화 없음 -- 다른 모델의 기준선)
+score <- pop_rows
+{% elif m == "item_cf" %}
+
+# 4. 아이템 기반 협업 필터링: 같은 사람들이 함께 산 상품일수록 비슷함 (코사인 유사도)
+nrm <- sqrt(popularity); nrm[nrm == 0] <- 1
+S <- as.matrix(crossprod(B)) / outer(nrm, nrm)
+diag(S) <- 0
+if (NEIGHBORS < n_items) {  # 상품마다 가장 비슷한 NEIGHBORS개만 남김
+  cut <- apply(S, 2, function(col) sort(col, decreasing = TRUE)[NEIGHBORS])
+  S[sweep(S, 2, cut, "<")] <- 0
+}
+score <- function(rows) as.matrix(B[rows, , drop = FALSE] %*% S)
+{% elif m == "als" %}
+
+# 4. 행렬 분해 (암묵적 피드백 ALS, Hu·Koren·Volinsky 2008)
+# 시작값: 난수 대신 정해진 작은 값 (황금비 수열) -- Python과 같은 시작점
+Y <- matrix(0.01 * (((seq_len(n_items * FACTORS)) * 0.6180339887498949) %% 1 - 0.5), nrow = n_items, ncol = FACTORS, byrow = TRUE)
+solve_side <- function(M, fixed) {  # M: 열마다 한 사용자(또는 상품)의 기록 (열 압축 희소행렬)
+  out <- matrix(0, ncol(M), FACTORS)
+  G <- crossprod(fixed) + REG * diag(FACTORS)
+  for (r in seq_len(ncol(M))) {
+    lo <- M@p[r]; hi <- M@p[r + 1]
+    if (lo == hi) next
+    idx <- M@i[(lo + 1):hi] + 1; cf <- 1 + ALPHA * M@x[(lo + 1):hi]
+    F <- fixed[idx, , drop = FALSE]
+    out[r, ] <- solve(G + crossprod(F * (cf - 1), F), crossprod(F, cf))
+  }
+  out
+}
+Ut <- t(Rm)  # 상품 × 사용자: 열 = 사용자
+for (it in seq_len(ITERS)) {
+  X <- solve_side(Ut, Y)
+  Y <- solve_side(Rm, X)
+  cat("[진행 ", 30 + as.integer(40 * it / ITERS), "%] ALS ", it, "/", ITERS, "회\n", sep = ""); flush.console()
+}
+score <- function(rows) X[rows, , drop = FALSE] %*% t(Y)
+{% elif m == "content_based" %}
+
+# 4. 콘텐츠 기반: 상품 이름의 단어 TF-IDF (scikit-learn TfidfVectorizer 기본값과 같은 계산)
+low <- tolower(enc2utf8(items))  # (Python의 NFC 정규화는 R 기본 기능에 없어, 악센트가 따로 저장된 글자는 다르게 나뉠 수 있음)
+# 단어 = 글자·숫자·_가 2개 이상 이어진 것 (Python \w와 같게: 결합 부호는 단어 글자로 보지 않음)
+tokens <- regmatches(low, gregexpr("(?<![\\p{L}\\p{N}_])[\\p{L}\\p{N}_]{2,}(?![\\p{L}\\p{N}_])", low, perl = TRUE))
+if (NGRAM >= 2) tokens <- lapply(tokens, function(t) c(t, if (length(t) >= 2) paste(head(t, -1), tail(t, -1))))
+vocab <- sort(unique(unlist(tokens)), method = "radix")
+cat("상품 이름에서 단어(묶음)", length(vocab), "개를 찾았습니다\n")
+tf <- sparseMatrix(i = rep(seq_along(tokens), lengths(tokens)), j = match(unlist(tokens), vocab), x = 1,
+                   dims = c(n_items, length(vocab)))
+dfreq <- colSums(tf > 0)
+V <- tf %*% Diagonal(x = log((1 + n_items) / (1 + dfreq)) + 1)
+rn <- sqrt(rowSums(V^2)); rn[rn == 0] <- 1
+V <- Diagonal(x = 1 / rn) %*% V
+S <- as.matrix(tcrossprod(V))
+diag(S) <- 0
+score <- function(rows) as.matrix(B[rows, , drop = FALSE] %*% S)
+{% elif m == "assoc_rules" %}
+
+# 4. 연관 규칙 (장바구니 분석): 상품 하나 → 상품 하나 규칙의 지지도·신뢰도·향상도
+bk <- unique(train[c(".basket", ITEM)])
+baskets <- unique(bk$.basket)
+n_baskets <- length(baskets)
+BI <- sparseMatrix(i = match(bk$.basket, baskets), j = match(bk[[ITEM]], items), x = 1, dims = c(n_baskets, n_items))
+item_n <- colSums(BI)
+pr <- summary(as(crossprod(BI), "generalMatrix"))
+pr <- pr[pr$i != pr$j & pr$x >= MIN_SUPPORT * n_baskets, ]
+conf <- pr$x / item_n[pr$i]
+pr <- pr[conf >= MIN_CONF, ]; conf <- conf[conf >= MIN_CONF]
+lift <- conf / (item_n[pr$j] / n_baskets)
+cat("장바구니", n_baskets, "개에서 규칙", nrow(pr), "개\n")
+C <- matrix(0, n_items, n_items)
+C[cbind(pr$i, pr$j)] <- conf  # C[A, B] = 신뢰도(A → B)
+score <- function(rows) {
+  out <- matrix(0, length(rows), n_items)
+  for (k in seq_along(rows)) {
+    have <- which(B[rows[k], ] > 0)
+    if (length(have)) out[k, ] <- apply(C[have, , drop = FALSE], 2, max)
+  }
+  out
+}
+{% endif %}
+
+# 5. 평가: 사용자마다 상위 TOP개 (이미 산 상품 제외, 동점은 인기 순 → 그래도 같으면 상품 이름 순)
+TOP <- min(max(K, 20), n_items)
+KS <- c(1, 2, 3, 5, 10, 15, 20, 30, 50); KS <- KS[KS <= TOP]
+CHUNK <- max(1, floor(2e7 / n_items))
+rank_top <- function(rows, scorer) {
+  s <- scorer(rows) + matrix(1e-6 * pop_score, nrow = length(rows), ncol = n_items, byrow = TRUE)
+  s[as.matrix(B[rows, , drop = FALSE]) > 0] <- -Inf
+  t(apply(s, 1, function(v) order(-v)[seq_len(TOP)]))
+}
+at_k <- function(hit, n_true, k) {
+  h <- hit[, seq_len(k), drop = FALSE]
+  disc <- 1 / log2(seq_len(k) + 1)
+  idcg <- vapply(n_true, function(t) sum(disc[seq_len(min(t, k))]), 0)
+  list(precision = mean(rowSums(h)) / k, recall = mean(rowSums(h) / n_true),
+       ndcg = mean(as.vector(h %*% disc) / idcg), hit_rate = mean(rowSums(h) > 0))
+}
+evaluate <- function(scorer) {
+  top <- do.call(rbind, lapply(split(eval_users, ceiling(seq_along(eval_users) / CHUNK)), function(r) rank_top(r, scorer)))
+  hit <- t(vapply(seq_along(eval_users), function(p) items[top[p, ]] %in% truth[[users[eval_users[p]]]], logical(TOP)))
+  n_true <- vapply(eval_users, function(u) length(truth[[users[u]]]), 0)
+  per_k <- lapply(KS, function(k) at_k(hit, n_true, k))
+  m <- at_k(hit, n_true, K)
+  list(metrics = list(precision_at_k = m$precision, recall_at_k = m$recall, ndcg_at_k = m$ndcg, hit_rate = m$hit_rate,
+                      coverage = length(unique(as.vector(top[, seq_len(K)]))) / n_items),
+       curve = list(k = KS, recall = sapply(per_k, `[[`, "recall"), ndcg = sapply(per_k, `[[`, "ndcg")))
+}
+ev <- evaluate(score)
+result_metrics <- ev$metrics
+{% if m != "popularity" %}
+cat("[진행 80%] 기준선(인기 기반)과 비교\n"); flush.console()
+base_metrics <- evaluate(pop_rows)$metrics
+result_metrics$ndcg_vs_popularity <- if (base_metrics$ndcg_at_k > 0) result_metrics$ndcg_at_k / base_metrics$ndcg_at_k - 1 else NA
+{% else %}
+base_metrics <- NULL
+{% endif %}
+result_metrics <- c(result_metrics, list(n_users = n_users, n_items = n_items, n_eval_users = length(eval_users),
+                                         density = sum(B) / (n_users * n_items)))
+{% if m == "assoc_rules" %}
+result_metrics$n_rules <- nrow(pr)
+{% endif %}
+print(round(unlist(result_metrics), 4))

@@ -1,0 +1,110 @@
+{% set m = algo.id %}
+{% include "r/_header.j2" %}
+K <- {{ hp.k }}  # 사용자마다 보여 줄 추천 개수 (예측 평점이 높은 순)
+SEED <- {{ seed }}
+TEST_SIZE <- {{ test_size }}  # 검증용으로 숨길 평점 비율
+REG <- {{ hp.reg }}  # 규제: 평점이 적은 사용자·상품의 값을 평균 쪽으로 당기는 세기
+ITERS <- {{ hp.iterations }}  # 번갈아 푸는 횟수
+{% if m == "svd_rating" %}
+FACTORS <- {{ hp.factors }}  # 숨은 취향 축의 개수
+{% endif %}
+
+{% include "r/_load.j2" %}
+USER <- {{ group|r }}  # 사용자 열
+ITEM <- TARGET  # 상품(아이템) 열
+RATING <- FEATURES[1]  # 평점 열
+
+# 2. 평점 기록: 누가 무엇에 몇 점을 줬나 (명시적 피드백)
+d <- df[complete.cases(df[c(USER, ITEM, RATING)]), c(USER, ITEM, RATING)]
+as_id <- function(x) if (is.numeric(x)) format(x, scientific = FALSE, trim = TRUE, digits = 15) else as.character(x)
+d[[USER]] <- as_id(d[[USER]])
+d[[ITEM]] <- as_id(d[[ITEM]])
+d[[RATING]] <- as.numeric(d[[RATING]])
+key <- paste(d[[USER]], d[[ITEM]], sep = "\x1f")
+dup <- duplicated(key)  # 같은 사용자가 같은 상품에 여러 번 준 평점은 평균 하나로
+if (any(dup)) {
+  d[[RATING]] <- ave(d[[RATING]], key, FUN = mean)
+  d <- d[!dup, ]
+  cat("같은 사용자·상품의 중복 평점", sum(dup), "건을 평균으로 합쳤습니다\n")
+}
+cat("평점", nrow(d), "건 · 사용자", length(unique(d[[USER]])), "명 · 상품", length(unique(d[[ITEM]])), "개\n")
+
+# 3. 검증 나누기: 평점 중 TEST_SIZE를 무작위로 숨김
+set.seed(SEED)  # (R 난수는 Python과 달라, 직접 실행하면 숨기는 평점이 Python과 다름)
+test_mask <- seq_len(nrow(d)) %in% sample(nrow(d), round(TEST_SIZE * nrow(d)))
+# 헤르메스 앱의 [R로 실행해 비교]에서는 Python과 같은 숨긴 행을 쓴다 (직접 실행 시 무시됨)
+if (nzchar(Sys.getenv("HERMES_TEST_ROWS"))) test_mask <- rownames(d) %in% readLines(Sys.getenv("HERMES_TEST_ROWS"))
+train <- d[!test_mask, ]
+test <- d[test_mask, ]
+cat("[진행 20%] 학습 평점", nrow(train), "건 / 숨긴 평점", nrow(test), "건\n"); flush.console()
+
+users <- sort(unique(train[[USER]]), method = "radix")  # 문자 코드 순 (Python과 같은 순서)
+items <- sort(unique(train[[ITEM]]), method = "radix")
+n_users <- length(users); n_items <- length(items)
+tu <- match(train[[USER]], users)
+ti <- match(train[[ITEM]], items)
+tr <- train[[RATING]]
+LO <- min(tr); HI <- max(tr)
+mu <- mean(tr)  # 전체 평균 평점
+by_user <- split(seq_along(tu), factor(tu, levels = seq_len(n_users)))  # 사용자마다 학습 평점의 위치
+by_item <- split(seq_along(ti), factor(ti, levels = seq_len(n_items)))
+cat("학습: 사용자", n_users, "명 × 상품", n_items, "개 · 평균 평점", round(mu, 3), "\n")
+cat("[진행 30%] 모형 학습\n"); flush.console()
+
+# 4. 사용자·상품 편향: 평점 ≈ 전체 평균 + 사용자 편향 + 상품 편향 (평점이 적으면 REG만큼 0 쪽으로 당김)
+bu <- numeric(n_users); bi <- numeric(n_items)
+{% if m == "bias_baseline" %}
+for (it in seq_len(ITERS)) {
+  bi <- vapply(by_item, function(r) sum(tr[r] - mu - bu[tu[r]]) / (length(r) + REG), 0)
+  bu <- vapply(by_user, function(r) sum(tr[r] - mu - bi[ti[r]]) / (length(r) + REG), 0)
+}
+predict_ui <- function(u, i) mu + bu[u] + bi[i]
+{% else %}
+# 5. 행렬 분해 (편향 + 숨은 취향 축, ALS): 사용자 쪽([축, 편향])과 상품 쪽([축, 편향])을 번갈아 규제 최소제곱으로 풂
+# 시작값: 난수 대신 정해진 작은 값 (황금비 수열) -- Python과 같은 시작점
+Q <- matrix(0.1 * ((seq_len(n_items * FACTORS) * 0.6180339887498949) %% 1 - 0.5), nrow = n_items, ncol = FACTORS, byrow = TRUE)
+P <- matrix(0, n_users, FACTORS)
+I1 <- REG * diag(FACTORS + 1)
+for (it in seq_len(ITERS)) {
+  Qa <- cbind(Q, 1)  # 상품 축 + 1(사용자 편향 자리)
+  for (u in seq_len(n_users)) {
+    r <- by_user[[u]]
+    if (!length(r)) next
+    F <- Qa[ti[r], , drop = FALSE]
+    sol <- solve(crossprod(F) + I1, crossprod(F, tr[r] - mu - bi[ti[r]]))
+    P[u, ] <- sol[seq_len(FACTORS)]; bu[u] <- sol[FACTORS + 1]
+  }
+  Pa <- cbind(P, 1)
+  for (i in seq_len(n_items)) {
+    r <- by_item[[i]]
+    if (!length(r)) next
+    F <- Pa[tu[r], , drop = FALSE]
+    sol <- solve(crossprod(F) + I1, crossprod(F, tr[r] - mu - bu[tu[r]]))
+    Q[i, ] <- sol[seq_len(FACTORS)]; bi[i] <- sol[FACTORS + 1]
+  }
+  cat("[진행 ", 30 + as.integer(40 * it / ITERS), "%] ALS ", it, "/", ITERS, "회\n", sep = ""); flush.console()
+}
+predict_ui <- function(u, i) mu + bu[u] + bi[i] + rowSums(P[u, , drop = FALSE] * Q[i, , drop = FALSE])
+{% endif %}
+
+# 학습에 없던 사용자·상품은 편향 0(평균)으로 예측. 평점 범위 밖은 끝값으로 자름
+predict_rows <- function(frame) {
+  u <- match(frame[[USER]], users); i <- match(frame[[ITEM]], items)
+  p <- rep(mu, nrow(frame))
+  known <- !is.na(u) & !is.na(i)
+  p[known] <- predict_ui(u[known], i[known])
+  ou <- !is.na(u) & is.na(i); oi <- is.na(u) & !is.na(i)
+  p[ou] <- mu + bu[u[ou]]
+  p[oi] <- mu + bi[i[oi]]
+  pmin(pmax(p, LO), HI)
+}
+scores <- function(p, y) list(rmse = sqrt(mean((p - y)^2)), mae = mean(abs(p - y)))
+pred <- predict_rows(test)
+actual <- test[[RATING]]
+base_metrics <- scores(rep(mu, length(actual)), actual)  # 기준선: 누구에게나 전체 평균 평점을 예측
+result_metrics <- scores(pred, actual)
+result_metrics$skill <- if (base_metrics$rmse > 0) 1 - result_metrics$rmse / base_metrics$rmse else NA
+result_metrics <- c(result_metrics, list(n_users = n_users, n_items = n_items, n_test_ratings = nrow(test),
+                                         density = nrow(train) / (n_users * n_items)))
+train_metrics <- scores(predict_rows(train), tr)
+print(round(unlist(result_metrics), 4))

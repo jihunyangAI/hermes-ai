@@ -1,0 +1,76 @@
+id: svd_rating
+part: recommend
+name: 평점 예측 — 행렬 분해 (SVD)
+order: 7
+tasks: [recommend]
+input_mode: recommend
+rating: true  # 피처 자리 = 평점 열 (필수)
+description: 사용자·상품 편향에 더해, 사용자와 상품을 몇 개의 '숨은 취향 축'으로 표현해 평점을 예측합니다. 넷플릭스 대회에서 널리 쓰인 'SVD' 방식입니다.
+template: rating
+max_rows: 300000
+hyperparameters:
+  - key: k
+    label: 추천 개수 (K)
+    type: int
+    widget: slider
+    default: 10
+    min: 1
+    max: 50
+    step: 1
+    help: 사용자별 추천 예시에서 예측 평점이 높은 몇 개를 보여 줄지입니다 (지표에는 영향 없음).
+    map: { python: K, r: K }
+  - key: factors
+    label: 숨은 취향 축 개수
+    type: int
+    widget: slider
+    default: 8
+    min: 1
+    max: 64
+    step: 1
+    help: 사용자·상품을 표현하는 축의 개수입니다. 평점이 적으면 작게(2~8) 두세요.
+    map: { python: FACTORS, r: FACTORS }
+  - key: reg
+    label: 규제
+    type: float
+    widget: slider
+    default: 3
+    min: 0.01
+    max: 50
+    step: 0.01
+    help: 축과 편향 값이 커지지 않게 누르는 세기입니다. 평점이 적으면 키우세요.
+    map: { python: REG, r: REG }
+  - key: iterations
+    label: 반복 횟수
+    type: int
+    widget: slider
+    default: 15
+    min: 1
+    max: 50
+    step: 1
+    help: 사용자 쪽과 상품 쪽을 번갈아 푸는 횟수입니다.
+    map: { python: ITERS, r: ITERS }
+references:
+  - { type: paper, title: "Koren, Bell & Volinsky (2009), Matrix factorization techniques for recommender systems", url: "https://doi.org/10.1109/MC.2009.263" }
+  - { type: paper, title: "Zhou et al. (2008), Large-scale parallel collaborative filtering for the Netflix Prize (ALS)", url: "https://doi.org/10.1007/978-3-540-68880-8_32" }
+  - { type: doc, title: "UCI Restaurant & consumer data (Vargas-Govea et al., 2011) — 예제 데이터, CC BY 4.0", url: "https://archive.ics.uci.edu/dataset/232/restaurant+consumer+data" }
+guide:
+  how: 평점 ≈ 전체 평균 + 사용자 편향 + 상품 편향 + 사용자 축 · 상품 축. 사용자 쪽(축·편향)과 상품 쪽(축·편향)을 번갈아 규제 최소제곱으로 풉니다.
+  strengths:
+  - 사용자마다 다른 취향(같은 상품도 누구는 좋아하고 누구는 싫어함)을 잡습니다
+  - 평점이 듬성듬성해도 비슷한 사람들의 평점으로 빈칸을 채웁니다
+  good_when:
+  - 사용자·상품마다 평점이 여러 개 있을 때
+  - 편향 기준선보다 정확한 예측이 필요할 때
+  weaknesses:
+  - issue: 평점이 적으면 축이 잡음에 맞춰져(과적합) 편향 기준선보다 나빠질 수 있습니다
+    fix: 학습 RMSE와 검증 RMSE 차이를 보고, 축을 줄이거나 규제를 키우세요
+  - issue: 축의 의미를 사람이 해석하기 어렵습니다
+    fix: 해석이 필요하면 편향 모델의 상품 편향을 함께 보세요
+  tries:
+  - 편향 기준선과 검증 RMSE 비교
+  - 축 개수를 2·8로, 규제를 2·10으로 바꿔 보기
+  params:
+    k: { meaning: 추천 예시 개수, up: 더 많이 보여 줌, down: 적게 보여 줌 }
+    factors: { meaning: 숨은 취향 축 개수, up: 세밀한 취향 (과적합 위험), down: 큰 취향만 }
+    reg: { meaning: 규제, up: 단순한 모형 (평점이 적을 때), down: 기록에 가깝게 맞춤 }
+    iterations: { meaning: 번갈아 푸는 횟수, up: 더 수렴, down: 빠름 }

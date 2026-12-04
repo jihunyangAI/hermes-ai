@@ -534,6 +534,8 @@ def _recommend_spec(ds: dict, algo: dict, df: pd.DataFrame, cols: list[str], pay
     features = list(dict.fromkeys(f for f in payload.get("features") or [] if f not in (item, user)))
     if missing := [f for f in features if f not in cols]:
         raise SpecError(f"없는 열이 있습니다: {', '.join(missing)}")
+    if algo.get("rating"):
+        return _rating_spec(ds, algo, df, payload, item, user, features)
     if len(features) > 1:
         raise SpecError("시간 열은 하나만 고를 수 있습니다 (구매 일시처럼 순서를 나타내는 열).")
     try:
@@ -576,13 +578,51 @@ def _recommend_spec(ds: dict, algo: dict, df: pd.DataFrame, cols: list[str], pay
     hp = resolve_hyperparams(algo, "recommend", payload.get("hyperparams"))
     if n_items <= hp["k"]:
         raise SpecError(f"상품이 {n_items}개뿐이라 {hp['k']}개를 추천할 수 없습니다. 추천 개수(K)를 줄이세요.")
-    if algo["id"] in ("item_cf", "assoc_rules") and n_items > MAX_REC_ITEMS:
+    if algo.get("needs_text"):
+        names = d[item].astype(str)
+        if datasets.column_kind(df[item]) == "numeric" or names.str.count(r"[^\W\d_]{2,}").mean() < 1:
+            raise SpecError(f"{algo['name']}은(는) 상품 열이 이름·설명 같은 글이어야 합니다. '{item}'은(는) 단어가 거의 없는 ID 열입니다.")
+    if algo["id"] in ("item_cf", "assoc_rules", "content_based") and n_items > MAX_REC_ITEMS:
         raise SpecError(f"{algo['name']}은(는) 상품 {MAX_REC_ITEMS:,}개 이하에서만 쓸 수 있습니다 (현재 {n_items:,}개). "
                         "구매가 적은 상품을 빼거나 행렬 분해(ALS)를 쓰세요.")
     if n_items > 0.5 * len(d):
         warnings.append(f"상품 열 '{item}'의 값이 {n_items:,}종류로 기록 {len(d):,}건에 비해 너무 다양합니다. 상품 ID·이름 열이 맞는지 확인하세요.")
     if n_users > 0.8 * len(d):
         warnings.append(f"사용자 열 '{user}'의 값이 거의 행마다 달라 사용자별 기록이 거의 없습니다. 고객 ID 열이 맞는지 확인하세요.")
+    return Spec(ds, algo, "recommend", item, features, user, hp, test_size, seed, warnings, 0, [])
+
+
+def _rating_spec(ds: dict, algo: dict, df: pd.DataFrame, payload: dict, item: str, user: str, features: list[str]) -> Spec:
+    """평점 예측: target = 상품 열, group = 사용자 열, features = [평점 열] (필수, 수치형)."""
+    if len(features) != 1:
+        raise SpecError("평점 열을 하나 고르세요 (사용자가 상품에 준 점수, 예: 1~5점).")
+    rating = features[0]
+    if datasets.column_kind(df[rating]) != "numeric":
+        raise SpecError(f"평점 열 '{rating}'은(는) 숫자여야 합니다.")
+    try:
+        test_size = float(payload.get("test_size", 0.2))
+        seed = int(payload.get("seed", 42))
+    except (TypeError, ValueError):
+        raise SpecError("검증 비율과 랜덤 시드는 숫자여야 합니다.") from None
+    if not 0.1 <= test_size <= 0.5:
+        raise SpecError("숨길 비율은 0.1 ~ 0.5 사이여야 합니다.")
+    if not 0 <= seed < 2**31:
+        raise SpecError("랜덤 시드는 0 이상 2147483647 이하의 정수여야 합니다.")
+    warnings: list[str] = []
+    d = df[[user, item, rating]].dropna()
+    if len(d) < len(df):
+        warnings.append(f"사용하는 열 중 빈 값이 있는 {len(df) - len(d):,}행을 빼고 {len(d):,}건으로 분석합니다.")
+    if algo.get("max_rows") and len(d) > algo["max_rows"]:
+        raise SpecError(f"{algo['name']}은(는) {algo['max_rows']:,}건 이하에만 쓸 수 있습니다 (현재 {len(d):,}건).")
+    if len(d) < 50:
+        raise SpecError(f"평점이 {len(d)}건뿐입니다. 50건 이상 필요합니다.")
+    if d[rating].nunique() < 2:
+        raise SpecError(f"평점 열 '{rating}'의 값이 한 가지뿐입니다.")
+    if d[user].nunique() > 0.8 * len(d):
+        warnings.append(f"사용자 열 '{user}'의 값이 거의 행마다 달라 사용자별 평점이 거의 없습니다. 고객 ID 열이 맞는지 확인하세요.")
+    if d.duplicated([user, item]).any():
+        warnings.append("같은 사용자가 같은 상품에 평점을 여러 번 준 행이 있습니다. 평균 하나로 합쳐 씁니다 (학습·검증에 나뉘어 답이 새지 않게).")
+    hp = resolve_hyperparams(algo, "recommend", payload.get("hyperparams"))
     return Spec(ds, algo, "recommend", item, features, user, hp, test_size, seed, warnings, 0, [])
 
 
@@ -690,8 +730,8 @@ def _packages(spec: Spec) -> tuple[str, list[str]]:
         return "pandas numpy scipy statsmodels" + (" lightgbm" if a == "lgbm_demand" else ""), []
     if spec.algo["template"] == "survival":
         return "pandas numpy scipy statsmodels", ["survival"]
-    if spec.algo["template"] == "recommend":
-        return "pandas numpy scipy", []
+    if spec.algo["template"] in ("recommend", "rating"):
+        return "pandas numpy scipy" + (" scikit-learn" if a == "content_based" else ""), ["Matrix"] if spec.algo["template"] == "recommend" else []
     py = "pandas numpy scikit-learn matplotlib" + {"xgboost": " xgboost", "lightgbm": " lightgbm", "torch_mlp": " torch"}.get(a, "")
     r = {"decision_tree": ["rpart"], "random_forest": ["ranger"], "xgboost": ["xgboost"], "lightgbm": ["lightgbm"],
          "svm": ["e1071"], "knn": ["kknn"], "linear_model": ["glmnet"], "extra_trees": ["ranger"], "gradient_boosting": ["gbm"],

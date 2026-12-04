@@ -4,7 +4,6 @@ name: 아이템 기반 협업 필터링
 order: 2
 tasks: [recommend]
 input_mode: recommend
-r_support: false  # 1차는 Python만
 description: "'이 상품을 산 사람들은 저 상품도 샀다' — 같은 사람들이 함께 산 상품일수록 비슷하다고 보고, 사용자가 산 상품과 비슷한 상품을 추천합니다. 아마존이 널리 알린 방식입니다."
 template: recommend
 max_rows: 1000000
@@ -18,7 +17,7 @@ hyperparameters:
     max: 50
     step: 1
     help: 사용자마다 몇 개를 추천할지입니다. 지표(정밀도·재현율·NDCG@K)도 상위 K개로 계산합니다.
-    map: { python: K }
+    map: { python: K, r: K }
   - key: neighbors
     label: 이웃 상품 수
     type: int
@@ -28,7 +27,7 @@ hyperparameters:
     max: 500
     step: 5
     help: 상품마다 가장 비슷한 몇 개만 남길지입니다. 작으면 확실히 비슷한 상품만, 크면 넓게 봅니다.
-    map: { python: NEIGHBORS }
+    map: { python: NEIGHBORS, r: NEIGHBORS }
 references:
   - { type: paper, title: "Sarwar et al. (2001), Item-based collaborative filtering recommendation algorithms", url: "https://doi.org/10.1145/371920.372071" }
   - { type: paper, title: "Linden, Smith & York (2003), Amazon.com recommendations: Item-to-item collaborative filtering", url: "https://doi.org/10.1109/MIC.2003.1167344" }

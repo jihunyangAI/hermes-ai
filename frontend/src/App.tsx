@@ -63,6 +63,7 @@ export default function App() {
   const exogMode = tsMode && !!algo?.exog // 수요예측: 시계열 + 영향 변수(피처, 선택)
   const svMode = algo?.input_mode === 'survival' // 생존분석: 시간 열(target) + 사건 여부 열(group) + 그룹(KM)·설명 변수(Cox)
   const recMode = algo?.input_mode === 'recommend' // 추천: 상품 열(target) + 사용자 열(group) + 시간 열(피처 0~1개)
+  const ratingMode = recMode && !!algo?.rating // 평점 예측: 피처 자리 = 평점 열(필수, 수치형)
   const effectiveTask: Task = groupMode ? 'test' : unsupervised ? algo.tasks[0] : tsMode ? 'forecast' : svMode ? 'survival' : recMode ? 'recommend' : task
   const cols = payload?.profile.columns ?? []
   const targetCol = cols.find((c) => c.name === target)
@@ -146,25 +147,38 @@ export default function App() {
   }, [svMode, payload]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // 추천 모델: 상품·사용자·시간 열을 이름과 종류로 고른다 (예제·실험·시나리오가 정한 값은 그대로)
-  const prevRec = useRef<{ on: boolean; payload: unknown }>({ on: false, payload: null })
-  const keepRec = useRef(false)
+  const prevRec = useRef<{ on: boolean; payload: unknown; rating: boolean }>({ on: false, payload: null, rating: false })
+  const keepRec = useRef<string | null>(null) // 예제·실험·시나리오가 열을 정한 추천 모델 id (그 모델로 들어올 때 한 번만 자동 선택을 건너뜀)
   useEffect(() => {
-    const entering = recMode && (!prevRec.current.on || prevRec.current.payload !== payload)
-    prevRec.current = { on: recMode, payload }
-    if (!entering || !payload) { if (!recMode) keepRec.current = false; return }
-    if (keepRec.current) { keepRec.current = false; return }
+    const swapOnly = recMode && prevRec.current.on && prevRec.current.payload === payload && prevRec.current.rating !== ratingMode
+    const entering = recMode && (!prevRec.current.on || prevRec.current.payload !== payload || swapOnly)
+    prevRec.current = { on: recMode, payload, rating: ratingMode }
+    if (!entering || !payload) { if (!recMode) keepRec.current = null; return }
+    if (keepRec.current) { const kept = keepRec.current === algo?.id; keepRec.current = null; if (kept) return }
     const cs = payload.profile.columns
-    const itemName = /(item|product|sku|stock|article|movie|title|book|상품|제품|아이템|품목|도서|영화)/i
+    const ratingName = /(rating|score|stars?|평점|별점|점수|만족)/i
+    const pickRating = (item?: string, user?: string | null) => {
+      const ok = (c: { name: string; kind: string }) => c.name !== item && c.name !== user && c.kind === 'numeric'
+      return cs.find((c) => ok(c) && ratingName.test(c.name)) ?? cs.find(ok)
+    }
+    if (swapOnly) { // 같은 데이터에서 시간 열 모델 ↔ 평점 모델로 바꿈: 상품·사용자 열은 두고 세 번째 열만 다시 고름
+      const timeName = /(date|time|timestamp|datetime|ordered|일시|날짜|일자|시간|시각)/i
+      const free = (c: { name: string }) => c.name !== target && c.name !== group
+      const third = ratingMode ? pickRating(target, group) : cs.find((c) => free(c) && c.kind === 'datetime') ?? cs.find((c) => free(c) && timeName.test(c.name))
+      setFeatures(third ? [third.name] : [])
+      return
+    }
+    const itemName = /(item|product|sku|stock|article|movie|title|book|restaurant|place|상품|제품|아이템|품목|도서|영화|식당|가게)/i
     const userName = /(user|customer|client|member|visitor|buyer|shopper|account|사용자|고객|회원|구매자)/i
     const item = cs.find((c) => itemName.test(c.name) && c.kind !== 'datetime') ?? cs.find((c) => c.name === target)
     const user = cs.find((c) => c.name !== item?.name && userName.test(c.name)) ?? cs.find((c) => c.name !== item?.name && c.id_like)
     const timeName = /(date|time|timestamp|datetime|ordered|일시|날짜|일자|시간|시각)/i
     const free = (c: { name: string }) => c.name !== item?.name && c.name !== user?.name
-    const time = cs.find((c) => free(c) && c.kind === 'datetime') ?? cs.find((c) => free(c) && timeName.test(c.name))
+    const time = ratingMode ? pickRating(item?.name, user?.name) : cs.find((c) => free(c) && c.kind === 'datetime') ?? cs.find((c) => free(c) && timeName.test(c.name))
     if (item) setTarget(item.name)
     setGroup(user?.name ?? null)
     setFeatures(time ? [time.name] : [])
-  }, [recMode, payload]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [recMode, ratingMode, payload]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // 카플란-마이어는 그룹 열 0~1개: 다른 모델에서 넘어오며 피처가 여럿이면 비움
   useEffect(() => {
@@ -204,7 +218,7 @@ export default function App() {
       && !(p.from_experiment && derived.includes(c.name))).map((c) => c.name))
     setGroup(ex?.group ?? null)
     keepExog.current = !!ex?.features && !!allAlgos.find((x) => x.id === ex.algorithm)?.exog // 수요예측 예제가 정한 영향 변수는 그대로
-    keepRec.current = ex?.task === 'recommend' // 추천 예제가 정한 상품·사용자·시간 열은 그대로
+    keepRec.current = ex?.task === 'recommend' ? ex.algorithm ?? null : null // 추천 예제가 정한 상품·사용자·시간 열은 그대로
     // 실험 결과로 만든 데이터셋: 군집 번호를 타겟으로 지도학습 (군집 규칙 설명)
     const fe = p.from_experiment
     if (fe && fe.task === 'reduction' && fe.components?.length) {
@@ -365,7 +379,7 @@ export default function App() {
     keepExog.current = true
     keepGroup.current = true
     keepEvent.current = true
-    keepRec.current = exp.task === 'recommend'
+    keepRec.current = exp.task === 'recommend' ? exp.algorithm_id : null
     setGroup(exp.group_col)
     setTestSize(exp.test_size)
     setSeed(exp.seed)
@@ -462,7 +476,7 @@ export default function App() {
     if (exogTs) keepExog.current = true
     if (isGroup) keepGroup.current = true
     if (al.input_mode === 'survival') keepEvent.current = true
-    if (isRec) keepRec.current = true
+    if (isRec) keepRec.current = al.id
     setGroup(isGroup || isSv ? a.group ?? null : group)
     setCvFolds(isUnsup || isSv || al.input_mode === 'timeseries' ? 0 : a.cv_folds ?? 0)
     if (andRun) {
@@ -557,7 +571,7 @@ export default function App() {
         <DataPanel
           examples={examples} payload={payload} loading={loading} onUpload={upload} onExample={loadExample}
           target={target} onTarget={changeTarget} task={task} onTask={setTask}
-          groupMode={groupMode} tsMode={tsMode} exogMode={exogMode} svMode={svMode} recMode={recMode} kmMode={algo?.id === 'kaplan_meier'} group={group} onGroup={(g) => setGroup(g || null)}
+          groupMode={groupMode} tsMode={tsMode} exogMode={exogMode} svMode={svMode} recMode={recMode} ratingMode={ratingMode} kmMode={algo?.id === 'kaplan_meier'} group={group} onGroup={(g) => setGroup(g || null)}
           unsupTask={unsupervised ? effectiveTask : null} reference={reference}
           onReference={(r) => { setReference(r); if (r) setFeatures((fs) => fs.filter((f) => f !== r)) }}
           features={features} onFeatures={setFeatures}

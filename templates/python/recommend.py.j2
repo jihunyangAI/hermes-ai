@@ -19,6 +19,8 @@ FACTORS = {{ hp.factors }}  # 숨은 취향 축의 개수
 REG = {{ hp.reg }}  # 규제 (클수록 단순한 모형)
 ALPHA = {{ hp.alpha }}  # 구매 횟수를 확신도로 바꾸는 가중치 (확신도 = 1 + ALPHA × 횟수)
 ITERS = {{ hp.iterations }}  # 사용자·상품 축을 번갈아 푸는 횟수
+{% elif m == "content_based" %}
+NGRAM = {{ hp.ngram }}  # 상품명을 단어 몇 개 묶음까지 볼지 (1 = 단어, 2 = 단어 + 두 단어 묶음)
 {% elif m == "assoc_rules" %}
 MIN_SUPPORT = {{ hp.min_support }}  # 규칙에 든 두 상품이 함께 담긴 장바구니 비율의 최솟값
 MIN_CONF = {{ hp.min_confidence }}  # 신뢰도 최솟값: A를 담은 장바구니 중 B도 담은 비율
@@ -66,10 +68,10 @@ uidx = {u: i for i, u in enumerate(users)}
 iidx = {it: i for i, it in enumerate(items)}
 n_users, n_items = len(users), len(items)
 counts = train.groupby([USER, ITEM]).size()  # 사용자가 그 상품을 산 횟수(행 수)
-R = sparse.csr_matrix((counts.to_numpy().astype(np.float32),
+R = sparse.csr_matrix((counts.to_numpy().astype(float),
                        (counts.index.get_level_values(0).map(uidx), counts.index.get_level_values(1).map(iidx))),
                       shape=(n_users, n_items))
-B = (R > 0).astype(np.float32).tocsr()  # 산 적 있음(0/1)
+B = (R > 0).astype(float).tocsr()  # 산 적 있음(0/1)
 popularity = np.asarray(B.sum(axis=0)).ravel()  # 상품마다 산 사용자 수
 
 # 정답: 숨긴 상품 중 '학습 기간에 그 사용자가 사 본 적 없는 새 상품'만 (이미 산 상품은 추천에서도 뺌)
@@ -99,9 +101,9 @@ def score(rows):
 
 # 4. 아이템 기반 협업 필터링: 같은 사람들이 함께 산 상품일수록 비슷함 (코사인 유사도)
 #    사용자 점수 = 그 사용자가 산 상품들과의 유사도 합
-norm = np.sqrt(popularity).astype(np.float32)
+norm = np.sqrt(popularity)
 norm[norm == 0] = 1
-S = (B.T @ B).toarray().astype(np.float32) / np.outer(norm, norm)
+S = (B.T @ B).toarray() / np.outer(norm, norm)
 np.fill_diagonal(S, 0)
 if NEIGHBORS < n_items:  # 상품마다 가장 비슷한 NEIGHBORS개만 남김 (잡음 줄이기)
     cut = -np.partition(-S, NEIGHBORS - 1, axis=0)[NEIGHBORS - 1]
@@ -114,9 +116,8 @@ def score(rows):
 
 # 4. 행렬 분해 (암묵적 피드백 ALS, Hu·Koren·Volinsky 2008): 사용자·상품을 FACTORS개의 숨은 취향 축으로 표현
 #    산 상품은 '좋아함(1)'을 확신도 1 + ALPHA × 횟수로, 안 산 상품은 '모름(0)'을 확신도 1로 맞추도록 번갈아 풂
-rng = np.random.default_rng(SEED)
-X = rng.normal(0, 0.01, (n_users, FACTORS))
-Y = rng.normal(0, 0.01, (n_items, FACTORS))
+# 시작값: 난수 대신 정해진 작은 값 (황금비 수열) -- 언어가 달라도 같은 시작점에서 출발해 R과 결과가 같음
+Y = 0.01 * (((np.arange(n_items * FACTORS) + 1) * 0.6180339887498949) % 1 - 0.5).reshape(n_items, FACTORS)
 Cu, Ci = R.tocsr(), R.T.tocsr()
 
 
@@ -148,7 +149,7 @@ def score(rows):
 bk = train.drop_duplicates(["_basket", ITEM])
 bidx = {b: i for i, b in enumerate(bk["_basket"].unique())}
 n_baskets = len(bidx)
-BI = sparse.csr_matrix((np.ones(len(bk), np.float32), (bk["_basket"].map(bidx), bk[ITEM].map(iidx))), shape=(n_baskets, n_items))
+BI = sparse.csr_matrix((np.ones(len(bk)), (bk["_basket"].map(bidx), bk[ITEM].map(iidx))), shape=(n_baskets, n_items))
 item_n = np.asarray(BI.sum(axis=0)).ravel()
 pair = (BI.T @ BI).tocoo()
 keep = (pair.row != pair.col) & (pair.data >= MIN_SUPPORT * n_baskets)
@@ -158,7 +159,7 @@ ok = conf >= MIN_CONF
 a, b, n_ab, conf = a[ok], b[ok], n_ab[ok], conf[ok]
 lift = conf / (item_n[b] / n_baskets)
 print(f"장바구니 {n_baskets:,}개에서 규칙 {len(a):,}개 (지지도 ≥ {MIN_SUPPORT:g}, 신뢰도 ≥ {MIN_CONF:g})")
-C = sparse.csr_matrix((conf.astype(np.float32), (a, b)), shape=(n_items, n_items)).toarray()  # C[A, B] = 신뢰도(A → B)
+C = sparse.csr_matrix((conf, (a, b)), shape=(n_items, n_items)).toarray()  # C[A, B] = 신뢰도(A → B)
 
 
 def score(rows):
@@ -169,16 +170,36 @@ def score(rows):
         if len(have):
             out[k] = C[have].max(axis=0)
     return out
+{% elif m == "content_based" %}
+
+# 4. 콘텐츠 기반: 상품 이름의 단어(TF-IDF)가 비슷할수록 비슷한 상품 -- 구매 기록이 적은 새 상품도 이름만으로 추천 가능
+#    TF-IDF = 상품 이름에 나온 단어 수 × 드문 단어일수록 큰 가중치 log((1 + 상품 수) / (1 + 그 단어가 든 상품 수)) + 1, 상품마다 길이 1로 정규화
+#    사용자 점수 = 그 사용자가 산 상품들의 TF-IDF 합과 각 상품의 TF-IDF 내적
+from sklearn.feature_extraction.text import TfidfVectorizer
+
+import unicodedata
+
+items_nfc = [unicodedata.normalize("NFC", str(x)) for x in items]  # 악센트가 따로 저장된 글자(e + ´)를 한 글자(é)로
+tfidf = TfidfVectorizer(ngram_range=(1, NGRAM), lowercase=True, token_pattern=r"(?u)\b\w\w+\b")
+V = tfidf.fit_transform(items_nfc)  # 상품 × 단어
+print(f"상품 이름에서 단어(묶음) {V.shape[1]:,}개를 찾았습니다")
+no_words = int((V.getnnz(axis=1) == 0).sum())
+if no_words:
+    print(f"단어가 없는 상품 {no_words}개는 이름으로 비교할 수 없어 인기 순으로만 추천됩니다")
+S = (V @ V.T).toarray()  # 상품 사이의 코사인 유사도
+np.fill_diagonal(S, 0)
+
+
+def score(rows):
+    return np.asarray(B[rows] @ S)
 {% endif %}
 
 
 def rank(rows, scorer, top):
-    """사용자마다 상위 top개 상품 번호 (이미 산 상품 제외, 동점은 인기 순)."""
+    """사용자마다 상위 top개 상품 번호 (이미 산 상품 제외, 동점은 인기 순 → 그래도 같으면 상품 이름 순)."""
     s = scorer(rows).astype(float) + 1e-6 * pop_score  # 동점·점수 0일 때는 인기 순
     s[B[rows].nonzero()] = -np.inf
-    top_idx = np.argpartition(-s, top - 1, axis=1)[:, :top]
-    order = np.take_along_axis(-s, top_idx, axis=1).argsort(axis=1, kind="stable")
-    return np.take_along_axis(top_idx, order, axis=1), s
+    return np.argsort(-s, axis=1, kind="stable")[:, :top], s
 
 
 TOP = min(max(K, 20), n_items)
@@ -247,7 +268,7 @@ users_with_rules = int(sum(bool(((C[B[r].indices].max(axis=0) if B[r].nnz else n
                            for r in eval_users))  # 이미 산 상품을 빼고도 규칙으로 고를 상품이 남은 사용자
 recommend["rule_users"] = users_with_rules  # 규칙으로 추천받은 검증 사용자 (나머지는 인기 순)
 result_metrics["n_rules"] = int(len(a))
-{% elif m == "item_cf" %}
+{% elif m in ("item_cf", "content_based") %}
 # 많이 팔린 상품 10개의 '비슷한 상품' (유사도 상위 5개)
 recommend["similar"] = [{"item": str(items[j]), "neighbors": [{"item": str(items[n]), "sim": float(S[j, n])}
                                                               for n in np.argsort(-S[j])[:5] if S[j, n] > 0]}
@@ -271,3 +292,9 @@ print("[진행 95%] 결과 정리", flush=True)
 if os.environ.get("HERMES_RESULT"):
     with open(os.environ["HERMES_RESULT"], "w", encoding="utf-8") as f:
         json.dump(result, f, ensure_ascii=False, default=float)
+    # R 버전이 같은 검증 분할을 쓰도록 숨긴 행 번호(CSV 데이터 행, 1부터)를 남김
+    with open(os.path.join(os.path.dirname(os.environ["HERMES_RESULT"]), "test_rows.txt"), "w") as f:
+        f.write("\n".join(str(i + 1) for i in test.index) + "\n")
+    if TIME:  # 시간 값도 Python이 읽은 그대로 남김 (날짜 형식 해석이 언어마다 달라 장바구니가 갈리지 않게)
+        tnum = (d["_t"] - pd.Timestamp(0, tz=d["_t"].dt.tz)).dt.total_seconds() if pd.api.types.is_datetime64_any_dtype(d["_t"]) else d["_t"].astype(float)
+        pd.DataFrame({"row": d.index + 1, "t": tnum}).to_csv(os.path.join(os.path.dirname(os.environ["HERMES_RESULT"]), "rec_times.csv"), index=False)

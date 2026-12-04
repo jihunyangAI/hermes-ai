@@ -4,7 +4,6 @@ name: 행렬 분해 (암묵적 ALS)
 order: 3
 tasks: [recommend]
 input_mode: recommend
-r_support: false  # 1차는 Python만
 description: 사용자와 상품을 몇십 개의 '숨은 취향 축'으로 표현해, 사용자 축과 상품 축이 잘 맞는 상품을 추천합니다. 넷플릭스 대회 이후 널리 쓰인 행렬 분해를 구매 기록(암묵적 피드백)에 맞춘 방식입니다.
 template: recommend
 max_rows: 300000  # 사용자마다 작은 연립방정식을 푸므로 큰 데이터는 느림
@@ -18,7 +17,7 @@ hyperparameters:
     max: 50
     step: 1
     help: 사용자마다 몇 개를 추천할지입니다. 지표(정밀도·재현율·NDCG@K)도 상위 K개로 계산합니다.
-    map: { python: K }
+    map: { python: K, r: K }
   - key: factors
     label: 숨은 취향 축 개수
     type: int
@@ -28,7 +27,7 @@ hyperparameters:
     max: 128
     step: 4
     help: 사용자·상품을 표현하는 축의 개수입니다. 많을수록 세밀하지만 기록이 적으면 과적합합니다.
-    map: { python: FACTORS }
+    map: { python: FACTORS, r: FACTORS }
   - key: reg
     label: 규제
     type: float
@@ -38,7 +37,7 @@ hyperparameters:
     max: 10
     step: 0.001
     help: 축 값이 너무 커지지 않게 누릅니다. 기록이 적으면 키우세요.
-    map: { python: REG }
+    map: { python: REG, r: REG }
   - key: alpha
     label: 확신도 가중치
     type: float
@@ -48,7 +47,7 @@ hyperparameters:
     max: 100
     step: 1
     help: 여러 번 산 상품을 얼마나 더 확실한 '좋아함'으로 볼지입니다 (확신도 = 1 + 가중치 × 횟수). 기록이 수백 명 규모면 2~10, 수십만 명이면 20~40.
-    map: { python: ALPHA }
+    map: { python: ALPHA, r: ALPHA }
   - key: iterations
     label: 반복 횟수
     type: int
@@ -58,7 +57,7 @@ hyperparameters:
     max: 50
     step: 1
     help: 사용자 축과 상품 축을 번갈아 푸는 횟수입니다. 보통 10~20번이면 충분합니다.
-    map: { python: ITERS }
+    map: { python: ITERS, r: ITERS }
 references:
   - { type: paper, title: "Hu, Koren & Volinsky (2008), Collaborative filtering for implicit feedback datasets", url: "https://doi.org/10.1109/ICDM.2008.22" }
   - { type: paper, title: "Koren, Bell & Volinsky (2009), Matrix factorization techniques for recommender systems", url: "https://doi.org/10.1109/MC.2009.263" }

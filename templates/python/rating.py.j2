@@ -1,0 +1,182 @@
+{% set m = algo.id %}
+{% include "python/_header.j2" %}
+import json
+import os
+import sys
+
+import numpy as np
+import pandas as pd
+
+K = {{ hp.k }}  # 사용자마다 보여 줄 추천 개수 (예측 평점이 높은 순)
+SEED = {{ seed }}
+TEST_SIZE = {{ test_size }}  # 검증용으로 숨길 평점 비율
+REG = {{ hp.reg }}  # 규제: 평점이 적은 사용자·상품의 값을 평균 쪽으로 당기는 세기
+ITERS = {{ hp.iterations }}  # 번갈아 푸는 횟수
+{% if m == "svd_rating" %}
+FACTORS = {{ hp.factors }}  # 숨은 취향 축의 개수
+{% endif %}
+
+{% include "python/_load.j2" %}
+USER = {{ group|py }}  # 사용자 열
+ITEM = TARGET  # 상품(아이템) 열
+RATING = FEATURES[0]  # 평점 열
+
+# 2. 평점 기록: 누가 무엇에 몇 점을 줬나 (명시적 피드백)
+d = df[[USER, ITEM, RATING]].dropna().copy()
+for c in (USER, ITEM):  # 정수 ID가 빈 값 때문에 실수로 읽혀도 '13178.0'이 아니라 '13178'로
+    whole = pd.api.types.is_float_dtype(d[c]) and (d[c] % 1 == 0).all()
+    d[c] = (d[c].astype("Int64") if whole else d[c]).astype(str)
+d[RATING] = d[RATING].astype(float)
+dup = d.duplicated([USER, ITEM])  # 같은 사용자가 같은 상품에 여러 번 준 평점은 평균 하나로 (한쪽이 학습, 한쪽이 검증에 들어가 답이 새지 않게)
+if dup.any():
+    d[RATING] = d.groupby([USER, ITEM])[RATING].transform("mean")
+    d = d[~dup]
+    print(f"같은 사용자·상품의 중복 평점 {int(dup.sum()):,}건을 평균으로 합쳤습니다")
+print(f"평점 {len(d):,}건 (빈 값 {len(df) - len(d):,}행 제외) · 사용자 {d[USER].nunique():,}명 · 상품 {d[ITEM].nunique():,}개 · "
+      f"평점 범위 {d[RATING].min():g} ~ {d[RATING].max():g}")
+
+# 3. 검증 나누기: 평점 중 TEST_SIZE를 무작위로 숨기고 나머지로 학습해, 숨긴 평점을 맞히는지 봄
+rng = np.random.default_rng(SEED)
+pos = rng.permutation(len(d))[:int(round(TEST_SIZE * len(d)))]
+test_mask = np.zeros(len(d), bool)
+test_mask[pos] = True
+train, test = d[~test_mask], d[test_mask]
+print(f"[진행 20%] 학습 평점 {len(train):,}건 / 숨긴 평점 {len(test):,}건", flush=True)
+
+users = np.sort(train[USER].unique())
+items = np.sort(train[ITEM].unique())
+uidx = {u: i for i, u in enumerate(users)}
+iidx = {it: i for i, it in enumerate(items)}
+n_users, n_items = len(users), len(items)
+tu = train[USER].map(uidx).to_numpy()
+ti = train[ITEM].map(iidx).to_numpy()
+tr = train[RATING].to_numpy()
+LO, HI = float(tr.min()), float(tr.max())
+mu = float(tr.mean())  # 전체 평균 평점
+
+def positions(codes, n):
+    """번호마다 그 번호가 나온 위치 목록 (한 번 정렬해서 나눔)."""
+    o = np.argsort(codes, kind="stable")
+    return np.split(o, np.cumsum(np.bincount(codes, minlength=n))[:-1])
+
+
+by_user = positions(tu, n_users)  # 사용자마다 학습 평점의 위치
+by_item = positions(ti, n_items)
+print(f"학습: 사용자 {n_users:,}명 × 상품 {n_items:,}개, 채워진 칸 {len(train) / (n_users * n_items):.2%} · 평균 평점 {mu:.3f}")
+print("[진행 30%] 모형 학습", flush=True)
+
+# 4. 사용자·상품 편향: 평점 ≈ 전체 평균 + 사용자 편향(후하게·박하게 주는 정도) + 상품 편향(원래 좋은·나쁜 정도)
+#    평점이 적은 사용자·상품은 REG만큼 0(평균) 쪽으로 당김. 사용자 편향과 상품 편향을 번갈아 풂
+bu, bi = np.zeros(n_users), np.zeros(n_items)
+{% if m == "bias_baseline" %}
+for it in range(ITERS):
+    bi = np.array([(tr[r] - mu - bu[tu[r]]).sum() / (len(r) + REG) for r in by_item])
+    bu = np.array([(tr[r] - mu - bi[ti[r]]).sum() / (len(r) + REG) for r in by_user])
+
+
+def predict(u, i):
+    return mu + bu[u] + bi[i]
+{% else %}
+# 5. 행렬 분해 (편향 + 숨은 취향 축, ALS): 평점 ≈ 전체 평균 + 사용자 편향 + 상품 편향 + 사용자 축 · 상품 축
+#    사용자 쪽([축, 편향])과 상품 쪽([축, 편향])을 번갈아 규제 최소제곱으로 풂
+#    시작값: 난수 대신 정해진 작은 값 (황금비 수열) -- 언어가 달라도 같은 시작점에서 출발해 R과 결과가 같음
+Q = 0.1 * (((np.arange(n_items * FACTORS) + 1) * 0.6180339887498949) % 1 - 0.5).reshape(n_items, FACTORS)
+P = np.zeros((n_users, FACTORS))
+I1 = REG * np.eye(FACTORS + 1)
+for it in range(ITERS):
+    Qa = np.hstack([Q, np.ones((n_items, 1))])  # 상품 축 + 1(사용자 편향 자리)
+    for u, r in enumerate(by_user):
+        if len(r):
+            F = Qa[ti[r]]
+            sol = np.linalg.solve(F.T @ F + I1, F.T @ (tr[r] - mu - bi[ti[r]]))
+            P[u], bu[u] = sol[:FACTORS], sol[FACTORS]
+    Pa = np.hstack([P, np.ones((n_users, 1))])
+    for i, r in enumerate(by_item):
+        if len(r):
+            F = Pa[tu[r]]
+            sol = np.linalg.solve(F.T @ F + I1, F.T @ (tr[r] - mu - bu[tu[r]]))
+            Q[i], bi[i] = sol[:FACTORS], sol[FACTORS]
+    print(f"[진행 {30 + int(40 * (it + 1) / ITERS)}%] ALS {it + 1}/{ITERS}회", flush=True)
+
+
+def predict(u, i):
+    return mu + bu[u] + bi[i] + (P[u] * Q[i]).sum(axis=-1)
+{% endif %}
+
+
+def predict_rows(frame):
+    """학습에 없던 사용자·상품은 편향 0(평균)으로 예측. 평점 범위 밖은 끝값으로 자름."""
+    u = frame[USER].map(uidx).fillna(-1).astype(int).to_numpy()
+    i = frame[ITEM].map(iidx).fillna(-1).astype(int).to_numpy()
+    p = np.full(len(frame), mu)
+    known = (u >= 0) & (i >= 0)
+    p[known] = predict(u[known], i[known])
+    p[(u >= 0) & (i < 0)] = mu + bu[u[(u >= 0) & (i < 0)]]
+    p[(u < 0) & (i >= 0)] = mu + bi[i[(u < 0) & (i >= 0)]]
+    return np.clip(p, LO, HI), int((~known).sum())
+
+
+pred, n_cold = predict_rows(test)
+train_pred, _ = predict_rows(train)
+actual = test[RATING].to_numpy()
+err = pred - actual
+
+
+def scores(p, y):
+    return {"rmse": float(np.sqrt(np.mean((p - y) ** 2))), "mae": float(np.mean(np.abs(p - y)))}
+
+
+base_metrics = scores(np.full(len(actual), mu), actual)  # 기준선: 누구에게나 전체 평균 평점을 예측
+result_metrics = {**scores(pred, actual), "skill": 1 - scores(pred, actual)["rmse"] / base_metrics["rmse"] if base_metrics["rmse"] > 0 else None,
+                  "n_users": n_users, "n_items": n_items, "n_test_ratings": int(len(test)), "density": len(train) / (n_users * n_items)}
+train_metrics = scores(train_pred, tr)
+print(pd.Series({k: v for k, v in result_metrics.items() if v is not None}).round(4).to_string())
+print("[진행 85%] 추천 목록 만들기", flush=True)
+
+# 6. 화면용: 검증 사용자 몇 명에게 '아직 평점을 안 준 상품' 중 예측 평점이 높은 K개 추천
+rated = {u: set(g) for u, g in train.groupby(USER)[ITEM]}
+test_by_user = {u: dict(zip(g[ITEM], g[RATING])) for u, g in test.groupby(USER)}
+cand = [u for u in sorted(test_by_user) if u in uidx]
+show = sorted(np.random.default_rng(SEED).choice(len(cand), size=min(30, len(cand)), replace=False)) if cand else []
+examples = []
+for p in show:
+    u = cand[p]
+    s = predict(np.full(n_items, uidx[u]), np.arange(n_items))
+    order = [j for j in np.argsort(-s, kind="stable") if items[j] not in rated[u]][:K]
+    examples.append({"user": u, "history": [{"item": it, "rating": float(r)} for it, r in
+                                            train[train[USER] == u].sort_values(RATING, ascending=False)[[ITEM, RATING]].head(10).itertuples(index=False)],
+                     "recs": [{"item": str(items[j]), "pred": float(np.clip(s[j], LO, HI)), "actual": test_by_user[u].get(items[j])} for j in order]})
+take = np.random.default_rng(SEED).permutation(len(actual))[:2000]
+rating = {
+    "scale": [LO, HI], "mean": mu, "n_cold": n_cold,
+    "levels": sorted(set(tr.tolist())) if len(set(tr.tolist())) <= 11 else None,  # 평점이 몇 단계뿐이면(1~5점 등) 단계별로 그림
+    "test_actual": actual[take].tolist(), "test_pred": pred[take].tolist(),
+    "examples": examples,
+    "item_bias": [{"item": str(items[j]), "bias": float(bi[j]), "n": int(len(by_item[j]))}
+                  for j in np.argsort(-bi, kind="stable") if len(by_item[j]) >= 3][:10],
+    "item_bias_low": [{"item": str(items[j]), "bias": float(bi[j]), "n": int(len(by_item[j]))}
+                      for j in np.argsort(bi, kind="stable") if len(by_item[j]) >= 3][:10],
+    "user_bias_sd": float(bu.std()), "item_bias_sd": float(bi.std()),
+}
+
+result = {
+    "task": "recommend",
+    "metrics": result_metrics,
+    "train_metrics": train_metrics,
+    "baseline": base_metrics,
+    "n_rows": int(len(d)),
+    "n_train": int(len(train)),
+    "n_test": int(len(test)),
+    "plots": {},
+    "rating": rating,
+    "versions": {"python": sys.version.split()[0], "numpy": np.__version__, "pandas": pd.__version__},
+}
+print("[진행 95%] 결과 정리", flush=True)
+
+# 헤르메스 결과 저장 -- 헤르메스 앱에서 실행할 때만 동작합니다 (직접 실행 시 무시됨)
+if os.environ.get("HERMES_RESULT"):
+    with open(os.environ["HERMES_RESULT"], "w", encoding="utf-8") as f:
+        json.dump(result, f, ensure_ascii=False, default=float)
+    # R 버전이 같은 검증 분할을 쓰도록 숨긴 행 번호(CSV 데이터 행, 1부터)를 남김
+    with open(os.path.join(os.path.dirname(os.environ["HERMES_RESULT"]), "test_rows.txt"), "w") as f:
+        f.write("\n".join(str(i + 1) for i in test.index) + "\n")

@@ -1,0 +1,1162 @@
+user_id,restaurant,rating,food_rating,service_rating,cuisine,price
+U1001,El Rincon de San Francisco,2,2,2,Mexican,medium
+U1001,Restaurant El Muladar de Calzada,1,1,1,,medium
+U1001,Restaurant de Mariscos de Picon,1,1,1,Seafood,low
+U1001,Restaurant los Compadres,1,1,1,,high
+U1001,Restaurante Versalles,1,1,2,,low
+U1001,Restaurante la Gran Via,1,1,1,,high
+U1001,Rincon Huasteco,1,1,1,,low
+U1001,Tortas Locas Hipocampo,0,1,1,Fast_Food,medium
+U1001,puesto de tacos,2,2,1,Mexican,low
+U1002,El Rincón de San Francisco,1,1,1,Mexican,medium
+U1002,La Cantina Restaurante,1,1,1,"Bar, Bar_Pub_Brewery",high
+U1002,La Posada del Virrey,2,2,2,International,high
+U1002,Luna Cafe,2,1,0,"Bar, Cafeteria",medium
+U1002,Restaurant Bar Hacienda los Martinez,1,2,1,Bar,medium
+U1002,Restaurante El Cielo Potosino,1,2,1,,medium
+U1002,Tortas Locas Hipocampo,1,1,1,Fast_Food,medium
+U1002,crudalia,2,1,1,Bar,low
+U1002,el pueblito,1,1,2,Mexican,medium
+U1002,puesto de tacos,2,2,0,Mexican,low
+U1003,Cabana Huasteca,2,2,2,Mexican,medium
+U1003,Gordas de morales,2,2,1,Mexican,medium
+U1003,Koye Sushi,2,2,2,Chinese,high
+U1003,La Estrella de Dimas,2,2,1,Mexican,medium
+U1003,La Posada del Virrey,1,2,2,International,high
+U1003,Luna Cafe,0,1,1,"Bar, Cafeteria",medium
+U1003,Mariscos El Pescador,2,2,2,Seafood,medium
+U1003,Restaurant Bar Hacienda los Martinez,2,2,2,Bar,medium
+U1003,Restaurante El Chivero S.A. de C.V.,0,0,0,,high
+U1003,cafe punta del cielo,2,2,2,Cafeteria,medium
+U1003,los Toneles,2,1,2,,high
+U1003,puesto de tacos,2,2,1,Mexican,low
+U1003,rockabilly,2,2,1,Bar,low
+U1004,Cafeteria y Restaurant El Pacifico,2,2,2,"Cafeteria, Contemporary",medium
+U1004,El Rincón de San Francisco,2,2,2,Mexican,medium
+U1004,La Virreina,2,2,2,Mexican,medium
+U1004,Restaurante El Cielo Potosino,2,2,1,,medium
+U1004,Restaurante Marisco Sam,1,1,1,Seafood,medium
+U1004,emilianos,2,2,2,Bar_Pub_Brewery,low
+U1004,la parroquia,2,2,2,Breakfast-Brunch,medium
+U1004,tacos los volcanes,2,2,2,American,low
+U1005,Cafeteria y Restaurant El Pacifico,2,1,2,"Cafeteria, Contemporary",medium
+U1005,El Herradero Restaurante and Bar,1,2,1,Bar,medium
+U1005,Luna Cafe,1,1,1,"Bar, Cafeteria",medium
+U1005,Restaurant Oriental Express,2,1,2,Chinese,medium
+U1005,Restaurante Guerra,2,1,1,,high
+U1005,Restaurante Pueblo Bonito,2,2,1,,high
+U1005,Restaurante la Estrella de Dima,1,2,1,,high
+U1005,Rincon Huasteco,1,1,0,,low
+U1005,pizza clasica,0,2,0,"Fast_Food, Pizzeria",medium
+U1006,Cafe Chaires,1,0,1,Cafeteria,low
+U1006,Koye Sushi,1,1,1,Chinese,high
+U1006,Mariscos El Pescador,1,1,2,Seafood,medium
+U1006,Preambulo Wifi Zone Cafe,1,1,2,"Cafe-Coffee_Shop, Cafeteria",medium
+U1006,Restaurante Bar Fu-hao,1,1,2,Bar,high
+U1006,cafe punta del cielo,2,1,2,Cafeteria,medium
+U1006,dairy queen,2,2,2,,low
+U1006,la Cantina,2,2,2,"Bar, Bar_Pub_Brewery",high
+U1006,la parroquia,1,1,1,Breakfast-Brunch,medium
+U1006,puesto de tacos,1,1,1,Mexican,low
+U1006,shi ro ie,2,2,2,Japanese,high
+U1007,Cafe Chaires,1,1,1,Cafeteria,low
+U1007,Cafeteria y Restaurant El Pacifico,1,1,0,"Cafeteria, Contemporary",medium
+U1007,El Herradero Restaurante and Bar,1,1,2,Bar,medium
+U1007,El Rincon de San Francisco,1,1,1,Mexican,medium
+U1007,Mcdonalds Parque Tangamanga,0,0,0,"Burgers, Fast_Food",medium
+U1007,Potzocalli,1,1,1,,low
+U1007,Restaurant la Chalita,1,1,0,,medium
+U1007,Restaurante Tiberius,1,2,1,Pizzeria,medium
+U1007,Tortas Locas Hipocampo,1,2,0,Fast_Food,medium
+U1008,Abondance Restaurante Bar,1,1,1,Bar,low
+U1008,Chaires,1,1,1,"Bakery, Cafeteria",medium
+U1008,Dominos Pizza,1,1,1,Pizzeria,medium
+U1008,Hamburguesas Valle Dorado,1,2,1,Burgers,low
+U1008,KFC,1,1,1,"American, Game",low
+U1008,Potzocalli,1,1,0,,low
+U1008,Restaurante y Pescaderia Tampico,1,1,1,Seafood,high
+U1008,Sirlone,2,2,1,International,medium
+U1008,el lechon potosino,1,1,1,International,low
+U1009,Cabana Huasteca,1,2,1,Mexican,medium
+U1009,Gorditas Doa Gloria,2,2,1,Mexican,low
+U1009,Koye Sushi,1,2,2,Chinese,high
+U1009,La Cantina Restaurante,2,1,0,"Bar, Bar_Pub_Brewery",high
+U1009,La Posada del Virrey,2,1,2,International,high
+U1009,Restaurant Bar Hacienda los Martinez,2,1,1,Bar,medium
+U1009,Restaurant la Chalita,2,2,2,,medium
+U1009,Restaurante Alhondiga,0,0,0,,medium
+U1009,Restaurante Marisco Sam,1,1,1,Seafood,medium
+U1009,Restaurante Tiberius,1,1,2,Pizzeria,medium
+U1009,puesto de tacos,1,1,0,Mexican,low
+U1010,El angel Restaurante,1,1,1,,high
+U1010,Koye Sushi,0,0,0,Chinese,high
+U1010,La Fontana Pizza Restaurante and Cafe,1,1,1,"Cafeteria, Fast_Food",high
+U1010,Restaurant Oriental Express,2,2,2,Chinese,medium
+U1010,Restaurante Casa de las Flores,1,1,1,,high
+U1010,Restaurante El Chivero S.A. de C.V.,0,2,0,,high
+U1010,Restaurante Pueblo Bonito,1,2,2,,high
+U1010,Restaurante Tiberius,1,0,0,Pizzeria,medium
+U1011,churchs,1,1,1,,low
+U1011,tacos de la estacion,1,1,0,Mexican,low
+U1011,tortas hawai,2,2,1,Fast_Food,medium
+U1012,El Oceano Dorado,2,2,2,Mexican,medium
+U1012,Restaurant Las Mananitas,2,2,2,International,high
+U1012,Restaurant and Bar and Clothesline Carlos N Charlies,2,2,2,"Bar, Bar_Pub_Brewery",high
+U1012,Sanborns Casa Piedra,2,2,2,,medium
+U1012,Vips,1,1,2,,medium
+U1013,Cafe Chaires,1,1,0,Cafeteria,low
+U1013,Koye Sushi,1,1,1,Chinese,high
+U1013,Mariscos El Pescador,2,2,1,Seafood,medium
+U1013,Restaurante Marisco Sam,1,1,0,Seafood,medium
+U1013,Restaurante Pueblo Bonito,1,1,0,,high
+U1013,Sushi Itto,2,1,1,Japanese,medium
+U1013,Tortas Locas Hipocampo,1,2,0,Fast_Food,medium
+U1013,VIPS,2,2,2,American,low
+U1013,crudalia,2,2,1,Bar,low
+U1013,shi ro ie,2,2,1,Japanese,high
+U1014,Abondance Restaurante Bar,1,0,1,Bar,low
+U1014,El Club,2,1,1,,medium
+U1014,El Herradero Restaurante and Bar,1,0,2,Bar,medium
+U1014,Restaurant Oriental Express,1,1,0,Chinese,medium
+U1014,Restaurante 75,2,2,2,,medium
+U1014,Restaurante Guerra,2,1,2,,high
+U1014,Restaurante Pueblo Bonito,1,2,1,,high
+U1014,Restaurante la Estrella de Dima,2,2,2,,high
+U1014,Rincon Huasteco,2,2,1,,low
+U1014,la Estrella de Dimas,0,0,0,,medium
+U1014,pizza clasica,1,0,0,"Fast_Food, Pizzeria",medium
+U1015,Cenaduria El RincÃ³n de Tlaquepaque,1,1,1,Mexican,medium
+U1015,Chaires,0,1,1,"Bakery, Cafeteria",medium
+U1015,Dominos Pizza,2,2,2,Pizzeria,medium
+U1015,KFC,1,1,1,"American, Game",low
+U1015,Restaurante la Cantina,0,0,0,"Bar, Bar_Pub_Brewery",medium
+U1015,Restaurante y Pescaderia Tampico,1,1,1,Seafood,high
+U1015,Tortas y hamburguesas el gordo,0,0,1,Burgers,low
+U1015,sirloin stockade,1,1,2,,low
+U1016,Cafeteria y Restaurant El Pacifico,2,2,2,"Cafeteria, Contemporary",medium
+U1016,El Rincón de San Francisco,2,2,2,Mexican,medium
+U1016,Gorditas Doa Gloria,2,2,2,Mexican,low
+U1016,La Cantina Restaurante,2,2,2,"Bar, Bar_Pub_Brewery",high
+U1016,La Posada del Virrey,2,2,2,International,high
+U1016,Restaurant Oriental Express,1,2,2,Chinese,medium
+U1016,Restaurante El Cielo Potosino,2,2,2,,medium
+U1016,Restaurante Guerra,2,2,2,,high
+U1016,Restaurante Marisco Sam,2,2,2,Seafood,medium
+U1016,Restaurante Versalles,2,2,0,,low
+U1016,Restaurante la Gran Via,2,2,2,,high
+U1016,Tortas Locas Hipocampo,2,2,0,Fast_Food,medium
+U1016,Unicols Pizza,2,2,2,Italian,low
+U1017,Mariscos Tia Licha,1,1,1,Family,medium
+U1017,Restaurant and Bar and Clothesline Carlos N Charlies,0,0,1,"Bar, Bar_Pub_Brewery",high
+U1017,Rincon del Bife,2,1,1,,high
+U1018,Abondance Restaurante Bar,0,1,1,Bar,low
+U1018,Cafeteria y Restaurant El Pacifico,1,1,1,"Cafeteria, Contemporary",medium
+U1018,El Club,1,1,1,,medium
+U1018,El Herradero Restaurante and Bar,1,1,0,Bar,medium
+U1018,El Rincon de San Francisco,1,1,1,Mexican,medium
+U1018,Potzocalli,1,0,1,,low
+U1018,Restaurante El Cielo Potosino,0,0,1,,medium
+U1018,Restaurante Guerra,1,1,1,,high
+U1018,la Estrella de Dimas,2,2,2,,medium
+U1018,pizza clasica,0,0,0,"Fast_Food, Pizzeria",medium
+U1019,Gorditas Doa Gloria,0,0,0,Mexican,low
+U1019,Koye Sushi,0,0,0,Chinese,high
+U1019,Mcdonalds Parque Tangamanga,0,0,0,"Burgers, Fast_Food",medium
+U1019,Restaurant la Chalita,0,0,0,,medium
+U1019,Restaurante El Cielo Potosino,0,0,0,,medium
+U1019,Restaurante Pueblo Bonito,0,0,0,,high
+U1019,Rincon Huasteco,0,0,0,,low
+U1019,Unicols Pizza,0,0,0,Italian,low
+U1019,crudalia,0,0,0,Bar,low
+U1020,Cafeteria cenidet,1,2,0,Cafeteria,low
+U1020,Mariscos Tia Licha,2,2,2,Family,medium
+U1020,Paniroles,2,2,1,Italian,medium
+U1020,Sanborns Casa Piedra,1,1,1,,medium
+U1021,Carreton de Flautas y Migadas,2,2,1,Mexican,low
+U1021,TACOS EL GUERO,2,2,2,Mexican,low
+U1021,tacos de la estacion,2,2,1,Mexican,low
+U1022,Cafeteria y Restaurant El Pacifico,1,1,2,"Cafeteria, Contemporary",medium
+U1022,El Club,0,2,1,,medium
+U1022,El Herradero Restaurante and Bar,2,2,2,Bar,medium
+U1022,El Rincon de San Francisco,0,0,0,Mexican,medium
+U1022,La Cantina Restaurante,2,2,2,"Bar, Bar_Pub_Brewery",high
+U1022,Restaurant El Muladar de Calzada,1,1,2,,medium
+U1022,Restaurant la Chalita,2,1,2,,medium
+U1022,Restaurant los Compadres,0,0,0,,high
+U1022,Restaurante Alhondiga,2,1,2,,medium
+U1022,Restaurante Bar El Gallinero,2,2,2,"Bar, Bar_Pub_Brewery",high
+U1022,Restaurante El Cielo Potosino,1,2,1,,medium
+U1022,Restaurante Marisco Sam,1,1,2,Seafood,medium
+U1022,Restaurante Versalles,2,1,1,,low
+U1022,Restaurante la Gran Via,2,1,1,,high
+U1023,Carreton de Flautas y Migadas,0,0,0,Mexican,low
+U1023,Little Cesarz,2,2,2,Pizzeria,medium
+U1023,tacos de la estacion,0,0,0,Mexican,low
+U1023,tortas hawai,0,0,0,Fast_Food,medium
+U1024,Cafeteria y Restaurant El Pacifico,2,2,2,"Cafeteria, Contemporary",medium
+U1024,El Rincón de San Francisco,1,1,1,Mexican,medium
+U1024,Gorditas Doa Gloria,1,1,1,Mexican,low
+U1024,La Virreina,1,1,1,Mexican,medium
+U1024,Luna Cafe,1,1,1,"Bar, Cafeteria",medium
+U1024,Preambulo Wifi Zone Cafe,1,1,1,"Cafe-Coffee_Shop, Cafeteria",medium
+U1024,Restaurant Oriental Express,1,2,1,Chinese,medium
+U1024,Restaurant Orizatlan,1,2,0,Mexican,medium
+U1024,Restaurant de Mariscos de Picon,2,2,2,Seafood,low
+U1024,Restaurant la Chalita,1,1,0,,medium
+U1024,Restaurante Bar El Gallinero,1,2,0,"Bar, Bar_Pub_Brewery",high
+U1024,Restaurante Marisco Sam,1,0,2,Seafood,medium
+U1024,Restaurante Versalles,1,1,0,,low
+U1024,Restaurante la Gran Via,2,2,0,,high
+U1024,puesto de tacos,1,1,0,Mexican,low
+U1025,Chaires,2,1,2,"Bakery, Cafeteria",medium
+U1025,La Virreina,2,1,0,Mexican,medium
+U1025,Restaurante Casa de las Flores,1,1,1,,high
+U1025,Restaurante El Chivero S.A. de C.V.,2,2,2,,high
+U1025,Restaurante la Cantina,2,2,2,"Bar, Bar_Pub_Brewery",medium
+U1025,Rincon Huasteco,2,2,2,,low
+U1025,don burguers,2,1,1,,low
+U1025,el lechon potosino,2,2,2,International,low
+U1025,puesto de tacos,0,0,0,Mexican,low
+U1025,sirloin stockade,1,1,1,,low
+U1025,tacos los volcanes,1,0,0,American,low
+U1026,Carnitas Mata  Calle 16 de Septiembre,0,0,0,,low
+U1026,Gorditas Dona Tota #132706,0,2,0,Mexican,medium
+U1026,TACOS CORRECAMINOS,2,2,2,Mexican,low
+U1026,cafe ambar,1,1,1,,low
+U1026,la perica hamburguesa,2,2,2,Italian,medium
+U1027,La Cantina Restaurante,1,1,1,"Bar, Bar_Pub_Brewery",high
+U1027,Pizzeria Julios,1,1,1,American,medium
+U1027,Restaurant Oriental Express,1,1,1,Chinese,medium
+U1027,Restaurante El Cielo Potosino,1,1,1,,medium
+U1027,Restaurante Guerra,0,0,0,,high
+U1027,Tortas Locas Hipocampo,1,1,1,Fast_Food,medium
+U1027,VIPS,1,1,1,American,low
+U1027,crudalia,1,1,1,Bar,low
+U1027,el pueblito,1,1,1,Mexican,medium
+U1027,rockabilly,1,1,1,Bar,low
+U1027,shi ro ie,1,1,1,Japanese,high
+U1028,Carreton de Flautas y Migadas,1,1,1,Mexican,low
+U1028,Little Cesarz,1,1,1,Pizzeria,medium
+U1028,Taqueria EL amigo,1,1,1,Mexican,low
+U1028,carnitas_mata,2,2,2,Mexican,medium
+U1028,palomo tec,2,2,2,Mexican,low
+U1028,tacos abi,0,0,0,Mexican,low
+U1028,vips,0,1,0,Mexican,medium
+U1029,Cabana Huasteca,0,0,0,Mexican,medium
+U1029,Gorditas Doa Gloria,0,1,0,Mexican,low
+U1029,La Posada del Virrey,1,1,1,International,high
+U1029,Restaurant Bar Hacienda los Martinez,2,1,1,Bar,medium
+U1029,Restaurante Casa de las Flores,1,1,1,,high
+U1029,Tortas Locas Hipocampo,1,1,1,Fast_Food,medium
+U1029,cafe punta del cielo,1,1,1,Cafeteria,medium
+U1029,crudalia,1,1,1,Bar,low
+U1029,puesto de tacos,1,1,0,Mexican,low
+U1029,rockabilly,1,1,1,Bar,low
+U1030,Arrachela Grill,0,0,0,,medium
+U1030,Cafeteria cenidet,1,0,1,Cafeteria,low
+U1030,El Oceano Dorado,2,2,2,Mexican,medium
+U1030,Paniroles,0,0,0,Italian,medium
+U1030,Restaurant Bar Coty y Pablo,0,0,0,Bar,low
+U1030,Restaurant Familiar El Chino,0,0,0,Vietnamese,medium
+U1030,Restaurant Las Mananitas,2,2,2,International,high
+U1030,Sanborns Casa Piedra,0,0,0,,medium
+U1031,TACOS CORRECAMINOS,0,0,0,Mexican,low
+U1031,TACOS EL GUERO,0,0,0,Mexican,low
+U1031,tacos abi,0,0,0,Mexican,low
+U1032,Cafeteria y Restaurant El Pacifico,0,0,0,"Cafeteria, Contemporary",medium
+U1032,Gorditas Doa Gloria,1,1,0,Mexican,low
+U1032,Koye Sushi,2,2,0,Chinese,high
+U1032,Pizzeria Julios,1,1,1,American,medium
+U1032,Restaurant Oriental Express,0,1,0,Chinese,medium
+U1032,Restaurant la Chalita,1,1,0,,medium
+U1032,Restaurante Marisco Sam,1,1,1,Seafood,medium
+U1032,Restaurante Tiberius,2,1,0,Pizzeria,medium
+U1032,Tortas Locas Hipocampo,1,1,1,Fast_Food,medium
+U1032,Unicols Pizza,1,1,0,Italian,low
+U1033,Cafe Chaires,1,0,0,Cafeteria,low
+U1033,El angel Restaurante,1,1,1,,high
+U1033,La Virreina,2,1,1,Mexican,medium
+U1033,Mariscos El Pescador,2,1,0,Seafood,medium
+U1033,Preambulo Wifi Zone Cafe,2,1,1,"Cafe-Coffee_Shop, Cafeteria",medium
+U1033,Restaurant la Chalita,1,1,1,,medium
+U1033,Restaurante El Reyecito,2,1,1,Fast_Food,medium
+U1033,Restaurante la Gran Via,2,1,2,,high
+U1033,Tortas Locas Hipocampo,2,2,2,Fast_Food,medium
+U1033,VIPS,2,1,0,American,low
+U1033,crudalia,2,1,1,Bar,low
+U1034,El Mundo de la Pasta,1,1,1,Italian,high
+U1034,Gordas de morales,1,0,1,Mexican,medium
+U1034,Mcdonalds Parque Tangamanga,1,1,1,"Burgers, Fast_Food",medium
+U1034,Restaurante de Mariscos la Langosta,0,0,0,Seafood,medium
+U1034,dairy queen,0,0,0,,low
+U1034,la Cochinita Pibil Restaurante Yucateco,0,0,0,Mexican,high
+U1035,El Oceano Dorado,1,2,1,Mexican,medium
+U1035,El cotorreo,2,1,2,"Family, Mexican",low
+U1035,McDonalds Centro,1,0,2,American,low
+U1035,Restaurant Las Mananitas,2,2,2,International,high
+U1035,Restaurant los Pinos,2,2,2,,medium
+U1035,Sanborns Casa Piedra,2,1,2,,medium
+U1036,Cabana Huasteca,2,2,2,Mexican,medium
+U1036,El Rincon de San Francisco,2,2,2,Mexican,medium
+U1036,El angel Restaurante,0,0,0,,high
+U1036,Gorditas Doa Gloria,1,2,2,Mexican,low
+U1036,Koye Sushi,2,2,2,Chinese,high
+U1036,La Cantina Restaurante,2,2,2,"Bar, Bar_Pub_Brewery",high
+U1036,Restaurant Bar Hacienda los Martinez,2,2,2,Bar,medium
+U1036,Restaurant Oriental Express,2,2,2,Chinese,medium
+U1036,Restaurante El Chivero S.A. de C.V.,2,2,1,,high
+U1036,Restaurante la Gran Via,2,2,2,,high
+U1036,Tortas Locas Hipocampo,2,2,2,Fast_Food,medium
+U1036,puesto de tacos,2,2,2,Mexican,low
+U1037,Cenaduria El RincÃ³n de Tlaquepaque,0,0,0,Mexican,medium
+U1037,Dominos Pizza,1,1,2,Pizzeria,medium
+U1037,KFC,2,2,1,"American, Game",low
+U1037,Potzocalli,2,2,2,,low
+U1037,Restaurante 75,0,0,0,,medium
+U1037,Restaurante la Cantina,1,0,0,"Bar, Bar_Pub_Brewery",medium
+U1037,Restaurante y Pescaderia Tampico,2,1,1,Seafood,high
+U1037,Rincon Huasteco,2,2,2,,low
+U1037,Sirlone,1,2,0,International,medium
+U1037,don burguers,1,1,1,,low
+U1037,la Estrella de Dimas,0,0,0,,medium
+U1038,Carls Jr,1,1,2,Burgers,medium
+U1038,Hamburguesas Valle Dorado,0,2,1,Burgers,low
+U1038,La Posada del Virrey,2,2,2,International,high
+U1038,Sirlone,1,2,2,International,medium
+U1038,Unicols Pizza,0,1,1,Italian,low
+U1039,TACOS CORRECAMINOS,1,1,2,Mexican,low
+U1039,churchs,1,1,2,,low
+U1039,la perica hamburguesa,2,2,1,Italian,medium
+U1040,El cotorreo,1,1,1,"Family, Mexican",low
+U1040,Giovannis,2,2,2,,low
+U1040,Kiku Cuernavaca,1,1,1,Japanese,medium
+U1040,Restaurant Bar Coty y Pablo,1,2,1,Bar,low
+U1041,Mariscos Tia Licha,2,2,1,Family,medium
+U1041,Paniroles,1,2,1,Italian,medium
+U1041,Restaurant Teely,2,2,2,,high
+U1041,Restaurant and Bar and Clothesline Carlos N Charlies,2,2,2,"Bar, Bar_Pub_Brewery",high
+U1041,Subway,2,2,2,Fast_Food,low
+U1041,Vips,1,1,1,,medium
+U1042,Mariscos Tia Licha,2,2,1,Family,medium
+U1042,Restaurant Las Mananitas,2,2,2,International,high
+U1042,Restaurant Teely,1,2,1,,high
+U1042,Sanborns Casa Piedra,2,2,2,,medium
+U1042,Subway,1,2,0,Fast_Food,low
+U1043,Hamburguesas La perica,1,1,1,Mexican,low
+U1043,Pollo_Frito_Buenos_Aires,1,2,1,Fast_Food,low
+U1043,Taqueria EL amigo,1,1,1,Mexican,low
+U1043,carnitas_mata,1,1,1,Mexican,medium
+U1043,palomo tec,1,1,1,Mexican,low
+U1044,Cafeteria cenidet,2,2,2,Cafeteria,low
+U1044,Chilis Cuernavaca,0,0,0,,medium
+U1044,Mariscos Tia Licha,2,2,2,Family,medium
+U1044,McDonalds Centro,1,2,1,American,low
+U1044,Restaurant Las Mananitas,2,2,2,International,high
+U1045,Cafeteria y Restaurant El Pacifico,0,0,0,"Cafeteria, Contemporary",medium
+U1045,Gorditas Doa Gloria,1,1,1,Mexican,low
+U1045,La Cantina Restaurante,1,2,2,"Bar, Bar_Pub_Brewery",high
+U1045,Luna Cafe,1,2,1,"Bar, Cafeteria",medium
+U1045,Restaurante El Chivero S.A. de C.V.,0,0,0,,high
+U1045,Restaurante Marisco Sam,2,2,2,Seafood,medium
+U1045,Restaurante Versalles,2,2,2,,low
+U1045,Tortas Locas Hipocampo,2,2,2,Fast_Food,medium
+U1045,Unicols Pizza,1,2,2,Italian,low
+U1045,puesto de tacos,2,1,1,Mexican,low
+U1046,Cafe Chaires,1,2,0,Cafeteria,low
+U1046,Carls Jr,1,2,2,Burgers,medium
+U1046,El angel Restaurante,2,2,2,,high
+U1046,Restaurant Wu Zhuo Yi,1,1,0,Chinese,medium
+U1046,Restaurante Tiberius,2,2,1,Pizzeria,medium
+U1046,Tortas Locas Hipocampo,1,2,1,Fast_Food,medium
+U1046,VIPS,1,1,2,American,low
+U1046,crudalia,2,1,2,Bar,low
+U1046,la Cantina,1,0,2,"Bar, Bar_Pub_Brewery",high
+U1047,dairy queen,0,0,0,,low
+U1047,shi ro ie,0,0,0,Japanese,high
+U1047,sirloin stockade,0,0,0,,low
+U1048,El angel Restaurante,2,2,0,,high
+U1048,Gordas de morales,2,2,2,Mexican,medium
+U1048,La Estrella de Dimas,2,2,2,Mexican,medium
+U1048,Michiko Restaurant Japones,2,2,1,Japanese,medium
+U1048,Restaurante Bar Fu-hao,0,1,0,Bar,high
+U1048,Restaurante de Mariscos la Langosta,1,0,2,Seafood,medium
+U1048,la Cantina,2,2,2,"Bar, Bar_Pub_Brewery",high
+U1049,Cafeteria y Restaurant El Pacifico,0,0,0,"Cafeteria, Contemporary",medium
+U1049,La Cantina Restaurante,0,0,0,"Bar, Bar_Pub_Brewery",high
+U1049,La Posada del Virrey,0,0,0,International,high
+U1049,Luna Cafe,0,0,0,"Bar, Cafeteria",medium
+U1049,Restaurant Oriental Express,0,0,0,Chinese,medium
+U1049,Restaurante Versalles,0,0,0,,low
+U1049,Tortas Locas Hipocampo,0,0,0,Fast_Food,medium
+U1049,crudalia,0,0,0,Bar,low
+U1049,puesto de tacos,0,0,0,Mexican,low
+U1050,Carreton de Flautas y Migadas,0,2,0,Mexican,low
+U1050,Gorditas Dona Tota #132584,0,0,0,Mexican,medium
+U1050,Hamburguesas La perica,0,0,0,Mexican,low
+U1050,Pollo_Frito_Buenos_Aires,0,0,0,Fast_Food,low
+U1050,Taqueria EL amigo,0,1,1,Mexican,low
+U1050,puesto de gorditas,0,2,0,Regional,low
+U1050,tacos de barbacoa enfrente del Tec,0,2,0,Mexican,low
+U1051,Cafeteria cenidet,1,1,1,Cafeteria,low
+U1051,Mariscos Tia Licha,1,2,1,Family,medium
+U1051,Paniroles,1,1,1,Italian,medium
+U1051,Sanborns Casa Piedra,1,1,2,,medium
+U1052,Chaires,2,2,1,"Bakery, Cafeteria",medium
+U1052,Dominos Pizza,2,2,1,Pizzeria,medium
+U1052,KFC,1,0,2,"American, Game",low
+U1052,Tortas y hamburguesas el gordo,1,1,1,Burgers,low
+U1053,Cabana Huasteca,1,2,1,Mexican,medium
+U1053,Cafeteria y Restaurant El Pacifico,2,2,1,"Cafeteria, Contemporary",medium
+U1053,El Club,2,2,1,,medium
+U1053,El Rincon de San Francisco,2,1,2,Mexican,medium
+U1053,La Fontana Pizza Restaurante and Cafe,2,2,0,"Cafeteria, Fast_Food",high
+U1053,Restaurant Oriental Express,2,1,2,Chinese,medium
+U1053,Restaurant la Chalita,2,1,2,,medium
+U1053,Restaurante Alhondiga,2,1,2,,medium
+U1053,Restaurante Casa de las Flores,2,2,2,,high
+U1053,Restaurante El Cielo Potosino,2,1,1,,medium
+U1053,Restaurante Marisco Sam,2,2,1,Seafood,medium
+U1053,Restaurante Pueblo Bonito,1,1,1,,high
+U1053,puesto de tacos,1,2,0,Mexican,low
+U1054,Cafeteria y Restaurant El Pacifico,1,1,1,"Cafeteria, Contemporary",medium
+U1054,El Rincon de San Francisco,2,2,2,Mexican,medium
+U1054,La Cantina Restaurante,2,2,1,"Bar, Bar_Pub_Brewery",high
+U1054,Luna Cafe,2,2,2,"Bar, Cafeteria",medium
+U1054,Restaurant de Mariscos de Picon,2,2,1,Seafood,low
+U1054,Restaurant la Chalita,2,1,1,,medium
+U1054,Restaurante El Cielo Potosino,2,2,0,,medium
+U1054,Restaurante Marisco Sam,2,2,2,Seafood,medium
+U1054,Restaurante Versalles,2,2,0,,low
+U1054,Restaurante la Gran Via,2,1,2,,high
+U1054,Unicols Pizza,2,2,2,Italian,low
+U1055,Cabana Huasteca,2,2,2,Mexican,medium
+U1055,Cafe Chaires,2,2,2,Cafeteria,low
+U1055,El Rincon de San Francisco,2,2,2,Mexican,medium
+U1055,El Rincón de San Francisco,2,2,2,Mexican,medium
+U1055,La Virreina,2,2,2,Mexican,medium
+U1055,Mariscos El Pescador,2,2,2,Seafood,medium
+U1055,Restaurante Bar Fu-hao,2,2,2,Bar,high
+U1055,Restaurante Casa de las Flores,2,2,2,,high
+U1055,Restaurante Versalles,1,2,2,,low
+U1055,puesto de tacos,2,2,2,Mexican,low
+U1056,El Club,2,2,2,,medium
+U1056,La Cantina Restaurante,2,2,2,"Bar, Bar_Pub_Brewery",high
+U1056,Restaurant Orizatlan,2,2,2,Mexican,medium
+U1056,Restaurante El Cielo Potosino,2,2,2,,medium
+U1056,Restaurante Guerra,2,2,2,,high
+U1056,Restaurante Pueblo Bonito,2,2,2,,high
+U1056,Restaurante Versalles,2,2,2,,low
+U1056,Restaurante la Estrella de Dima,0,0,0,,high
+U1056,Tortas Locas Hipocampo,2,2,2,Fast_Food,medium
+U1056,puesto de tacos,2,2,2,Mexican,low
+U1057,Gorditas Doa Gloria,1,0,1,Mexican,low
+U1057,La Posada del Virrey,1,0,0,International,high
+U1057,Mariscos El Pescador,0,1,1,Seafood,medium
+U1057,Preambulo Wifi Zone Cafe,1,0,1,"Cafe-Coffee_Shop, Cafeteria",medium
+U1057,Restaurante 75,1,1,1,,medium
+U1057,Restaurante El Chivero S.A. de C.V.,1,1,0,,high
+U1057,Restaurante El Reyecito,1,0,0,Fast_Food,medium
+U1057,la parroquia,1,0,0,Breakfast-Brunch,medium
+U1057,los Toneles,1,1,0,,high
+U1057,pizza clasica,1,1,1,"Fast_Food, Pizzeria",medium
+U1057,puesto de tacos,1,1,0,Mexican,low
+U1058,Hamburguesas saul,1,1,1,Cafeteria,low
+U1058,La Fontana Pizza Restaurante and Cafe,2,1,1,"Cafeteria, Fast_Food",high
+U1058,Pizzeria Julios,2,2,1,American,medium
+U1058,Restaurante El Cielo Potosino,2,2,2,,medium
+U1058,Restaurante Guerra,1,1,1,,high
+U1058,Restaurante Pueblo Bonito,2,2,2,,high
+U1058,Restaurante Tiberius,2,2,0,Pizzeria,medium
+U1058,Restaurante la Estrella de Dima,1,0,0,,high
+U1058,la Cochinita Pibil Restaurante Yucateco,2,2,2,Mexican,high
+U1058,pizza clasica,1,2,2,"Fast_Food, Pizzeria",medium
+U1059,Cabana Huasteca,2,2,2,Mexican,medium
+U1059,La Posada del Virrey,0,0,0,International,high
+U1059,La Virreina,1,1,1,Mexican,medium
+U1059,Mariscos El Pescador,2,2,1,Seafood,medium
+U1059,Preambulo Wifi Zone Cafe,2,2,2,"Cafe-Coffee_Shop, Cafeteria",medium
+U1059,Restaurant Wu Zhuo Yi,2,1,1,Chinese,medium
+U1059,Restaurante El Chivero S.A. de C.V.,1,1,0,,high
+U1059,Tortas Locas Hipocampo,2,2,2,Fast_Food,medium
+U1059,emilianos,2,1,2,Bar_Pub_Brewery,low
+U1059,puesto de tacos,2,1,1,Mexican,low
+U1060,Carreton de Flautas y Migadas,1,2,1,Mexican,low
+U1060,Little Cesarz,2,1,2,Pizzeria,medium
+U1060,churchs,2,2,2,,low
+U1060,tortas hawai,2,2,2,Fast_Food,medium
+U1061,Cabana Huasteca,2,2,2,Mexican,medium
+U1061,Cafe Chaires,1,2,2,Cafeteria,low
+U1061,Gordas de morales,2,2,1,Mexican,medium
+U1061,Gorditas Doa Gloria,1,2,1,Mexican,low
+U1061,Luna Cafe,2,2,2,"Bar, Cafeteria",medium
+U1061,Mariscos El Pescador,2,2,2,Seafood,medium
+U1061,Mcdonalds Parque Tangamanga,1,1,2,"Burgers, Fast_Food",medium
+U1061,Michiko Restaurant Japones,2,2,2,Japanese,medium
+U1061,Restaurante Bar Fu-hao,2,2,2,Bar,high
+U1061,Restaurante El Reyecito,1,2,1,Fast_Food,medium
+U1061,Restaurante Tiberius,1,1,1,Pizzeria,medium
+U1061,crudalia,1,2,1,Bar,low
+U1061,emilianos,2,2,2,Bar_Pub_Brewery,low
+U1061,la Cantina,2,2,2,"Bar, Bar_Pub_Brewery",high
+U1061,la parroquia,2,1,2,Breakfast-Brunch,medium
+U1061,los Toneles,2,2,2,,high
+U1061,puesto de tacos,1,2,1,Mexican,low
+U1061,tacos los volcanes,2,2,2,American,low
+U1062,Gorditas Doa Gloria,0,0,0,Mexican,low
+U1062,La Cantina Restaurante,0,0,0,"Bar, Bar_Pub_Brewery",high
+U1062,La Fontana Pizza Restaurante and Cafe,0,0,0,"Cafeteria, Fast_Food",high
+U1062,Pizzeria Julios,0,0,0,American,medium
+U1062,Restaurant la Chalita,0,0,0,,medium
+U1062,Restaurante El Cielo Potosino,0,0,0,,medium
+U1062,Restaurante la Gran Via,0,0,0,,high
+U1062,Tortas Locas Hipocampo,0,0,0,Fast_Food,medium
+U1062,puesto de tacos,0,0,0,Mexican,low
+U1063,Gorditas Dona Tota #132584,2,1,1,Mexican,medium
+U1063,Pollo_Frito_Buenos_Aires,1,0,1,Fast_Food,low
+U1063,carnitas mata calle Emilio Portes Gil,2,2,2,,low
+U1063,little pizza Emilio Portes Gil,1,2,1,Armenian,low
+U1063,vips,1,2,1,Mexican,medium
+U1064,Abondance Restaurante Bar,0,0,1,Bar,low
+U1064,El Herradero Restaurante and Bar,1,1,2,Bar,medium
+U1064,La Cantina Restaurante,2,0,2,"Bar, Bar_Pub_Brewery",high
+U1064,Restaurant Oriental Express,1,2,1,Chinese,medium
+U1064,Restaurante Marisco Sam,1,0,1,Seafood,medium
+U1065,Carnitas Mata  Calle 16 de Septiembre,1,1,1,,low
+U1065,Gorditas Dona Tota #132706,2,1,2,Mexican,medium
+U1065,TACOS CORRECAMINOS,1,1,1,Mexican,low
+U1065,cafe ambar,1,1,1,,low
+U1065,la perica hamburguesa,1,0,1,Italian,medium
+U1066,Giovannis,1,2,2,,low
+U1066,Kiku Cuernavaca,1,1,1,Japanese,medium
+U1066,Los Vikingos,1,2,2,,medium
+U1066,Restaurant Bar Coty y Pablo,2,1,0,Bar,low
+U1066,Restaurant Familiar El Chino,1,2,1,Vietnamese,medium
+U1067,Gorditas Dona Tota #132584,2,2,2,Mexican,medium
+U1067,Little Cesarz,1,1,1,Pizzeria,medium
+U1067,Taqueria EL amigo,1,2,2,Mexican,low
+U1067,palomo tec,1,0,1,Mexican,low
+U1067,puesto de gorditas,1,0,0,Regional,low
+U1067,vips,0,0,0,Mexican,medium
+U1068,Carreton de Flautas y Migadas,0,0,0,Mexican,low
+U1068,Little Cesarz,1,1,0,Pizzeria,medium
+U1068,Taqueria EL amigo,0,0,0,Mexican,low
+U1068,carnitas mata calle Emilio Portes Gil,0,0,0,,low
+U1068,palomo tec,1,1,1,Mexican,low
+U1068,tacos abi,1,1,1,Mexican,low
+U1068,tacos de barbacoa enfrente del Tec,1,1,1,Mexican,low
+U1068,vips,1,1,2,Mexican,medium
+U1069,Abondance Restaurante Bar,0,0,0,Bar,low
+U1069,Cenaduria El RincÃ³n de Tlaquepaque,0,0,0,Mexican,medium
+U1069,Hamburguesas Valle Dorado,0,0,0,Burgers,low
+U1069,KFC,1,0,0,"American, Game",low
+U1069,Potzocalli,0,0,0,,low
+U1069,Restaurante 75,0,0,0,,medium
+U1069,don burguers,0,2,0,,low
+U1069,el lechon potosino,0,0,0,International,low
+U1069,la Estrella de Dimas,0,0,0,,medium
+U1070,Hamburguesas La perica,2,2,1,Mexican,low
+U1070,Pollo_Frito_Buenos_Aires,1,1,1,Fast_Food,low
+U1070,carnitas_mata,1,1,0,Mexican,medium
+U1071,Cafeteria y Restaurant El Pacifico,2,2,2,"Cafeteria, Contemporary",medium
+U1071,El Rincon de San Francisco,2,2,2,Mexican,medium
+U1071,Gorditas Doa Gloria,1,1,1,Mexican,low
+U1071,La Cantina Restaurante,2,2,2,"Bar, Bar_Pub_Brewery",high
+U1071,La Posada del Virrey,2,2,2,International,high
+U1071,La Virreina,2,2,2,Mexican,medium
+U1071,Preambulo Wifi Zone Cafe,2,2,2,"Cafe-Coffee_Shop, Cafeteria",medium
+U1071,Restaurant Oriental Express,2,2,2,Chinese,medium
+U1071,Restaurant de Mariscos de Picon,2,2,2,Seafood,low
+U1071,Restaurante Alhondiga,2,1,2,,medium
+U1071,Restaurante Marisco Sam,1,2,2,Seafood,medium
+U1071,Unicols Pizza,2,2,2,Italian,low
+U1071,puesto de tacos,2,2,2,Mexican,low
+U1072,Arrachela Grill,1,2,2,,medium
+U1072,Cafeteria cenidet,0,1,0,Cafeteria,low
+U1072,El cotorreo,2,1,2,"Family, Mexican",low
+U1072,Restaurant los Pinos,0,0,0,,medium
+U1073,Cafe Chaires,0,0,0,Cafeteria,low
+U1073,El angel Restaurante,0,0,0,,high
+U1073,Gorditas Doa Gloria,0,0,0,Mexican,low
+U1073,La Cantina Restaurante,0,0,0,"Bar, Bar_Pub_Brewery",high
+U1073,La Posada del Virrey,0,0,0,International,high
+U1073,Restaurante El Chivero S.A. de C.V.,0,0,0,,high
+U1073,Restaurante El Cielo Potosino,0,0,0,,medium
+U1073,Restaurante Marisco Sam,0,0,0,Seafood,medium
+U1073,VIPS,0,0,0,American,low
+U1073,la parroquia,0,0,0,Breakfast-Brunch,medium
+U1073,los Toneles,0,0,0,,high
+U1074,Chilis Cuernavaca,2,2,2,,medium
+U1074,Log Yin,2,2,2,"Burgers, Mediterranean",low
+U1074,Los Vikingos,2,1,2,,medium
+U1075,Cafeteria y Restaurant El Pacifico,1,1,1,"Cafeteria, Contemporary",medium
+U1075,El Club,1,2,1,,medium
+U1075,El Herradero Restaurante and Bar,2,1,1,Bar,medium
+U1075,Gorditas Doa Gloria,1,2,1,Mexican,low
+U1075,Luna Cafe,1,1,0,"Bar, Cafeteria",medium
+U1075,Restaurant de Mariscos de Picon,2,2,0,Seafood,low
+U1075,Restaurante El Cielo Potosino,1,0,1,,medium
+U1075,Restaurante Guerra,2,1,2,,high
+U1075,Restaurante Pueblo Bonito,2,2,0,,high
+U1075,Restaurante Versalles,1,1,1,,low
+U1075,Restaurante la Estrella de Dima,2,2,2,,high
+U1075,Rincon Huasteco,1,1,1,,low
+U1076,Restaurant Oriental Express,2,2,2,Chinese,medium
+U1076,Restaurant Orizatlan,0,1,1,Mexican,medium
+U1076,Restaurant de Mariscos de Picon,2,2,1,Seafood,low
+U1076,Restaurant la Chalita,1,2,2,,medium
+U1076,Restaurante Bar El Gallinero,2,1,1,"Bar, Bar_Pub_Brewery",high
+U1077,Restaurant Orizatlan,0,1,1,Mexican,medium
+U1077,Restaurant la Chalita,2,2,1,,medium
+U1077,Restaurante Marisco Sam,1,2,2,Seafood,medium
+U1077,Tortas Locas Hipocampo,2,2,2,Fast_Food,medium
+U1077,puesto de tacos,2,2,2,Mexican,low
+U1078,El Club,1,1,1,,medium
+U1078,El Rincón de San Francisco,2,2,2,Mexican,medium
+U1078,Gorditas Doa Gloria,0,2,1,Mexican,low
+U1078,Hamburguesas saul,1,1,1,Cafeteria,low
+U1078,La Cantina Restaurante,2,2,2,"Bar, Bar_Pub_Brewery",high
+U1078,Luna Cafe,2,1,2,"Bar, Cafeteria",medium
+U1078,Restaurante Marisco Sam,2,2,2,Seafood,medium
+U1079,Log Yin,1,1,0,"Burgers, Mediterranean",low
+U1079,Mariscos Tia Licha,2,2,2,Family,medium
+U1079,Mikasa,1,2,1,Japanese,medium
+U1079,Restaurant Las Mananitas,2,2,2,International,high
+U1080,Hamburguesas La perica,2,2,2,Mexican,low
+U1080,Little Cesarz,1,1,1,Pizzeria,medium
+U1080,TACOS EL GUERO,1,1,1,Mexican,low
+U1080,carnitas mata calle Emilio Portes Gil,2,2,2,,low
+U1080,churchs,1,1,1,,low
+U1080,tacos de la estacion,1,1,1,Mexican,low
+U1081,Abondance Restaurante Bar,1,0,1,Bar,low
+U1081,Cafeteria y Restaurant El Pacifico,0,1,1,"Cafeteria, Contemporary",medium
+U1081,La Cantina Restaurante,0,1,1,"Bar, Bar_Pub_Brewery",high
+U1081,La Virreina,1,2,2,Mexican,medium
+U1081,Preambulo Wifi Zone Cafe,1,1,1,"Cafe-Coffee_Shop, Cafeteria",medium
+U1081,Restaurant Orizatlan,0,1,1,Mexican,medium
+U1081,Restaurant de Mariscos de Picon,0,0,0,Seafood,low
+U1081,Restaurante Pueblo Bonito,1,2,2,,high
+U1081,Tortas Locas Hipocampo,1,2,1,Fast_Food,medium
+U1081,pizza clasica,0,0,1,"Fast_Food, Pizzeria",medium
+U1081,puesto de tacos,1,0,1,Mexican,low
+U1082,Hamburguesas La perica,0,0,0,Mexican,low
+U1082,Little Cesarz,0,0,0,Pizzeria,medium
+U1082,Pollo_Frito_Buenos_Aires,0,0,0,Fast_Food,low
+U1082,Taqueria EL amigo,0,0,0,Mexican,low
+U1082,carnitas_mata,0,0,0,Mexican,medium
+U1082,palomo tec,1,1,1,Mexican,low
+U1082,puesto de gorditas,0,0,0,Regional,low
+U1082,tacos abi,0,0,0,Mexican,low
+U1082,tacos de barbacoa enfrente del Tec,0,0,0,Mexican,low
+U1083,Cafe Chaires,2,2,2,Cafeteria,low
+U1083,Gordas de morales,1,1,1,Mexican,medium
+U1083,La Estrella de Dimas,2,2,2,Mexican,medium
+U1083,Michiko Restaurant Japones,2,2,2,Japanese,medium
+U1083,Restaurant Wu Zhuo Yi,1,2,2,Chinese,medium
+U1083,Restaurante El Reyecito,2,2,1,Fast_Food,medium
+U1083,Restaurante de Mariscos la Langosta,0,0,0,Seafood,medium
+U1083,Restaurante la Parroquia Potosina,2,2,2,Contemporary,high
+U1083,Sushi Itto,1,2,2,Japanese,medium
+U1084,Carls Jr,2,2,2,Burgers,medium
+U1084,El Mundo de la Pasta,2,2,2,Italian,high
+U1084,Gordas de morales,1,0,1,Mexican,medium
+U1084,La Posada del Virrey,2,2,2,International,high
+U1084,Preambulo Wifi Zone Cafe,2,2,2,"Cafe-Coffee_Shop, Cafeteria",medium
+U1084,Restaurante Tiberius,1,0,2,Pizzeria,medium
+U1084,Restaurante la Gran Via,2,2,2,,high
+U1084,Sushi Itto,2,2,2,Japanese,medium
+U1084,Tortas Locas Hipocampo,2,2,2,Fast_Food,medium
+U1084,la Cantina,2,2,2,"Bar, Bar_Pub_Brewery",high
+U1085,El Club,2,2,2,,medium
+U1085,Hamburguesas saul,0,0,0,Cafeteria,low
+U1085,Pizzeria Julios,0,2,2,American,medium
+U1085,Restaurant Bar Hacienda los Martinez,2,2,1,Bar,medium
+U1085,Restaurant Oriental Express,0,0,0,Chinese,medium
+U1085,Restaurante Pueblo Bonito,2,2,2,,high
+U1085,Restaurante la Estrella de Dima,2,2,2,,high
+U1085,la Cochinita Pibil Restaurante Yucateco,2,2,2,Mexican,high
+U1085,pizza clasica,2,2,2,"Fast_Food, Pizzeria",medium
+U1085,puesto de tacos,2,2,2,Mexican,low
+U1086,Luna Cafe,2,2,2,"Bar, Cafeteria",medium
+U1086,Restaurante Alhondiga,1,1,1,,medium
+U1086,Restaurante Marisco Sam,1,1,1,Seafood,medium
+U1086,Restaurante la Gran Via,2,2,2,,high
+U1086,Tortas Locas Hipocampo,2,1,1,Fast_Food,medium
+U1086,VIPS,1,1,1,American,low
+U1086,cafe punta del cielo,2,1,2,Cafeteria,medium
+U1086,crudalia,1,1,1,Bar,low
+U1086,rockabilly,2,0,1,Bar,low
+U1087,Carreton de Flautas y Migadas,1,2,1,Mexican,low
+U1087,Taqueria EL amigo,2,2,1,Mexican,low
+U1087,carnitas mata calle Emilio Portes Gil,1,1,0,,low
+U1087,little pizza Emilio Portes Gil,2,2,1,Armenian,low
+U1087,puesto de gorditas,1,2,1,Regional,low
+U1087,tacos abi,1,2,1,Mexican,low
+U1087,tacos de barbacoa enfrente del Tec,1,2,1,Mexican,low
+U1087,vips,1,2,1,Mexican,medium
+U1088,Abondance Restaurante Bar,1,2,2,Bar,low
+U1088,Cafeteria y Restaurant El Pacifico,2,2,2,"Cafeteria, Contemporary",medium
+U1088,El Club,1,2,2,,medium
+U1088,El Herradero Restaurante and Bar,1,2,2,Bar,medium
+U1088,Luna Cafe,2,2,2,"Bar, Cafeteria",medium
+U1088,Potzocalli,2,2,2,,low
+U1088,Restaurante 75,2,2,1,,medium
+U1088,Restaurante Versalles,2,1,2,,low
+U1088,Restaurante la Cantina,0,0,0,"Bar, Bar_Pub_Brewery",medium
+U1088,Restaurante y Pescaderia Tampico,2,2,2,Seafood,high
+U1088,Rincon Huasteco,0,2,2,,low
+U1088,la Estrella de Dimas,2,2,2,,medium
+U1089,Cabana Huasteca,1,1,1,Mexican,medium
+U1089,Gorditas Doa Gloria,1,1,1,Mexican,low
+U1089,Koye Sushi,0,0,0,Chinese,high
+U1089,La Virreina,1,1,1,Mexican,medium
+U1089,Pizzeria Julios,1,1,1,American,medium
+U1089,Restaurant la Chalita,0,0,0,,medium
+U1089,Restaurante El Chivero S.A. de C.V.,1,1,1,,high
+U1089,Restaurante Tiberius,1,1,1,Pizzeria,medium
+U1089,Sushi Itto,1,1,1,Japanese,medium
+U1089,Tortas Locas Hipocampo,1,1,1,Fast_Food,medium
+U1089,VIPS,1,1,1,American,low
+U1089,crudalia,1,1,1,Bar,low
+U1089,la Cantina,1,1,1,"Bar, Bar_Pub_Brewery",high
+U1089,shi ro ie,1,1,1,Japanese,high
+U1090,Cafe Chaires,1,1,2,Cafeteria,low
+U1090,El Rincon de San Francisco,2,2,2,Mexican,medium
+U1090,La Cantina Restaurante,2,2,2,"Bar, Bar_Pub_Brewery",high
+U1090,La Posada del Virrey,2,2,2,International,high
+U1090,Restaurante El Cielo Potosino,2,2,2,,medium
+U1090,Restaurante Versalles,1,2,1,,low
+U1090,Tortas Locas Hipocampo,2,2,2,Fast_Food,medium
+U1090,cafe punta del cielo,2,2,2,Cafeteria,medium
+U1090,el pueblito,2,2,2,Mexican,medium
+U1090,la parroquia,2,2,2,Breakfast-Brunch,medium
+U1091,Cafe Chaires,2,2,2,Cafeteria,low
+U1091,Carls Jr,1,1,1,Burgers,medium
+U1091,El Mundo de la Pasta,1,1,1,Italian,high
+U1091,Mariscos El Pescador,2,2,2,Seafood,medium
+U1091,Mcdonalds Parque Tangamanga,1,1,1,"Burgers, Fast_Food",medium
+U1091,dairy queen,2,2,2,,low
+U1091,los Toneles,0,1,1,,high
+U1091,puesto de tacos,0,1,1,Mexican,low
+U1091,shi ro ie,1,2,2,Japanese,high
+U1092,Cafe Chaires,1,0,0,Cafeteria,low
+U1092,El Rincon de San Francisco,2,1,1,Mexican,medium
+U1092,Gordas de morales,1,1,1,Mexican,medium
+U1092,Restaurante El Reyecito,0,0,0,Fast_Food,medium
+U1092,Restaurante la Cantina,1,0,0,"Bar, Bar_Pub_Brewery",medium
+U1092,Tortas Locas Hipocampo,0,0,0,Fast_Food,medium
+U1093,Giovannis,2,2,1,,low
+U1093,Kiku Cuernavaca,2,2,2,Japanese,medium
+U1093,Log Yin,2,2,1,"Burgers, Mediterranean",low
+U1093,Los Vikingos,1,1,0,,medium
+U1093,Restaurant Bar Coty y Pablo,2,2,2,Bar,low
+U1093,Restaurant Familiar El Chino,2,2,2,Vietnamese,medium
+U1093,Sanborns Casa Piedra,2,2,2,,medium
+U1093,Vips,2,2,2,,medium
+U1094,Abondance Restaurante Bar,0,1,0,Bar,low
+U1094,El Herradero Restaurante and Bar,0,1,0,Bar,medium
+U1094,Potzocalli,0,1,1,,low
+U1094,Restaurante 75,0,1,0,,medium
+U1094,Restaurante la Cantina,0,1,0,"Bar, Bar_Pub_Brewery",medium
+U1094,Restaurante y Pescaderia Tampico,0,0,0,Seafood,high
+U1094,Rincon Huasteco,0,1,0,,low
+U1094,la Estrella de Dimas,0,0,0,,medium
+U1095,Carls Jr,1,1,1,Burgers,medium
+U1095,El Mundo de la Pasta,2,2,2,Italian,high
+U1095,Gordas de morales,2,2,2,Mexican,medium
+U1095,Mcdonalds Parque Tangamanga,1,2,1,"Burgers, Fast_Food",medium
+U1095,Michiko Restaurant Japones,2,2,2,Japanese,medium
+U1095,Pizzeria Julios,1,2,2,American,medium
+U1095,Restaurante El Chivero S.A. de C.V.,1,1,1,,high
+U1095,Restaurante Tiberius,1,2,2,Pizzeria,medium
+U1095,Sushi Itto,2,2,2,Japanese,medium
+U1095,la Cochinita Pibil Restaurante Yucateco,2,2,2,Mexican,high
+U1096,El Rincon de San Francisco,2,2,2,Mexican,medium
+U1096,Gordas de morales,1,2,1,Mexican,medium
+U1096,Mariscos El Pescador,1,2,1,Seafood,medium
+U1096,Mcdonalds Parque Tangamanga,1,0,2,"Burgers, Fast_Food",medium
+U1096,Restaurante El Chivero S.A. de C.V.,1,1,0,,high
+U1096,Sushi Itto,1,2,1,Japanese,medium
+U1096,emilianos,2,2,2,Bar_Pub_Brewery,low
+U1096,la Cantina,2,2,2,"Bar, Bar_Pub_Brewery",high
+U1096,la Cochinita Pibil Restaurante Yucateco,2,2,2,Mexican,high
+U1096,shi ro ie,2,2,2,Japanese,high
+U1096,tacos los volcanes,1,2,2,American,low
+U1097,Carls Jr,2,2,1,Burgers,medium
+U1097,Koye Sushi,2,1,0,Chinese,high
+U1097,La Fontana Pizza Restaurante and Cafe,2,2,2,"Cafeteria, Fast_Food",high
+U1097,Mcdonalds Parque Tangamanga,2,0,1,"Burgers, Fast_Food",medium
+U1097,Michiko Restaurant Japones,2,2,1,Japanese,medium
+U1097,Restaurante Tiberius,2,1,1,Pizzeria,medium
+U1097,Restaurante de Mariscos la Langosta,2,1,1,Seafood,medium
+U1097,crudalia,2,2,1,Bar,low
+U1097,dairy queen,1,1,1,,low
+U1097,emilianos,2,2,1,Bar_Pub_Brewery,low
+U1097,la Cantina,1,0,1,"Bar, Bar_Pub_Brewery",high
+U1097,la parroquia,1,1,0,Breakfast-Brunch,medium
+U1097,tacos los volcanes,2,1,1,American,low
+U1098,Cafeteria y Restaurant El Pacifico,2,1,1,"Cafeteria, Contemporary",medium
+U1098,Carls Jr,2,2,1,Burgers,medium
+U1098,Hamburguesas saul,1,1,0,Cafeteria,low
+U1098,Koye Sushi,2,1,1,Chinese,high
+U1098,La Posada del Virrey,1,2,2,International,high
+U1098,Restaurant la Chalita,1,1,1,,medium
+U1098,Restaurante El Reyecito,1,2,1,Fast_Food,medium
+U1098,Restaurante Marisco Sam,2,1,2,Seafood,medium
+U1098,Tortas Locas Hipocampo,1,2,1,Fast_Food,medium
+U1098,Unicols Pizza,1,2,1,Italian,low
+U1098,crudalia,1,2,1,Bar,low
+U1098,puesto de tacos,1,1,1,Mexican,low
+U1099,Gorditas Doa Gloria,2,2,2,Mexican,low
+U1099,Hamburguesas saul,0,0,0,Cafeteria,low
+U1099,Pizzeria Julios,1,1,2,American,medium
+U1099,Restaurant Oriental Express,1,1,1,Chinese,medium
+U1099,Restaurant la Chalita,0,1,1,,medium
+U1099,Restaurante Guerra,1,1,1,,high
+U1099,Restaurante Marisco Sam,2,2,2,Seafood,medium
+U1099,Restaurante Pueblo Bonito,1,1,0,,high
+U1099,Restaurante la Gran Via,1,1,1,,high
+U1099,Unicols Pizza,1,1,0,Italian,low
+U1099,pizza clasica,2,2,2,"Fast_Food, Pizzeria",medium
+U1100,Log Yin,2,2,1,"Burgers, Mediterranean",low
+U1100,Mariscos Tia Licha,2,2,2,Family,medium
+U1100,Restaurant los Pinos,2,1,1,,medium
+U1100,Sanborns Casa Piedra,2,1,1,,medium
+U1100,Subway,2,1,0,Fast_Food,low
+U1100,Vips,2,2,2,,medium
+U1101,Cafeteria y Restaurant El Pacifico,2,2,1,"Cafeteria, Contemporary",medium
+U1101,El Rincón de San Francisco,0,0,0,Mexican,medium
+U1101,La Cantina Restaurante,2,1,1,"Bar, Bar_Pub_Brewery",high
+U1101,Luna Cafe,0,0,0,"Bar, Cafeteria",medium
+U1101,Restaurant Orizatlan,2,1,1,Mexican,medium
+U1101,Restaurant de Mariscos de Picon,1,1,1,Seafood,low
+U1101,Restaurant la Chalita,2,2,1,,medium
+U1101,Restaurante Bar El Gallinero,1,1,1,"Bar, Bar_Pub_Brewery",high
+U1101,Restaurante Versalles,2,0,2,,low
+U1101,Unicols Pizza,1,0,1,Italian,low
+U1102,Hamburguesas Valle Dorado,2,2,0,Burgers,low
+U1102,Sirlone,2,2,2,International,medium
+U1102,Tortas y hamburguesas el gordo,2,2,0,Burgers,low
+U1102,don burguers,2,2,0,,low
+U1102,el lechon potosino,2,2,2,International,low
+U1103,Gorditas Dona Tota #132584,1,2,1,Mexican,medium
+U1103,Little Cesarz,2,2,2,Pizzeria,medium
+U1103,Taqueria EL amigo,0,0,2,Mexican,low
+U1103,carnitas_mata,2,2,2,Mexican,medium
+U1103,little pizza Emilio Portes Gil,1,2,2,Armenian,low
+U1103,palomo tec,1,2,0,Mexican,low
+U1103,tacos abi,1,0,2,Mexican,low
+U1103,vips,1,2,0,Mexican,medium
+U1104,Cafeteria y Restaurant El Pacifico,2,1,1,"Cafeteria, Contemporary",medium
+U1104,El Rincon de San Francisco,2,1,1,Mexican,medium
+U1104,Gorditas Doa Gloria,1,2,1,Mexican,low
+U1104,La Cantina Restaurante,1,1,1,"Bar, Bar_Pub_Brewery",high
+U1104,Luna Cafe,1,2,1,"Bar, Cafeteria",medium
+U1104,Preambulo Wifi Zone Cafe,2,1,1,"Cafe-Coffee_Shop, Cafeteria",medium
+U1104,Restaurant El Muladar de Calzada,1,1,2,,medium
+U1104,Restaurant de Mariscos de Picon,0,0,1,Seafood,low
+U1104,Restaurante Casa de las Flores,1,2,1,,high
+U1104,Restaurante El Cielo Potosino,1,1,2,,medium
+U1104,Tortas Locas Hipocampo,2,2,1,Fast_Food,medium
+U1104,puesto de tacos,1,2,1,Mexican,low
+U1105,Abondance Restaurante Bar,0,0,0,Bar,low
+U1105,El Herradero Restaurante and Bar,0,0,0,Bar,medium
+U1105,La Cantina Restaurante,0,0,0,"Bar, Bar_Pub_Brewery",high
+U1105,Restaurant El Muladar de Calzada,0,0,0,,medium
+U1105,Restaurant de Mariscos de Picon,0,0,0,Seafood,low
+U1105,Restaurant los Compadres,0,0,0,,high
+U1105,Restaurante y Pescaderia Tampico,0,0,0,Seafood,high
+U1105,Rincon Huasteco,0,0,0,,low
+U1106,Cabana Huasteca,2,2,1,Mexican,medium
+U1106,Cafeteria y Restaurant El Pacifico,0,0,0,"Cafeteria, Contemporary",medium
+U1106,El Rincón de San Francisco,0,0,0,Mexican,medium
+U1106,Gorditas Doa Gloria,2,1,1,Mexican,low
+U1106,Koye Sushi,2,2,2,Chinese,high
+U1106,La Cantina Restaurante,0,0,0,"Bar, Bar_Pub_Brewery",high
+U1106,La Posada del Virrey,2,2,2,International,high
+U1106,La Virreina,2,1,0,Mexican,medium
+U1106,Luna Cafe,1,1,1,"Bar, Cafeteria",medium
+U1106,Preambulo Wifi Zone Cafe,2,2,1,"Cafe-Coffee_Shop, Cafeteria",medium
+U1106,Restaurant Oriental Express,2,0,0,Chinese,medium
+U1106,Restaurant de Mariscos de Picon,2,1,1,Seafood,low
+U1106,Restaurante Casa de las Flores,0,0,0,,high
+U1106,Restaurante El Chivero S.A. de C.V.,2,2,2,,high
+U1106,Restaurante El Cielo Potosino,2,2,1,,medium
+U1106,Restaurante Guerra,2,1,2,,high
+U1106,Tortas Locas Hipocampo,2,2,2,Fast_Food,medium
+U1106,Unicols Pizza,0,1,0,Italian,low
+U1107,Gorditas Dona Tota #132584,2,2,2,Mexican,medium
+U1107,Little Cesarz,2,2,2,Pizzeria,medium
+U1107,carnitas mata calle Emilio Portes Gil,2,2,1,,low
+U1108,Cafe Chaires,1,2,1,Cafeteria,low
+U1108,Cafeteria y Restaurant El Pacifico,2,1,2,"Cafeteria, Contemporary",medium
+U1108,Gordas de morales,2,2,2,Mexican,medium
+U1108,La Virreina,1,1,1,Mexican,medium
+U1108,Mariscos El Pescador,2,2,2,Seafood,medium
+U1108,Mcdonalds Parque Tangamanga,1,1,0,"Burgers, Fast_Food",medium
+U1108,Restaurante El Reyecito,1,2,1,Fast_Food,medium
+U1108,Restaurante Tiberius,1,1,1,Pizzeria,medium
+U1108,Restaurante la Parroquia Potosina,2,2,1,Contemporary,high
+U1108,Tortas Locas Hipocampo,1,2,1,Fast_Food,medium
+U1109,Cafeteria y Restaurant El Pacifico,2,2,2,"Cafeteria, Contemporary",medium
+U1109,La Virreina,2,2,2,Mexican,medium
+U1109,Pizzeria Julios,1,1,1,American,medium
+U1109,Restaurant Oriental Express,2,2,2,Chinese,medium
+U1109,Restaurant la Chalita,2,2,2,,medium
+U1109,Restaurante Alhondiga,2,2,2,,medium
+U1109,Restaurante Tiberius,2,2,2,Pizzeria,medium
+U1109,Tortas Locas Hipocampo,2,2,2,Fast_Food,medium
+U1109,Unicols Pizza,1,1,1,Italian,low
+U1109,puesto de tacos,2,2,2,Mexican,low
+U1110,Giovannis,2,2,2,,low
+U1110,Kiku Cuernavaca,2,2,2,Japanese,medium
+U1110,Restaurant Familiar El Chino,2,2,2,Vietnamese,medium
+U1110,Subway,1,2,1,Fast_Food,low
+U1111,Cenaduria El RincÃ³n de Tlaquepaque,2,2,1,Mexican,medium
+U1111,Dominos Pizza,0,0,0,Pizzeria,medium
+U1111,Hamburguesas Valle Dorado,1,1,1,Burgers,low
+U1111,KFC,2,1,0,"American, Game",low
+U1111,Potzocalli,2,1,0,,low
+U1111,Restaurante la Cantina,2,2,2,"Bar, Bar_Pub_Brewery",medium
+U1111,Sirlone,2,2,2,International,medium
+U1111,Tortas y hamburguesas el gordo,0,0,0,Burgers,low
+U1111,don burguers,0,0,0,,low
+U1111,la Estrella de Dimas,1,0,0,,medium
+U1111,sirloin stockade,1,1,1,,low
+U1112,Cafe Chaires,0,0,1,Cafeteria,low
+U1112,Gorditas Doa Gloria,1,0,0,Mexican,low
+U1112,Koye Sushi,1,0,0,Chinese,high
+U1112,La Posada del Virrey,1,1,1,International,high
+U1112,Mcdonalds Parque Tangamanga,0,0,0,"Burgers, Fast_Food",medium
+U1112,Restaurante Bar Fu-hao,0,0,0,Bar,high
+U1112,Restaurante Casa de las Flores,0,0,0,,high
+U1112,Restaurante El Chivero S.A. de C.V.,0,1,1,,high
+U1112,Restaurante El Cielo Potosino,0,0,1,,medium
+U1112,Restaurante El Reyecito,0,0,0,Fast_Food,medium
+U1112,crudalia,1,0,0,Bar,low
+U1112,la Cantina,1,1,1,"Bar, Bar_Pub_Brewery",high
+U1112,la parroquia,0,0,1,Breakfast-Brunch,medium
+U1113,Cafeteria y Restaurant El Pacifico,0,0,0,"Cafeteria, Contemporary",medium
+U1113,El Herradero Restaurante and Bar,2,2,1,Bar,medium
+U1113,Koye Sushi,1,2,1,Chinese,high
+U1113,Restaurant la Chalita,1,2,0,,medium
+U1113,Restaurante El Reyecito,2,2,1,Fast_Food,medium
+U1113,Sirlone,0,0,0,International,medium
+U1113,Tortas Locas Hipocampo,1,2,1,Fast_Food,medium
+U1113,Unicols Pizza,0,1,0,Italian,low
+U1114,Cabana Huasteca,0,0,0,Mexican,medium
+U1114,El angel Restaurante,0,0,0,,high
+U1114,Gordas de morales,0,0,0,Mexican,medium
+U1114,Gorditas Doa Gloria,0,0,0,Mexican,low
+U1114,La Estrella de Dimas,1,2,1,Mexican,medium
+U1114,La Fontana Pizza Restaurante and Cafe,0,0,0,"Cafeteria, Fast_Food",high
+U1114,Pizzeria Julios,1,1,1,American,medium
+U1114,Restaurante Tiberius,0,0,0,Pizzeria,medium
+U1114,Sushi Itto,0,0,0,Japanese,medium
+U1114,VIPS,0,0,0,American,low
+U1114,puesto de tacos,0,0,0,Mexican,low
+U1115,Abondance Restaurante Bar,1,0,1,Bar,low
+U1115,El Herradero Restaurante and Bar,2,2,2,Bar,medium
+U1115,Potzocalli,1,2,2,,low
+U1115,Restaurante 75,1,1,1,,medium
+U1115,Restaurante la Cantina,2,2,2,"Bar, Bar_Pub_Brewery",medium
+U1115,Restaurante y Pescaderia Tampico,0,0,1,Seafood,high
+U1115,Rincon Huasteco,2,2,2,,low
+U1115,la Estrella de Dimas,2,2,2,,medium
+U1116,El Rincon de San Francisco,2,2,2,Mexican,medium
+U1116,Gorditas Doa Gloria,2,2,2,Mexican,low
+U1116,La Cantina Restaurante,2,2,2,"Bar, Bar_Pub_Brewery",high
+U1116,Preambulo Wifi Zone Cafe,1,2,2,"Cafe-Coffee_Shop, Cafeteria",medium
+U1116,Restaurant Bar Hacienda los Martinez,0,2,2,Bar,medium
+U1116,Restaurant Orizatlan,0,2,2,Mexican,medium
+U1116,Restaurant la Chalita,2,2,2,,medium
+U1116,Restaurante Casa de las Flores,2,2,2,,high
+U1116,Restaurante Marisco Sam,0,0,0,Seafood,medium
+U1116,Tortas Locas Hipocampo,2,2,2,Fast_Food,medium
+U1116,puesto de tacos,2,2,2,Mexican,low
+U1117,Arrachela Grill,2,2,1,,medium
+U1117,Cafeteria cenidet,1,1,2,Cafeteria,low
+U1117,El Oceano Dorado,1,1,1,Mexican,medium
+U1117,El cotorreo,1,2,2,"Family, Mexican",low
+U1117,Mikasa,0,0,1,Japanese,medium
+U1117,Restaurant los Pinos,1,1,1,,medium
+U1118,Chilis Cuernavaca,0,0,0,,medium
+U1118,Mariscos Tia Licha,0,0,0,Family,medium
+U1118,McDonalds Centro,0,0,0,American,low
+U1118,Restaurant Teely,0,0,0,,high
+U1118,Restaurant and Bar and Clothesline Carlos N Charlies,0,0,0,"Bar, Bar_Pub_Brewery",high
+U1118,Subway,2,0,0,Fast_Food,low
+U1118,Vips,0,0,0,,medium
+U1119,Mariscos Tia Licha,2,2,2,Family,medium
+U1119,McDonalds Centro,2,2,2,American,low
+U1119,Restaurant Las Mananitas,2,2,2,International,high
+U1119,Subway,0,0,0,Fast_Food,low
+U1119,Vips,2,2,2,,medium
+U1120,Cafeteria y Restaurant El Pacifico,1,1,1,"Cafeteria, Contemporary",medium
+U1120,Cenaduria El RincÃ³n de Tlaquepaque,1,0,2,Mexican,medium
+U1120,El Herradero Restaurante and Bar,2,2,2,Bar,medium
+U1120,Restaurant la Chalita,0,0,0,,medium
+U1120,Restaurante la Gran Via,1,2,2,,high
+U1120,Tortas Locas Hipocampo,0,0,0,Fast_Food,medium
+U1120,don burguers,2,2,2,,low
+U1120,el lechon potosino,2,2,1,International,low
+U1120,la Cantina,1,1,1,"Bar, Bar_Pub_Brewery",high
+U1121,Kiku Cuernavaca,2,2,2,Japanese,medium
+U1121,Restaurant Bar Coty y Pablo,2,2,2,Bar,low
+U1121,Restaurant Familiar El Chino,2,2,2,Vietnamese,medium
+U1121,Subway,0,0,0,Fast_Food,low
+U1122,Cabana Huasteca,2,1,2,Mexican,medium
+U1122,El angel Restaurante,2,2,2,,high
+U1122,Gorditas Doa Gloria,2,1,1,Mexican,low
+U1122,Koye Sushi,2,2,2,Chinese,high
+U1122,La Fontana Pizza Restaurante and Cafe,2,2,2,"Cafeteria, Fast_Food",high
+U1122,Pizzeria Julios,2,2,2,American,medium
+U1122,Preambulo Wifi Zone Cafe,2,1,1,"Cafe-Coffee_Shop, Cafeteria",medium
+U1122,Restaurant la Chalita,2,2,2,,medium
+U1122,Restaurante El Chivero S.A. de C.V.,1,1,1,,high
+U1122,Restaurante Guerra,2,1,1,,high
+U1122,Restaurante Tiberius,2,0,2,Pizzeria,medium
+U1122,Tortas Locas Hipocampo,2,2,1,Fast_Food,medium
+U1123,Carreton de Flautas y Migadas,1,1,1,Mexican,low
+U1123,Gorditas Dona Tota #132584,1,2,0,Mexican,medium
+U1123,Hamburguesas La perica,1,2,1,Mexican,low
+U1123,Little Cesarz,1,2,1,Pizzeria,medium
+U1123,carnitas_mata,1,2,1,Mexican,medium
+U1123,little pizza Emilio Portes Gil,1,2,1,Armenian,low
+U1123,tacos de barbacoa enfrente del Tec,1,1,1,Mexican,low
+U1123,vips,2,2,2,Mexican,medium
+U1124,Abondance Restaurante Bar,1,1,1,Bar,low
+U1124,Cafeteria y Restaurant El Pacifico,1,1,1,"Cafeteria, Contemporary",medium
+U1124,El Club,1,1,0,,medium
+U1124,El Herradero Restaurante and Bar,1,1,1,Bar,medium
+U1124,Potzocalli,1,1,1,,low
+U1124,Restaurant de Mariscos de Picon,1,1,1,Seafood,low
+U1124,Restaurante 75,1,1,1,,medium
+U1124,Restaurante la Cantina,1,0,1,"Bar, Bar_Pub_Brewery",medium
+U1124,Restaurante la Estrella de Dima,0,1,0,,high
+U1124,Restaurante y Pescaderia Tampico,1,1,1,Seafood,high
+U1125,Cafeteria y Restaurant El Pacifico,1,2,1,"Cafeteria, Contemporary",medium
+U1125,El Club,0,0,2,,medium
+U1125,Restaurant Oriental Express,1,1,1,Chinese,medium
+U1125,Restaurant la Chalita,2,2,1,,medium
+U1125,Restaurante Alhondiga,1,2,1,,medium
+U1125,Restaurante El Cielo Potosino,1,2,1,,medium
+U1125,Restaurante Guerra,1,0,1,,high
+U1125,Restaurante Marisco Sam,1,0,2,Seafood,medium
+U1125,Restaurante Pueblo Bonito,1,1,1,,high
+U1125,Restaurante la Estrella de Dima,2,1,1,,high
+U1125,pizza clasica,1,1,2,"Fast_Food, Pizzeria",medium
+U1126,Abondance Restaurante Bar,0,0,0,Bar,low
+U1126,El Herradero Restaurante and Bar,2,2,2,Bar,medium
+U1126,El Rincón de San Francisco,2,2,2,Mexican,medium
+U1126,La Cantina Restaurante,2,1,1,"Bar, Bar_Pub_Brewery",high
+U1126,Luna Cafe,2,1,1,"Bar, Cafeteria",medium
+U1126,Potzocalli,2,2,1,,low
+U1126,Restaurant la Chalita,1,0,1,,medium
+U1126,Restaurant los Compadres,0,0,0,,high
+U1126,Restaurante y Pescaderia Tampico,1,2,1,Seafood,high
+U1126,Rincon Huasteco,0,0,0,,low
+U1127,Chilis Cuernavaca,2,0,2,,medium
+U1127,Rincon del Bife,2,2,2,,high
+U1127,Sanborns Casa Piedra,2,2,2,,medium
+U1127,Subway,2,1,1,Fast_Food,low
+U1128,Koye Sushi,0,0,0,Chinese,high
+U1128,La Fontana Pizza Restaurante and Cafe,0,0,0,"Cafeteria, Fast_Food",high
+U1128,Pizzeria Julios,0,0,0,American,medium
+U1128,Restaurante El Chivero S.A. de C.V.,0,0,0,,high
+U1128,Restaurante Marisco Sam,0,0,0,Seafood,medium
+U1128,Restaurante Tiberius,0,0,0,Pizzeria,medium
+U1128,VIPS,0,0,0,American,low
+U1128,crudalia,0,0,0,Bar,low
+U1128,el pueblito,0,0,0,Mexican,medium
+U1128,la parroquia,0,0,0,Breakfast-Brunch,medium
+U1128,shi ro ie,0,0,0,Japanese,high
+U1129,Carnitas Mata  Calle 16 de Septiembre,0,0,0,,low
+U1129,Gorditas Dona Tota #132706,0,0,1,Mexican,medium
+U1129,TACOS CORRECAMINOS,0,0,0,Mexican,low
+U1129,cafe ambar,1,2,2,,low
+U1130,Carnitas Mata  Calle 16 de Septiembre,0,0,0,,low
+U1130,Gorditas Dona Tota #132706,1,2,1,Mexican,medium
+U1130,cafe ambar,0,0,0,,low
+U1130,la perica hamburguesa,0,0,0,Italian,medium
+U1131,Chaires,2,2,2,"Bakery, Cafeteria",medium
+U1131,Dominos Pizza,1,2,1,Pizzeria,medium
+U1131,KFC,2,2,2,"American, Game",low
+U1131,Restaurante y Pescaderia Tampico,2,1,2,Seafood,high
+U1131,Tortas y hamburguesas el gordo,0,2,0,Burgers,low
+U1131,la Estrella de Dimas,0,1,0,,medium
+U1132,Cafeteria y Restaurant El Pacifico,1,0,1,"Cafeteria, Contemporary",medium
+U1132,El Rincon de San Francisco,1,1,2,Mexican,medium
+U1132,La Cantina Restaurante,2,2,2,"Bar, Bar_Pub_Brewery",high
+U1132,La Virreina,2,2,2,Mexican,medium
+U1132,Restaurant Orizatlan,2,1,0,Mexican,medium
+U1132,Restaurant la Chalita,1,1,1,,medium
+U1132,Restaurante El Cielo Potosino,2,1,1,,medium
+U1132,Restaurante Versalles,1,1,0,,low
+U1132,Tortas Locas Hipocampo,2,2,2,Fast_Food,medium
+U1132,puesto de tacos,2,2,2,Mexican,low
+U1133,Mikasa,1,1,0,Japanese,medium
+U1133,Restaurant Bar Coty y Pablo,1,2,0,Bar,low
+U1133,Restaurant Familiar El Chino,0,0,0,Vietnamese,medium
+U1133,Restaurant Las Mananitas,2,2,2,International,high
+U1133,Restaurant Teely,1,2,1,,high
+U1133,Restaurant and Bar and Clothesline Carlos N Charlies,1,1,1,"Bar, Bar_Pub_Brewery",high
+U1133,Rincon del Bife,1,1,1,,high
+U1133,Subway,2,2,2,Fast_Food,low
+U1133,Vips,2,2,2,,medium
+U1134,Cabana Huasteca,2,1,1,Mexican,medium
+U1134,Cafe Chaires,0,0,0,Cafeteria,low
+U1134,El angel Restaurante,2,2,2,,high
+U1134,Koye Sushi,1,1,2,Chinese,high
+U1134,Mariscos El Pescador,2,1,1,Seafood,medium
+U1134,Restaurant Bar Hacienda los Martinez,2,1,0,Bar,medium
+U1134,Restaurant Wu Zhuo Yi,1,1,1,Chinese,medium
+U1134,Restaurante Casa de las Flores,1,1,1,,high
+U1134,Restaurante El Chivero S.A. de C.V.,2,2,2,,high
+U1134,Restaurante El Reyecito,2,1,1,Fast_Food,medium
+U1134,Restaurante la Parroquia Potosina,2,2,2,Contemporary,high
+U1134,Tortas Locas Hipocampo,2,1,2,Fast_Food,medium
+U1134,la Cantina,0,0,0,"Bar, Bar_Pub_Brewery",high
+U1134,la Cochinita Pibil Restaurante Yucateco,2,2,2,Mexican,high
+U1134,los Toneles,1,1,1,,high
+U1134,puesto de tacos,1,2,1,Mexican,low
+U1135,Cafeteria y Restaurant El Pacifico,0,0,0,"Cafeteria, Contemporary",medium
+U1135,El Rincón de San Francisco,0,0,0,Mexican,medium
+U1135,Gorditas Doa Gloria,0,0,0,Mexican,low
+U1135,La Cantina Restaurante,0,0,0,"Bar, Bar_Pub_Brewery",high
+U1135,La Virreina,0,0,0,Mexican,medium
+U1135,Luna Cafe,0,0,0,"Bar, Cafeteria",medium
+U1135,Restaurant Oriental Express,0,0,0,Chinese,medium
+U1135,Restaurante Alhondiga,0,0,0,,medium
+U1135,Restaurante Marisco Sam,0,0,0,Seafood,medium
+U1135,Restaurante Tiberius,0,0,0,Pizzeria,medium
+U1135,Restaurante la Gran Via,0,0,0,,high
+U1135,Tortas Locas Hipocampo,0,0,0,Fast_Food,medium
+U1135,Unicols Pizza,0,0,0,Italian,low
+U1135,puesto de tacos,0,0,0,Mexican,low
+U1136,La Posada del Virrey,2,2,2,International,high
+U1136,La Virreina,2,2,2,Mexican,medium
+U1136,Restaurante Bar Fu-hao,1,2,2,Bar,high
+U1136,Restaurante El Chivero S.A. de C.V.,1,1,1,,high
+U1136,Restaurante El Reyecito,2,2,2,Fast_Food,medium
+U1136,Restaurante la Parroquia Potosina,1,1,2,Contemporary,high
+U1136,Sushi Itto,1,1,1,Japanese,medium
+U1136,crudalia,2,2,2,Bar,low
+U1136,la Cochinita Pibil Restaurante Yucateco,2,2,2,Mexican,high
+U1136,tacos los volcanes,2,2,2,American,low
+U1137,Gordas de morales,2,2,2,Mexican,medium
+U1137,Gorditas Doa Gloria,2,2,2,Mexican,low
+U1137,La Estrella de Dimas,2,2,2,Mexican,medium
+U1137,La Posada del Virrey,2,2,2,International,high
+U1137,Mariscos El Pescador,2,2,2,Seafood,medium
+U1137,Restaurant Bar Hacienda los Martinez,2,0,2,Bar,medium
+U1137,Restaurant Oriental Express,2,2,2,Chinese,medium
+U1137,Restaurante El Cielo Potosino,2,2,2,,medium
+U1137,Restaurante Tiberius,0,2,2,Pizzeria,medium
+U1137,Restaurante de Mariscos la Langosta,2,2,2,Seafood,medium
+U1137,Tortas Locas Hipocampo,2,1,2,Fast_Food,medium
+U1137,VIPS,2,2,2,American,low
+U1137,dairy queen,2,2,2,,low
+U1137,puesto de tacos,2,2,1,Mexican,low
+U1138,cafe punta del cielo,2,2,2,Cafeteria,medium
+U1138,crudalia,2,2,1,Bar,low
+U1138,el pueblito,1,2,1,Mexican,medium

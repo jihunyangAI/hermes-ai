@@ -748,7 +748,8 @@ def _recommend_points(algo_id: str, r: dict, hp: dict):
             issues.append({"issue": f"인기 상품만 추천해도 이 모델과 {'비슷한' if vs > -0.05 else '더 좋은'} 성능입니다 → 개인화의 이득이 아직 없습니다.",
                            "fix": {"item_cf": "이웃 상품 수를 바꾸거나 행렬 분해(ALS)와 비교하세요",
                                    "als": "숨은 취향 축을 줄이거나(16) 규제를 키워(1) 보세요",
-                                   "assoc_rules": "최소 지지도를 낮춰 규칙을 늘리세요"}.get(algo_id, "다른 추천 모델과 비교하세요")})
+                                   "assoc_rules": "최소 지지도를 낮춰 규칙을 늘리세요",
+                                   "content_based": "상품 이름이 내용을 잘 나타내는지 확인하고, 협업 필터링과 비교하세요"}.get(algo_id, "다른 추천 모델과 비교하세요")})
     cov, bcov = m["coverage"], base.get("coverage")
     points.append(f"커버리지 {_pct(cov)}: 전체 상품 중 한 번이라도 추천된 상품의 비율입니다"
                   + (f" (인기 기반 {_pct(bcov)})." if bcov is not None else " — 모두에게 같은 목록이라 매우 낮습니다." if algo_id == "popularity" else "."))
@@ -775,6 +776,37 @@ def _recommend_points(algo_id: str, r: dict, hp: dict):
         tries.append("표가 매우 희소합니다 — 행렬 분해(ALS)와 비교")
     if algo_id == "popularity":
         tries.append("아이템 협업 필터링을 실행해 인기 기반보다 나은지 보기")
+    return points, issues, tries
+
+
+def _rating_points(algo_id: str, r: dict, hp: dict):
+    """평점 예측: 숨긴 평점을 얼마나 가깝게 맞혔나 (RMSE). 상품 이름·사용자 ID는 넣지 않음."""
+    m, rt, base, tm = r["metrics"], r.get("rating") or {}, r.get("baseline") or {}, r.get("train_metrics") or {}
+    points, issues, tries = [], [], []
+    lo, hi = (rt.get("scale") or [0, 0])
+    points.append(f"사용자 {int(m['n_users']):,}명 × 상품 {int(m['n_items']):,}개 (표의 {_pct(m['density'])}만 채워짐) — "
+                  f"평점 {int(m['n_test_ratings']):,}건을 무작위로 숨기고 맞혔습니다. 평점 범위 {lo:g} ~ {hi:g}, 평균 {rt.get('mean', 0):.2f}.")
+    rmse, mae, sk = m["rmse"], m["mae"], m.get("skill")
+    points.append(f"RMSE {rmse:.3f} · MAE {mae:.3f}: 예측 평점이 실제와 평균 {mae:.2f}점 정도 어긋납니다"
+                  + (f" (모두에게 평균 {rt.get('mean', 0):.2f}점을 예측한 기준선 RMSE {base['rmse']:.3f})." if base.get("rmse") else "."))
+    if sk is not None:
+        if sk > 0.02:
+            points.append(f"기준선보다 RMSE를 {sk:.0%} 줄였습니다.")
+        else:
+            issues.append({"issue": f"전체 평균으로 예측한 기준선과 거의 같습니다 (개선 {sk:.0%}) → 사용자·상품 차이를 거의 못 잡았습니다.",
+                           "fix": "규제를 줄이거나, 사용자·상품마다 평점이 더 많은 데이터를 쓰세요"})
+    if tm.get("rmse") and rmse > 0 and tm["rmse"] < 0.7 * rmse:
+        issues.append({"issue": f"학습 RMSE {tm['rmse']:.3f}가 검증 RMSE {rmse:.3f}보다 훨씬 낮습니다 → 학습 평점에 과하게 맞춰졌습니다(과적합).",
+                       "fix": "규제를 키우세요" + (" 또는 숨은 취향 축을 줄이세요" if algo_id == "svd_rating" else "")})
+    if rt.get("user_bias_sd") is not None:
+        points.append(f"사용자 편향의 표준편차 {rt['user_bias_sd']:.2f}점, 상품 편향의 표준편차 {rt['item_bias_sd']:.2f}점 — "
+                      + ("사람마다 후하고 박한 차이가 상품 차이보다 큽니다." if rt["user_bias_sd"] > rt["item_bias_sd"] else "상품마다 좋고 나쁜 차이가 사람 차이보다 큽니다."))
+    if rt.get("n_cold"):
+        points.append(f"숨긴 평점 중 {rt['n_cold']:,}건은 학습에 없던 사용자·상품이라 평균(과 아는 쪽 편향)으로 예측했습니다.")
+    if m["n_test_ratings"] < 200:
+        issues.append({"issue": f"숨긴 평점이 {int(m['n_test_ratings'])}건뿐이라 RMSE가 우연에 흔들립니다.",
+                       "fix": "시드를 바꿔 여러 번 실행해 보세요"})
+    tries.append("평점 예측 — 행렬 분해(SVD)와 RMSE 비교" if algo_id == "bias_baseline" else "편향 모델과 RMSE를 비교해 '취향 축'이 더하는 몫 확인")
     return points, issues, tries
 
 
@@ -880,6 +912,13 @@ def _headline(spec, r: dict, issues: list) -> tuple[str, list[dict]]:
             if lr:
                 badge("로그순위 p", f"{lr['p_value']:.3g}", "good" if lr["p_value"] < 0.05 else "ok")
         badge("사건 / 전체", f"{ev:,} / {n:,}")
+    elif task == "recommend" and "rmse" in m:
+        sk = m.get("skill")
+        head = f"{name}: 숨긴 평점을 RMSE {m['rmse']:.3f}로 맞혔습니다" + ("." if sk is None else f" (전체 평균 예측보다 {sk:+.0%}).")
+        badge("RMSE", f"{m['rmse']:.3f}")
+        badge("MAE", f"{m['mae']:.3f}")
+        if sk is not None:
+            badge("평균 예측 대비", f"{sk:+.0%}", tone(sk, (0.1, 0.02)))
     elif task == "recommend":
         k = int((r.get("recommend") or {}).get("k", spec.hyperparams.get("k", 10)))
         vs = m.get("ndcg_vs_popularity")
@@ -991,6 +1030,8 @@ def _why(spec, r: dict) -> dict:
         p = (r.get("forecast") or {}).get("period", 1)
         ctx.append(f"이번 데이터: {n:,}시점 (학습 {r.get('n_train', 0):,} / 검증 마지막 {r.get('n_test', 0):,})"
                    + (f", 계절 주기 {p}" if p > 1 else ", 계절성 없음"))
+    elif spec.task == "recommend" and r.get("rating"):
+        ctx.append(f"이번 데이터: 평점 {n:,}건 (학습 {r.get('n_train', 0):,} / 숨김 {r.get('n_test', 0):,}) — 평점 열 `{spec.features[0]}`")
     elif spec.task == "recommend":
         m, rc = r.get("metrics") or {}, r.get("recommend") or {}
         ctx.append(f"이번 데이터: 기록 {rc.get('n_interactions', 0):,}건, 사용자 {int(m.get('n_users', 0)):,}명 × 상품 {int(m.get('n_items', 0)):,}개 — "
@@ -1023,6 +1064,8 @@ def explain(spec, result: dict, tuning: dict | None = None) -> dict:
         points, issues, tries = _forecast_points(a, result, spec.hyperparams)
     elif spec.task == "survival":
         points, issues, tries = _survival_points(a, result, spec.hyperparams)
+    elif spec.task == "recommend" and result.get("rating"):
+        points, issues, tries = _rating_points(a, result, spec.hyperparams)
     elif spec.task == "recommend":
         points, issues, tries = _recommend_points(a, result, spec.hyperparams)
     else:

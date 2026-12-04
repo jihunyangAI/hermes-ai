@@ -91,7 +91,9 @@ SYSTEM_PROMPT = """너는 '헤르메스'다. 사용자의 PC에서 동작하는 
      '누가 무엇을 샀나(봤나)' 기록으로 '고객에게 무엇을 추천할까·함께 팔리는 상품'을 다루면 추천(popularity·item_cf·als·assoc_rules,
      input_mode=recommend)을 쓴다: target에 상품 열(상품명·상품 ID), group에 사용자 열(고객 ID), features에는 구매 일시 열
      0~1개(있으면 꼭 넣는다 — 마지막 구매로 검증). 기준선 popularity를 항상 함께 넣고, 설명이 필요하면 item_cf·assoc_rules,
-     표가 매우 희소하면 als. '함께 담기는 상품·묶음 판매'가 목표면 assoc_rules.
+     표가 매우 희소하면 als. '함께 담기는 상품·묶음 판매'가 목표면 assoc_rules. 상품 열이 상품명·설명 같은 글이면 content_based도 비교한다
+     (ID 열이면 쓰지 않는다). 사용자가 상품에 준 **평점 열**(1~5점 등)이 있고 '평점을 예측'하려면 bias_baseline·svd_rating을 쓰고
+     features에 평점 열 하나만 넣는다 (시간 열 아님).
    - hyperparams는 기본값에서 바꿀 것만 적는다. 행이 적으면(수천 행 이하) cv_folds 5를 권한다.
    - model_advice: 이 데이터·목표에 **쓸 수는 있지만 의미가 적은** 알고리즘마다 not_recommended를, 시나리오에 쓴 알고리즘에 recommended를 단다.
      이유는 목표와 연결해 한 문장으로. 데이터 형식상 아예 못 쓰는 알고리즘은 앱이 이미 막으므로 적지 않아도 된다.
@@ -212,6 +214,9 @@ def _result_summary(result: dict | None) -> dict | None:
         keep["recommend"] = {k: rc.get(k) for k in ("k", "split", "time_col", "top20_share", "n_interactions", "cold_items",
                                                      "n_rules", "n_baskets", "rule_users") if rc.get(k) is not None}
         keep["recommend"]["curve"] = {k: v for k, v in (rc.get("curve") or {}).items()}
+    rt = result.get("rating")
+    if rt:  # 평점 예측: 집계 수치만 (상품별 편향·사용자 예시는 이름이 들어 있어 보내지 않음)
+        keep["rating"] = {k: rt.get(k) for k in ("scale", "mean", "n_cold", "user_bias_sd", "item_bias_sd") if rt.get(k) is not None}
     # 수요예측의 원-핫 항(weather_비 등)은 이름에 범주 값이 들어 있어 계수·중요도에서도 뺌
     fx = (fc or {}).get("exog") or {}
     onehot = set(fx.get("columns") or []) - set(fx.get("features") or [])

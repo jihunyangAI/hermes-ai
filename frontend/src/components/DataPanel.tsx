@@ -17,6 +17,7 @@ interface Props {
   exogMode: boolean // 수요예측: 시계열 + 영향 변수(선택)
   svMode: boolean // 생존분석: 시간 열 + 사건 여부 열 + 그룹(KM)·설명 변수(Cox)
   recMode: boolean // 추천: 상품 열 + 사용자 열 + 시간 열(선택)
+  ratingMode?: boolean // 평점 예측: 세 번째 열 = 평점 열(필수, 수치형)
   kmMode: boolean // 카플란-마이어: 피처 대신 그룹 열 하나(선택)
   group: string | null
   onGroup: (g: string) => void
@@ -170,6 +171,18 @@ export function DataPanel(p: Props) {
                   ))}
                 </select>
               </label>
+              {p.ratingMode ? (
+              <label className="field">
+                <span>평점 열 <em className="muted">(필수 · 사용자가 준 점수)</em></span>
+                <select value={p.features[0] ?? ''} onChange={(e) => p.onFeatures(e.target.value ? [e.target.value] : [])}>
+                  <option value="">— 선택 —</option>
+                  {cols.filter((c) => c.name !== p.target && c.name !== p.group && c.kind === 'numeric').map((c) => (
+                    <option key={c.name} value={c.name}>{c.name} · {KIND_BADGE[c.kind]}</option>
+                  ))}
+                </select>
+                <em className="muted small">평점 일부를 무작위로 숨기고, 나머지로 학습해 숨긴 평점을 얼마나 가깝게 맞히는지(RMSE) 봅니다.</em>
+              </label>
+              ) : (
               <label className="field">
                 <span>시간 열 <em className="muted">(선택 · 구매 일시)</em></span>
                 <select value={p.features[0] ?? ''} onChange={(e) => p.onFeatures(e.target.value ? [e.target.value] : [])}>
@@ -180,6 +193,7 @@ export function DataPanel(p: Props) {
                 </select>
                 <em className="muted small">시간 열이 있으면 사용자마다 마지막 구매를 숨기고 그 전 기록으로 맞히는지 봅니다 (실제 추천과 같은 조건). 같은 사용자·같은 시점의 구매를 장바구니 하나로 봅니다.</em>
               </label>
+              )}
             </>
           ) : p.svMode ? (
             <>
@@ -291,8 +305,8 @@ export function DataPanel(p: Props) {
 
           {p.recMode && (
             <details className="field split">
-              <summary>검증 설정 <span className="muted">— {p.features[0] ? '사용자마다 마지막 구매를 숨김' : `사용자마다 상품 ${Math.round(p.testSize * 100)}%를 무작위로 숨김`}</span></summary>
-              {!p.features[0] && (
+              <summary>검증 설정 <span className="muted">— {p.ratingMode ? `평점 ${Math.round(p.testSize * 100)}%를 무작위로 숨김` : p.features[0] ? '사용자마다 마지막 구매를 숨김' : `사용자마다 상품 ${Math.round(p.testSize * 100)}%를 무작위로 숨김`}</span></summary>
+              {(p.ratingMode || !p.features[0]) && (
                 <>
                   <label>
                     숨길 비율 <b>{Math.round(p.testSize * 100)}%</b>
@@ -304,8 +318,10 @@ export function DataPanel(p: Props) {
                   </label>
                 </>
               )}
+              {p.ratingMode ? <p className="muted">평점 예측은 평점 행을 무작위로 숨기고 나머지로 학습해, 숨긴 평점과 예측의 차이(RMSE·MAE)를 봅니다.
+                모든 모델을 '누구에게나 전체 평균 평점을 예측'한 기준선과 비교합니다. 학습에 없던 사용자·상품은 평균(과 아는 쪽의 편향)으로 예측합니다.</p> :
               <p className="muted">추천은 행을 무작위로 섞어 나누지 않고, 사용자마다 <b>나중 구매</b>를 숨긴 뒤 그 전 기록으로 상위 K개를 추천해 맞히는지 봅니다.
-                정답은 숨긴 구매 중 그 사용자가 처음 산 상품이고, 이미 산 상품은 추천에서 뺍니다. 모든 모델을 '인기 상품 추천'과 같은 조건으로 비교합니다.</p>
+                정답은 숨긴 구매 중 그 사용자가 처음 산 상품이고, 이미 산 상품은 추천에서 뺍니다. 모든 모델을 '인기 상품 추천'과 같은 조건으로 비교합니다.</p>}
             </details>
           )}
 

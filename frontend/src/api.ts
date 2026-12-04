@@ -40,6 +40,8 @@ export interface Algorithm {
   group_levels?: [number, number]
   binary_only: boolean
   exog?: boolean // 시계열 + 영향 변수(피처) — 수요예측
+  rating?: boolean // 추천 중 평점 예측: 피처 자리 = 평점 열
+  needs_text?: boolean // 상품 열이 이름·설명 같은 글이어야 함 (콘텐츠 기반)
   description: string
   hyperparameters: HyperParam[]
   references?: Reference[]
@@ -242,6 +244,14 @@ export interface ExperimentResult {
     rules?: { antecedent: string; consequent: string; support: number; confidence: number; lift: number; count: number }[]
     n_rules?: number; n_baskets?: number; rule_users?: number
     similar?: { item: string; neighbors: { item: string; sim: number }[] }[]
+  }
+  // 평점 예측: 숨긴 평점의 실제·예측 (최대 2000개), 사용자별 추천 예시, 상품 편향 상·하위
+  rating?: {
+    scale: [number, number]; mean: number; n_cold: number; levels: number[] | null
+    test_actual: number[]; test_pred: number[]
+    examples: { user: string; history: { item: string; rating: number }[]; recs: { item: string; pred: number; actual: number | null }[] }[]
+    item_bias: { item: string; bias: number; n: number }[]; item_bias_low: { item: string; bias: number; n: number }[]
+    user_bias_sd: number; item_bias_sd: number
   }
   selection?: { method: string; score_label: string; features: { name: string; score: number; rank: number; selected: boolean }[]; selected: string[] }
   top_anomalies?: { row: number; score: number; values: Record<string, string | number | boolean | null> }[]
@@ -659,6 +669,7 @@ export const METRIC_LABEL: Record<string, string> = {
   n_eval_users: '검증 사용자 수',
   density: '채워진 칸 비율',
   n_rules: '규칙 수',
+  n_test_ratings: '숨긴 평점 수',
 }
 
 export const PRIMARY_METRIC: Record<Task, string> = {
