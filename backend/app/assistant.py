@@ -75,6 +75,9 @@ SYSTEM_PROMPT = """너는 '헤르메스'다. 사용자의 PC에서 동작하는 
      '비슷한 것끼리 묶기', '이상한 거래·불량 찾기'처럼 예측할 타겟이 없으면 비지도학습을 쓴다.
      '변수가 너무 많다·요약하고 싶다·숨은 요인(설문 문항 뒤의 개념) 찾기·데이터를 2D로 보기'는 차원축소(task=reduction:
      PCA·요인분석·t-SNE)를 쓴다. 차원축소도 target에는 색칠·분리도 비교용 정답 열만 넣는다.
+     '섞인 신호 분리(센서·뇌파)'는 ICA, '음수가 없는 데이터(구매액·단어 수)를 성향·토픽으로 나누기'는 NMF(둘 다 task=reduction).
+     '피처가 너무 많다·어떤 피처가 중요한가·피처를 줄여도 성능이 유지되나'는 특성 선택(mutual_info·rfe·lasso_select·
+     permutation_select: 지도학습처럼 target과 features를 쓰고, 피처를 고른 뒤 같은 기준 모델로 전체 피처와 비교)을 쓴다.
    - hyperparams는 기본값에서 바꿀 것만 적는다. 행이 적으면(수천 행 이하) cv_folds 5를 권한다.
    - model_advice: 이 데이터·목표에 **쓸 수는 있지만 의미가 적은** 알고리즘마다 not_recommended를, 시나리오에 쓴 알고리즘에 recommended를 단다.
      이유는 목표와 연결해 한 문장으로. 데이터 형식상 아예 못 쓰는 알고리즘은 앱이 이미 막으므로 적지 않아도 된다.
@@ -172,6 +175,10 @@ def _result_summary(result: dict | None) -> dict | None:
         scree = (result.get("plots") or {}).get("scree")
         if scree:
             keep["scree_ratio"] = scree["ratio"][:15]
+    sel = result.get("selection")
+    if sel:  # 특성 선택: 원래 열 이름 단위의 점수 (원-핫 열이 아니라 범주 값은 들어 있지 않음)
+        keep["selection"] = {"method": sel.get("method"), "score_label": sel.get("score_label"), "selected": sel.get("selected"),
+                             "scores": {f["name"]: f["score"] for f in (sel.get("features") or [])[:30]}}
     scan = (result.get("plots") or {}).get("k_scan")
     if scan:
         keep["k_scan"] = scan

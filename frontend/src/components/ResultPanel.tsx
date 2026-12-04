@@ -30,6 +30,7 @@ interface Props {
   onNotify: (msg: string) => void
   tuning: boolean
   onDataset: (p: DatasetPayload) => void // 결과 데이터를 새 데이터셋으로 불러오기
+  onSelectFeatures: (features: string[]) => void // 특성 선택 결과를 피처 목록에 적용
 }
 
 export function ResultPanel(p: Props) {
@@ -73,8 +74,8 @@ export function ResultPanel(p: Props) {
           running={p.running} hidden={p.tab !== 'chat'}
         />
         {p.running && p.tab !== 'chat' && <RunProgress label={p.tuning ? '헤르메스가 하이퍼파라미터를 탐색하고 있습니다 (끝나면 최적값으로 실험을 실행합니다)' : '헤르메스가 실험 중입니다'} />}
-        {!p.running && p.tab === 'summary' && <Summary exp={exp} onNotify={p.onNotify} onDataset={p.onDataset} />}
-        {!p.running && p.tab === 'summary' && exp && !p.stale && !isUnsupervised(exp.task) && <ModelPredict key={exp.id} exp={exp} running={p.running} onNotify={p.onNotify} />}
+        {!p.running && p.tab === 'summary' && <Summary exp={exp} onNotify={p.onNotify} onDataset={p.onDataset} onSelectFeatures={p.onSelectFeatures} />}
+        {!p.running && p.tab === 'summary' && exp && !p.stale && !isUnsupervised(exp.task) && !exp.result?.selection && <ModelPredict key={exp.id} exp={exp} running={p.running} onNotify={p.onNotify} />}
         {!p.running && (p.tab === 'python' || p.tab === 'r') && (
           <CodeView lang={p.tab} code={code?.[p.tab] ?? null} expId={showPreview || (p.tab === 'r' && pyOnly) ? undefined : exp?.id} error={showPreview ? p.previewError : null} isPreview={showPreview} onNotify={p.onNotify} />
         )}
@@ -90,7 +91,7 @@ export function ResultPanel(p: Props) {
   )
 }
 
-function Summary({ exp, onNotify, onDataset }: { exp: Experiment | null; onNotify: (m: string) => void; onDataset: (p: DatasetPayload) => void }) {
+function Summary({ exp, onNotify, onDataset, onSelectFeatures }: { exp: Experiment | null; onNotify: (m: string) => void; onDataset: (p: DatasetPayload) => void; onSelectFeatures: (f: string[]) => void }) {
   if (!exp) return <div className="empty">설정을 마치고 <b>▶ 실행</b>을 누르면 결과가 여기에 나타납니다. 실행 전에도 Python/R 탭에서 생성될 코드를 미리 볼 수 있습니다.</div>
   if (exp.status !== 'success' || !exp.result) {
     return <div className="error-box"><b>실행 실패</b><p>{exp.error}</p><p className="muted">헤르메스 해설과 로그 탭에서 원인을 확인하세요.</p></div>
@@ -123,6 +124,8 @@ function Summary({ exp, onNotify, onDataset }: { exp: Experiment | null; onNotif
 
       {isUnsupervised(r.task) && <Unsupervised exp={exp} r={r} onNotify={onNotify} onDataset={onDataset} />}
 
+      {r.selection && <SelectionView r={r} onApply={onSelectFeatures} />}
+
       {exp?.tuning && <TuningView t={exp.tuning} />}
 
       {r.cv && <CvTable cv={r.cv} test={r.metrics} />}
@@ -145,6 +148,32 @@ function Summary({ exp, onNotify, onDataset }: { exp: Experiment | null; onNotif
         </table>
       )}
       {r.versions && <p className="muted versions">실행 환경: {Object.entries(r.versions).map(([k, v]) => `${k} ${v}`).join(' · ')}</p>}
+    </div>
+  )
+}
+
+// ---------------------------------------------------------------- 특성 선택
+function SelectionView({ r, onApply }: { r: ExperimentResult; onApply: (f: string[]) => void }) {
+  const sel = r.selection!
+  const max = Math.max(...sel.features.map((f) => Math.abs(f.score)), 1e-12)
+  return (
+    <div className="selection">
+      <div className="output-actions">
+        <button onClick={() => onApply(sel.selected)} disabled={!sel.selected.length}>✅ 고른 피처 {sel.selected.length}개를 피처에 적용</button>
+        <span className="muted">피처 목록을 고른 피처만으로 바꾸고 모델을 랜덤포레스트로 바꿔 둡니다 — 원래 피처로 학습한 결과와 비교해 보세요.</span>
+      </div>
+      <table className="tbl cmp">
+        <thead><tr><th>순위</th><th>피처</th><th>{sel.score_label}</th><th>선택</th></tr></thead>
+        <tbody>
+          {sel.features.map((f) => (
+            <tr key={f.name} className={f.selected ? 'sig' : ''}>
+              <td>{f.rank}</td><td>{f.name}</td>
+              <td><span className="bar-cell"><span style={{ width: `${Math.max(0, f.score) / max * 100}%` }} /></span> {fmt(f.score, 4)}</td>
+              <td>{f.selected ? '✓' : ''}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
     </div>
   )
 }
@@ -204,7 +233,9 @@ function Unsupervised({ exp, r, onNotify, onDataset }: { exp: Experiment; r: Exp
               })}
             </tbody>
             <tfoot><tr><td colSpan={2 + lo.components.length}>
-              적재량 = 변수와 각 {r.reduction?.method === 'pca' ? '주성분' : '요인'}의 관계 (표준화했다면 상관계수, −1~1). 굵은 값은 |0.4| 이상 — 그 축이 무엇을 뜻하는지 이 변수들로 해석합니다.
+              {r.reduction?.method === 'nmf'
+                ? '성분(부품)마다 변수 구성 (0 이상, 성분마다 가장 큰 값 = 1). 굵은 값은 0.4 이상 — 그 부품을 이루는 변수들로 이름을 붙입니다.'
+                : `적재량 = 변수와 각 ${({ pca: '주성분', ica: '독립성분' } as Record<string, string>)[r.reduction?.method ?? ''] ?? '요인'}의 관계 (표준화했다면 상관계수, −1~1). 굵은 값은 |0.4| 이상 — 그 축이 무엇을 뜻하는지 이 변수들로 해석합니다.`}
               {r.reduction?.communality ? ' 공통성 = 공통 요인으로 설명되는 몫 (1 − 고유분산).' : ''}
             </td></tr></tfoot>
           </table>

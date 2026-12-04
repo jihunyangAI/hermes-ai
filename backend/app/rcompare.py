@@ -13,7 +13,9 @@ LABEL = {"accuracy": "정확도", "f1_macro": "F1 (macro)", "roc_auc": "ROC AUC"
          "precision": "정밀도", "recall": "재현율", "explained_variance": "설명 분산 비율", "pc1_variance": "PC1 설명 분산",
          "components_for_80": "누적 80% 주성분 수", "kmo": "KMO (적합성)", "bartlett_p": "Bartlett 구형성 p", "rmsr": "잔차 상관 RMSR",
          "fit_p_value": "요인 수 적합도 p", "kl_divergence": "KL 발산", "trustworthiness": "이웃 보존도",
-         "ref_silhouette": "정답 분리도 (실루엣)", "n_components": "차원 수"}
+         "ref_silhouette": "정답 분리도 (실루엣)", "n_components": "차원 수", "mean_abs_kurtosis": "평균 |첨도| (비정규성)",
+         "relative_error": "재구성 오차 비율", "sparsity": "희소성", "accuracy_all": "정확도 (전체 피처)", "f1_macro_all": "F1 (전체 피처)",
+         "r2_all": "R² (전체 피처)", "rmse_all": "RMSE (전체 피처)", "n_selected": "고른 피처 수", "n_features": "전체 피처 수"}
 
 
 def _num(v) -> float | None:
@@ -106,6 +108,27 @@ def _embedding_agreement(py: list, r: list) -> dict:
     return {"component_corr": min(corrs) if corrs else None, "neighbor_overlap": overlap, "n": n}
 
 
+def selection_agreement(py: dict | None, r: dict | None) -> dict | None:
+    """특성 선택: 두 언어가 고른 피처가 얼마나 겹치는지(자카드)와 피처 점수 순위가 얼마나 비슷한지(스피어만)."""
+    if not py or not r:
+        return None
+    ps, rs = set(py.get("selected") or []), set(r.get("selected") or [])
+    jac = len(ps & rs) / len(ps | rs) if ps | rs else 1.0
+    a = {f["name"]: float(f["score"]) for f in py.get("features") or []}
+    b = {f["name"]: float(f["score"]) for f in r.get("features") or []}
+    names = [n for n in a if n in b]
+    rho = None
+    if len(names) >= 3:
+        import pandas as pd
+
+        rho = pd.Series([a[n] for n in names]).rank().corr(pd.Series([b[n] for n in names]).rank())
+        rho = None if rho != rho else round(float(rho), 6)  # 점수가 모두 같으면 NaN
+    top = max([abs(v) for v in a.values()] + [1e-12])  # 아주 작은 점수의 마지막 자리 차이는 무시 (가장 큰 점수의 1% 기준)
+    gap = max((abs(a[n] - b[n]) / max(abs(a[n]), abs(b[n]), 0.01 * top, 1e-6) for n in names), default=0.0)
+    return {"selected_jaccard": round(jac, 6), "rank_corr": rho, "score_rel_diff": round(gap, 8),
+            "only_python": sorted(ps - rs), "only_r": sorted(rs - ps)}
+
+
 def compare(algo: dict, py: dict, r: dict, same_split: bool, labels: dict | None = None) -> dict:
     metrics = [_row(k, LABEL.get(k, k), py["metrics"].get(k), r.get("metrics", {}).get(k))
                for k in dict.fromkeys([*py["metrics"], *r.get("metrics", {})])]
@@ -153,7 +176,7 @@ def compare(algo: dict, py: dict, r: dict, same_split: bool, labels: dict | None
         "coefficients": coefs,
         "n": {"python": [py.get("n_train"), n_py], "r": [r.get("n_train"), n_r]},
         "feature_importance": r.get("feature_importance") or [],
-        "agreement": (agr := agreement(labels)),
+        "agreement": (agr := selection_agreement(py.get("selection"), r.get("selection")) if algo["template"] == "select" else agreement(labels)),
         "verdict": _verdict(algo, metrics + extra + cv, coefs, same_split, agr),
     }
 
@@ -164,7 +187,11 @@ def _verdict(algo: dict, metrics: list[dict], coefs: list[dict], same_split: boo
     exact = bool(pairs) and all(_close(a, b, 1e-6) for a, b in pairs) and not missing
     near = bool(pairs) and all(_close(a, b, 0.02) for a, b in pairs)
     cc = (agr or {}).get("component_corr")
-    if algo["id"] in ("pca", "factor_analysis") and cc is not None and cc < 0.9999:
+    if algo["template"] == "select" and agr:
+        # 같은 성능이라도 고른 피처나 점수가 다르면 완전 일치가 아님
+        exact = exact and agr["selected_jaccard"] == 1 and agr["score_rel_diff"] < 1e-4
+        near = near and agr["selected_jaccard"] >= 0.6
+    if algo["id"] in ("pca", "factor_analysis", "ica", "nmf") and cc is not None and cc < 0.9999:
         exact = False  # 지표가 같아도 축 방향이 다르면(분산이 0에 가까운 축 등) 완전 일치로 보지 않는다
         near = near and cc >= 0.99
     if algo["id"] == "tsne" and not exact:
@@ -190,6 +217,14 @@ def _verdict(algo: dict, metrics: list[dict], coefs: list[dict], same_split: boo
                       "다시 실행한 실험에서 비교하면 같은 테스트 행으로 비교됩니다.")
     elif algo["input_mode"] == "group":
         points.append("가설검정은 전체 데이터를 그대로 쓰므로 두 결과가 같아야 정상입니다.")
+    elif algo["template"] == "select":
+        points.append("두 언어 모두 **같은 학습/테스트 행**으로 피처를 고르고, 같은 기준 선형 모델로 '전체 피처 vs 고른 피처'를 비교했습니다.")
+        if agr:
+            j = agr["selected_jaccard"]
+            points.append(f"고른 피처의 겹침(자카드) **{j:.2f}**"
+                          + (" — 두 언어가 **같은 피처**를 골랐습니다." if j == 1 else
+                             f" — Python만: {', '.join(agr['only_python']) or '없음'} / R만: {', '.join(agr['only_r']) or '없음'}.")
+                          + (f" 피처 점수의 순위 상관 **{agr['rank_corr']:.3f}**." if agr.get("rank_corr") is not None else ""))
     elif algo["input_mode"] == "unsupervised":
         points.append("비지도학습은 데이터를 나누지 않고 **두 언어 모두 같은 전체 행**으로 실행했습니다.")
         if agr and "neighbor_overlap" in agr:
@@ -242,6 +277,15 @@ def _verdict(algo: dict, metrics: list[dict], coefs: list[dict], same_split: boo
                 "factor_analysis": "요인분석은 두 언어가 같은 최대우도 목적식을 같은 방법(L-BFGS-B)으로 풀지만, 수렴 판정의 미세한 차이로 마지막 자리가 다를 수 있습니다.",
                 "tsne": "t-SNE는 근사 계산(Barnes-Hut)과 반복 최적화의 세부 구현이 달라, 같은 시작 배치라도 좌표가 다르게 나옵니다. "
                         "좌표 대신 이웃 보존도와 이웃 겹침 비율로 비교하세요.",
+                "ica": "독립성분 분석은 두 언어가 같은 백색화·같은 시작값(단위행렬)·같은 고정점 반복을 써서 보통 같은 성분이 나옵니다. "
+                       "고윳값이 거의 같은 주성분이 있으면 백색화 방향이 달라져 성분이 바뀔 수 있습니다.",
+                "nmf": "NMF는 두 언어가 같은 시작값(NNDSVDa)과 같은 곱셈 갱신을 써서 보통 같지만, 10번마다 하는 수렴 판정이 경계에 걸리면 반복 횟수가 달라질 수 있습니다.",
+                "mutual_info": "상호정보량은 scikit-learn이 같은 값(동점)을 깨려고 아주 작은 난수 잡음을 더합니다. R도 같은 크기의 잡음을 더하지만 난수가 달라, "
+                               "값의 종류가 적은 수치형 피처(등급·횟수 등)는 점수가 조금 다를 수 있습니다. 고른 피처가 같은지로 보세요.",
+                "rfe": "RFE는 두 언어가 같은 기준 모델(Ridge·로지스틱 = glmnet)을 반복 학습해 보통 같은 순서로 피처를 뺍니다.",
+                "lasso_select": "Lasso 선택은 두 언어가 같은 목적식을 풀지만(scikit-learn vs glmnet), 계수가 0 경계에 아주 가까운 피처는 해법의 허용 오차에 따라 포함 여부가 갈릴 수 있습니다.",
+                "permutation_select": "순열 중요도는 랜덤포레스트와 값 섞기의 난수가 언어마다 달라 점수가 다르게 나오는 게 정상입니다. "
+                                      "상위 피처가 겹치는지(자카드)와 순위 상관으로 보세요.",
                 "lof": "LOF는 같은 정의라 보통 같지만, 거리가 같은 이웃(동점)이 많으면 k번째 이웃이 달라져 점수가 조금 달라질 수 있습니다.",
                 "knn": "KNN은 R(kknn)이 원-핫 변수까지 표준화하고 거리가 같은 이웃을 다르게 처리해, 범주형 피처가 있으면 이웃이 조금 달라집니다.",
             }.get(algo["id"], "구현 라이브러리가 달라 약간의 차이가 생길 수 있습니다."))

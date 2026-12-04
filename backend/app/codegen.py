@@ -1,6 +1,7 @@
 """실험 스펙 검증과 Python/R 코드 생성 (Jinja2 템플릿)."""
 
 import json
+import math
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -166,7 +167,46 @@ def build_spec(payload: dict) -> Spec:
                     f"'{counts.idxmin()}' 클래스의 행이 {counts.min()}개뿐이라 교차검증을 할 수 없습니다.")
 
     hp = resolve_hyperparams(algo, task, payload.get("hyperparams"))
+    if algo["template"] == "select":
+        features = _check_select(algo, df, task, target, features, hp, test_size, warnings)
+        if cv_folds:
+            warnings.append("특성 선택은 교차검증 없이 학습/테스트 한 번으로 '전체 피처 vs 고른 피처'를 비교합니다 (교차검증 설정은 쓰지 않음).")
+        cv_folds = 0  # 특성 선택은 학습/테스트 한 번으로 '전체 피처 vs 고른 피처'를 비교 (교차검증 없음)
     return Spec(ds, algo, task, target, features, group, hp, test_size, seed, warnings, cv_folds)
+
+
+def _check_select(algo: dict, df: pd.DataFrame, task: str, target: str, features: list[str], hp: dict, test_size: float,
+                  warnings: list[str]) -> list[str]:
+    """특성 선택: 고를 수 · 행 수 · 원-핫 열 수가 맞는지. 쓸 수 없는 피처(전부 결측·값 하나)는 빼고 남은 피처를 돌려준다."""
+    rows_df = df[df[target].notna()]
+    bad = [f for f in features if rows_df[f].dropna().astype(str).nunique() <= 1]
+    if bad:  # 값이 하나뿐이거나 전부 비어 있으면 정보가 없고, R의 원-핫·결측 대체가 실패함
+        warnings.append(f"값이 하나뿐이거나 전부 비어 있는 피처는 뺐습니다: {', '.join(bad[:10])}")
+        features = [f for f in features if f not in bad]
+    if task == "classification":
+        counts = rows_df[target].astype(str).value_counts()
+        need = next(c for c in range(2, 10**6) if c - math.ceil(c * test_size) >= 2)
+        if counts.min() < need:
+            raise SpecError(f"'{counts.idxmin()}' 클래스의 행이 {counts.min()}개뿐입니다. 특성 선택은 학습 데이터에 클래스마다 2행 이상이 "
+                            f"필요해 {need}개 이상이어야 합니다. 해당 행을 빼거나 다른 클래스와 합쳐 주세요.")
+    if len(features) < 2:
+        raise SpecError("특성 선택에는 피처가 2개 이상 필요합니다.")
+    k = hp.get("n_select")
+    if k is not None and k >= len(features):
+        raise SpecError(f"고를 피처 수({k})는 전체 피처 수({len(features)})보다 작아야 합니다. 고를 수를 줄이거나 피처를 더 고르세요.")
+    rows = int(df[target].notna().sum())
+    if algo.get("max_rows") and rows > algo["max_rows"]:
+        raise SpecError(f"{algo['name']}은(는) {algo['max_rows']:,}행 이하에만 쓸 수 있습니다 (현재 {rows:,}행). 다른 선택 방법을 쓰세요.")
+    if algo["id"] == "permutation_select" and rows * (1 - test_size) < 40:
+        raise SpecError(f"순열 중요도는 학습 데이터를 다시 나눠 검증하므로 행이 더 필요합니다 (학습 행 {int(rows * (1 - test_size))}개, 40개 이상).")
+    cats = [f for f in features if not (pd.api.types.is_numeric_dtype(df[f]) or pd.api.types.is_bool_dtype(df[f]))]
+    p = len(features) - len(cats) + sum(int(df[f].dropna().astype(str).nunique()) for f in cats)
+    if p > MAX_ENCODED:
+        raise SpecError(f"원-핫 후 열이 {p:,}개로 너무 많습니다 ({MAX_ENCODED}개 이하). 값의 종류가 많은 범주형 피처(ID·자유 입력 등)를 빼세요.")
+    many = [f for f in cats if df[f].nunique() > 30]
+    if many:
+        warnings.append(f"값의 종류가 많은 범주형 피처는 점수가 부풀려지기 쉽습니다: {', '.join(many[:5])}")
+    return features
 
 
 def _unsupervised_spec(ds: dict, algo: dict, df: pd.DataFrame, cols: list[str], payload: dict) -> Spec:
@@ -259,7 +299,7 @@ def _check_reduction(algo: dict, df: pd.DataFrame, features: list[str], num_feat
         clash = sorted({c for c in cats if any(f"{c}_{v}" in num_features for v in levels[c])} or set(cats))
         raise SpecError(f"범주형 피처({', '.join(clash)})를 원-핫으로 바꾼 열 이름이 다른 피처 이름과 겹칩니다. 해당 피처 중 하나를 빼거나 열 이름을 바꿔 주세요.")
     # 줄인 차원 열(PC1 등)이 원래 데이터에 이미 있으면 결과 파일에서 덮어씀
-    prefix = {"pca": "PC", "factor_analysis": "Factor", "tsne": "tSNE"}[algo["id"]]
+    prefix = {"pca": "PC", "factor_analysis": "Factor", "tsne": "tSNE", "ica": "IC", "nmf": "NMF"}[algo["id"]]
     k = hp.get("n_factors") or hp.get("n_components") or 2
     taken = [c for c in (f"{prefix}{j + 1}" for j in range(k)) if c in df.columns]
     if taken:
@@ -290,9 +330,14 @@ def _check_reduction(algo: dict, df: pd.DataFrame, features: list[str], num_feat
         raise SpecError(f"{algo['name']}에는 원-핫 후 2개 이상의 열이 필요합니다 (현재 {p}개). 피처를 더 고르세요.")
     if varying == 0:
         raise SpecError("선택한 피처가 모두 값이 하나뿐이라 줄일 정보가 없습니다.")
-    if algo["id"] == "pca" and hp["n_components"] > min(p, n - 1):
+    if algo["id"] in ("pca", "ica", "nmf") and hp["n_components"] > min(p, n - 1):
         kmax = min(p, n - 1)
-        raise SpecError(f"주성분은 최대 {kmax}개까지 만들 수 있습니다 (변수 {p}개, 행 {n}개 → 현재 {hp['n_components']}개).")
+        what = {"pca": "주성분", "ica": "독립성분", "nmf": "NMF 성분"}[algo["id"]]
+        raise SpecError(f"{what}은 최대 {kmax}개까지 만들 수 있습니다 (변수 {p}개, 행 {n}개 → 현재 {hp['n_components']}개).")
+    if algo["id"] == "nmf":
+        neg = [f for f in num_features if (num[f] < 0).any()]
+        if neg:
+            raise SpecError(f"NMF는 음수가 없는 데이터에만 쓸 수 있습니다. 음수가 있는 피처: {', '.join(neg[:10])}. 이 피처를 빼거나 PCA·ICA를 쓰세요.")
     if algo["id"] == "tsne" and 3 * hp["perplexity"] >= n - 1:
         if n < 17:
             raise SpecError(f"t-SNE에는 행이 17개 이상 필요합니다 (퍼플렉서티 최솟값 5 기준, 현재 {n}행).")
@@ -319,7 +364,9 @@ def _packages(spec: Spec) -> tuple[str, list[str]]:
         return "pandas numpy scipy scikit-learn", {"dbscan": ["dbscan"], "lof": ["dbscan"], "gmm": ["mclust"],
                                                    "isolation_forest": ["isotree"]}.get(a, []) + ([] if spec.task == "anomaly" else ["cluster"])
     if spec.algo["template"] == "reduce":
-        return "pandas numpy scipy scikit-learn", (["Rtsne"] if a == "tsne" else []) + (["cluster"] if spec.target else [])
+        return "pandas numpy scipy scikit-learn", ({"tsne": ["Rtsne"], "ica": ["fastICA"]}.get(a, [])) + (["cluster"] if spec.target else [])
+    if spec.algo["template"] == "select":
+        return "pandas numpy scipy scikit-learn", ["glmnet"] + (["ranger"] if a == "permutation_select" else [])
     py = "pandas numpy scikit-learn matplotlib" + {"xgboost": " xgboost", "lightgbm": " lightgbm", "torch_mlp": " torch"}.get(a, "")
     r = {"decision_tree": ["rpart"], "random_forest": ["ranger"], "xgboost": ["xgboost"], "lightgbm": ["lightgbm"],
          "svm": ["e1071"], "knn": ["kknn"], "linear_model": ["glmnet"], "extra_trees": ["ranger"], "gradient_boosting": ["gbm"],

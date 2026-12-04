@@ -1,0 +1,206 @@
+{% set m = algo.id %}
+{% include "python/_header.j2" %}
+import json
+import os
+import sys
+
+import numpy as np
+import pandas as pd
+import sklearn
+from sklearn import metrics
+from sklearn.compose import ColumnTransformer
+from sklearn.impute import SimpleImputer
+from sklearn.linear_model import {{ "LogisticRegression" if is_clf else "Lasso, Ridge" if m == "lasso_select" else "Ridge" }}
+from sklearn.model_selection import train_test_split
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import OneHotEncoder, StandardScaler
+{% if m == "mutual_info" %}
+from sklearn.feature_selection import {{ "mutual_info_classif" if is_clf else "mutual_info_regression" }}
+{% elif m == "permutation_select" %}
+from sklearn.ensemble import {{ "RandomForestClassifier" if is_clf else "RandomForestRegressor" }}
+from sklearn.inspection import permutation_importance
+{% endif %}
+
+SEED = {{ seed }}
+TEST_SIZE = {{ test_size }}
+{% if hp.n_select is defined %}
+N_SELECT = {{ hp.n_select }}  # 고를 피처 수
+{% endif %}
+
+{% include "python/_load.j2" %}
+df = df.dropna(subset=[TARGET])  # 타겟이 비어 있는 행은 제외
+X = df[FEATURES]
+{% if is_clf %}
+classes = sorted(df[TARGET].astype(str).unique())
+y = df[TARGET].astype(str).map({c: i for i, c in enumerate(classes)})
+{% else %}
+y = df[TARGET].astype(float)
+{% endif %}
+num_cols = X.select_dtypes(include=["number", "bool"]).columns.tolist()
+cat_cols = [c for c in FEATURES if c not in num_cols]
+X = X.astype({c: float for c in num_cols} | {c: object for c in cat_cols})
+
+# 2. 학습 / 테스트 분할 -- 피처는 학습 데이터만 보고 고르고, 테스트 데이터로 '전체 피처 vs 고른 피처'를 비교 (정보 누수 방지)
+X_train, X_test, y_train, y_test = train_test_split(
+    X, y, test_size=TEST_SIZE, random_state=SEED,
+{% if is_clf %}
+    stratify=y if y.value_counts().min() >= 2 else None,
+{% endif %}
+)
+
+
+def encoder(cols):
+    """수치형 = 중앙값 대체 + 표준화 / 범주형 = 최빈값 대체 + 원-핫 (학습 데이터 기준)."""
+    nums = [c for c in num_cols if c in cols]
+    cats = [c for c in cat_cols if c in cols]
+    return ColumnTransformer([
+        ("num", Pipeline([("impute", SimpleImputer(strategy="median")), ("scale", StandardScaler())]), nums),
+        ("cat", Pipeline([("impute", SimpleImputer(strategy="most_frequent")),
+                          ("onehot", OneHotEncoder(handle_unknown="ignore", sparse_output=False))]), cats),
+    ], verbose_feature_names_out=False)
+
+
+def owners(prep, cols):
+    """변환된 열마다 원래 피처 이름 (원-핫 열들은 같은 피처 하나로 묶음)."""
+    nums = [c for c in num_cols if c in cols]
+    cats = [c for c in cat_cols if c in cols]
+    levels = prep.named_transformers_["cat"]["onehot"].categories_ if cats else []
+    return nums + [c for c, lv in zip(cats, levels) for _ in lv]
+
+
+def base_model():
+    """기준 선형 모델 (규제 강도 1): 고른 피처가 쓸모 있는지 비교하는 공통 잣대."""
+    return {{ "LogisticRegression(C=1.0, max_iter=10000, tol=1e-8)" if is_clf else "Ridge(alpha=1.0)" }}  # 엄격한 수렴 기준 (R glmnet과 같은 해)
+
+
+def fit_base(cols):
+    return Pipeline([("prep", encoder(cols)), ("model", base_model())]).fit(X_train[cols], y_train)
+
+
+def group_importance(pipe, cols):
+    """피처별 계수 크기: 원-핫 열·클래스별 계수를 제곱합의 제곱근으로 묶음."""
+    coef = np.atleast_2d(pipe["model"].coef_)
+    imp = dict.fromkeys(cols, 0.0)
+    for j, c in enumerate(owners(pipe["prep"], cols)):
+        imp[c] += float((coef[:, j] ** 2).sum())
+    return {c: float(np.sqrt(v)) for c, v in imp.items()}
+
+
+# 3. 피처 선택 (학습 데이터만 사용)
+print("[진행 30%] {{ algo.name }}", flush=True)
+{% if m == "mutual_info" %}
+# 상호정보량: 피처 하나하나가 타겟에 대해 주는 정보 (nats). 범주형 피처는 값 그대로(이산), 수치형은 가까운 이웃으로 추정
+Xm = X_train.copy()
+for c in num_cols:
+    Xm[c] = Xm[c].fillna(X_train[c].median())
+for c in cat_cols:
+    Xm[c] = pd.factorize(Xm[c].fillna(X_train[c].mode().iloc[0]))[0]  # 값마다 번호 (같은지 다른지만 쓰임)
+mi = {{ "mutual_info_classif" if is_clf else "mutual_info_regression" }}(
+    Xm[FEATURES].to_numpy(dtype=float), y_train, discrete_features=np.array([c in cat_cols for c in FEATURES]),
+    n_neighbors={{ hp.n_neighbors }}, random_state=SEED)
+scores = dict(zip(FEATURES, map(float, mi)))
+SCORE_LABEL = "상호정보량 (nats)"
+order = sorted(FEATURES, key=lambda c: -scores[c])  # 점수 높은 순 (동점은 피처 순서)
+SELECTED = order[:N_SELECT]
+{% elif m == "rfe" %}
+# 재귀적 피처 제거: 기준 선형 모델을 학습해 계수가 가장 작은 피처를 하나씩 뺌
+remaining, removed = list(FEATURES), []
+while len(remaining) > N_SELECT:
+    imp = group_importance(fit_base(remaining), remaining)
+    worst = min(remaining, key=lambda c: imp[c])  # 동점이면 앞 피처
+    removed.append((worst, imp[worst]))
+    remaining.remove(worst)
+    print(f"  제거: {worst} (계수 크기 {imp[worst]:.4f}) → {len(remaining)}개 남음")
+final = group_importance(fit_base(remaining), remaining)
+scores = final | dict(removed)  # 남은 피처는 마지막 모델의 계수, 뺀 피처는 뺄 때의 계수
+SCORE_LABEL = "계수 크기 (표준화, 제거 시점)"
+order = sorted(remaining, key=lambda c: -final[c]) + [c for c, _ in reversed(removed)]  # 늦게 빠질수록 높은 순위
+SELECTED = order[:N_SELECT]
+{% elif m == "lasso_select" %}
+# Lasso: L1 규제로 덜 중요한 피처의 계수를 정확히 0으로 -- 규제 세기는 모든 계수가 0이 되는 값(λ_max)의 비율
+prep = encoder(FEATURES).fit(X_train)
+Z = prep.transform(X_train)
+n = len(Z)
+Zc = Z - Z.mean(axis=0)
+{% if is_clf %}
+Yk = np.eye(len(classes))[y_train.to_numpy()]
+lam_max = np.abs(Zc.T @ (Yk - Yk.mean(axis=0))).max() / n
+{% else %}
+lam_max = np.abs(Zc.T @ (y_train.to_numpy() - y_train.mean())).max() / n
+{% endif %}
+lam = {{ hp.strength }} * lam_max
+print(f"λ_max {lam_max:.6g} → λ {lam:.6g}")
+{% if is_clf %}
+model = LogisticRegression(C=1 / (n * lam), l1_ratio=1.0, solver="saga", max_iter=20000, tol=1e-6, random_state=SEED).fit(Z, y_train)
+{% else %}
+model = Lasso(alpha=lam, max_iter=100000, tol=1e-10).fit(Z, y_train)
+{% endif %}
+coef = np.atleast_2d(model.coef_)
+scores = dict.fromkeys(FEATURES, 0.0)
+for j, c in enumerate(owners(prep, FEATURES)):
+    scores[c] += float((coef[:, j] ** 2).sum())
+scores = {c: float(np.sqrt(v)) for c, v in scores.items()}
+SCORE_LABEL = "계수 크기 (표준화, 0 = 제외)"
+order = sorted(FEATURES, key=lambda c: -scores[c])
+SELECTED = [c for c in order if scores[c] > 1e-6 * max(scores.values())]  # 0이 아닌 계수 (해법의 허용 오차 수준은 0으로 봄)
+{% else %}
+# 순열 중요도: 학습 데이터를 다시 3:1로 나눠(행 순서로 4번째마다 검증) 숲을 학습하고, 검증 데이터에서 피처 하나씩 섞어 성능 하락을 잼
+rows = np.sort(X_train.index.to_numpy())
+val, fit = rows[3::4], np.setdiff1d(rows, rows[3::4])
+forest = Pipeline([("prep", encoder(FEATURES)), ("model", {{ "RandomForestClassifier" if is_clf else "RandomForestRegressor" }}(
+    n_estimators={{ hp.n_estimators }}, random_state=SEED, n_jobs=-1))]).fit(X_train.loc[fit], y_train.loc[fit])
+pi = permutation_importance(forest, X_train.loc[val], y_train.loc[val], scoring={{ ("accuracy" if is_clf else "r2")|py }},
+                            n_repeats={{ hp.n_repeats }}, random_state=SEED, n_jobs=-1)
+scores = dict(zip(FEATURES, map(float, pi.importances_mean)))
+SCORE_LABEL = "섞었을 때 성능 하락 ({{ "정확도" if is_clf else "R²" }})"
+order = sorted(FEATURES, key=lambda c: -scores[c])
+SELECTED = order[:N_SELECT]
+{% endif %}
+print(f"고른 피처 {len(SELECTED)}개 / {len(FEATURES)}개:", ", ".join(SELECTED) if SELECTED else "(없음)")
+
+
+# 4. 평가: 같은 기준 모델로 '전체 피처'와 '고른 피처'를 학습해 테스트 데이터에서 비교
+print("[진행 70%] 전체 피처 vs 고른 피처", flush=True)
+
+
+def evaluate(cols):
+    if cols:
+        pred = fit_base(cols).predict(X_test[cols])
+    else:  # 하나도 고르지 않음 → 피처 없이 예측 ({{ "가장 많은 클래스" if is_clf else "평균" }})
+        pred = np.full(len(y_test), {{ "np.bincount(y_train).argmax()" if is_clf else "y_train.mean()" }})
+{% if is_clf %}
+    return {"accuracy": metrics.accuracy_score(y_test, pred), "f1_macro": metrics.f1_score(y_test, pred, average="macro")}
+{% else %}
+    return {"r2": metrics.r2_score(y_test, pred), "rmse": metrics.root_mean_squared_error(y_test, pred)}
+{% endif %}
+
+
+all_scores, sel_scores = evaluate(FEATURES), evaluate(SELECTED)
+result_metrics = {k: float(v) for k, v in sel_scores.items()} | {f"{k}_all": float(v) for k, v in all_scores.items()}
+result_metrics |= {"n_selected": len(SELECTED), "n_features": len(FEATURES)}
+print(pd.DataFrame({"전체 피처": all_scores, "고른 피처": sel_scores}).round(4).to_string())
+
+result = {
+    "task": {{ task|py }},
+    "metrics": result_metrics,
+    "n_train": len(X_train),
+    "n_test": len(X_test),
+    "plots": {},
+    "selection": {
+        "method": {{ m|py }},
+        "score_label": SCORE_LABEL,
+        "features": [{"name": c, "score": round(scores[c], 6), "rank": i + 1, "selected": c in SELECTED} for i, c in enumerate(order)],
+        "selected": SELECTED,
+    },
+    "feature_importance": [{"feature": c, "value": scores[c]} for c in order[:20]],
+    "versions": {"python": sys.version.split()[0], "scikit-learn": sklearn.__version__, "pandas": pd.__version__},
+}
+print("[진행 95%] 결과 정리", flush=True)
+
+# 헤르메스 결과 저장 -- 헤르메스 앱에서 실행할 때만 동작합니다 (직접 실행 시 무시됨)
+if os.environ.get("HERMES_RESULT"):
+    with open(os.environ["HERMES_RESULT"], "w", encoding="utf-8") as f:
+        json.dump(result, f, ensure_ascii=False, default=float)
+    # R 버전을 같은 학습/테스트 분할로 실행해 비교할 수 있도록 테스트 행 번호(CSV 데이터 행, 1부터)를 남김
+    with open(os.path.join(os.path.dirname(os.environ["HERMES_RESULT"]), "test_rows.txt"), "w") as f:
+        f.write("\n".join(str(i + 1) for i in X_test.index) + "\n")

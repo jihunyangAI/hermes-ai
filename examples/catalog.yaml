@@ -221,3 +221,85 @@
   hyperparams: { perplexity: 40 }
   description: 3차원에 말려 있는 2차원 면(1,200점). PCA로는 말린 면이 겹쳐 보이지만 t-SNE는 이웃을 따라 펼쳐 구간1~6이 순서대로 놓입니다. 같은 피처로 두 방법을 비교해 보세요.
   source: "scikit-learn make_swiss_roll (시드 고정)"
+- id: feature_noise
+  name: 잡음 속 진짜 피처 찾기 (회귀)
+  file: feature_noise.csv
+  task: regression
+  target: y
+  algorithm: mutual_info
+  hyperparams: { n_select: 7 }
+  description: 피처 23개 중 타겟에 실제로 영향을 주는 것은 직선 3개(lin1~3)·곡선 2개(curve_sq·curve_sin)·범주 1개(region)뿐이고, lin1_copy는 lin1의 복사본, 나머지는 잡음입니다. 상호정보량은 곡선 관계를 잡지만 복사본도 함께 고르고, RFE·Lasso는 복사본을 걸러 내지만 곡선을 놓칩니다 — 방법끼리 비교해 보세요.
+  source: "헤르메스 합성 데이터 (examples/make_examples.py, 시드 고정)"
+- id: credit_default
+  name: 신용 연체 피처 고르기
+  file: credit_default.csv
+  task: classification
+  target: default
+  algorithm: permutation_select
+  hyperparams: { n_select: 4, n_repeats: 10 }
+  description: 고객 2,000명의 피처 18개로 연체 여부를 예측합니다. 연체에 크게 영향을 주는 것은 부채 비율·연체 이력·소득·카드 사용률(80% 넘으면 급증)이고, 근속·주거 형태는 약한 영향, 가입 요일·전화번호 끝자리 같은 피처는 무관합니다. 상위 4개를 고른 뒤 [피처에 적용]으로 비교하고, 고를 수를 6으로 늘리면 약한 피처는 난수에 따라 바뀌는 것도 확인해 보세요.
+  source: "헤르메스 합성 데이터 (examples/make_examples.py, 시드 고정)"
+- id: diabetes_lasso
+  name: 당뇨 진행 Lasso 선택
+  file: diabetes.csv
+  task: regression
+  target: progression
+  algorithm: lasso_select
+  hyperparams: { strength: 0.05 }
+  description: 당뇨병 환자 442명의 검사 수치 10개로 1년 뒤 진행 정도를 예측합니다. Lasso 논문(Efron 외 2004, LARS)에 쓰인 고전 데이터로, 규제를 세게 할수록 bmi·ltg·bp 순으로 남는 모습을 볼 수 있습니다.
+  source: "Efron et al. (2004) Least Angle Regression, scikit-learn 내장"
+- id: breast_cancer_rfe
+  name: 유방암 진단 RFE
+  file: breast_cancer.csv
+  task: classification
+  target: diagnosis
+  algorithm: rfe
+  hyperparams: { n_select: 5 }
+  description: 세포 핵 측정값 30개(평균·오차·최악값 × 10가지)는 서로 상관이 매우 높습니다(반지름·둘레·넓이). RFE로 5개만 남겨도 정확도가 유지되는지 확인합니다.
+  source: "UCI Breast Cancer Wisconsin (Diagnostic) (CC BY 4.0), scikit-learn 내장"
+- id: mtcars_rfe
+  name: 자동차 연비 RFE (작은 데이터)
+  file: mtcars.csv
+  task: regression
+  target: mpg
+  algorithm: rfe
+  hyperparams: { n_select: 3 }
+  description: 1974년 자동차 32대의 연비를 사양 10개로 예측합니다. 행이 적어 피처를 줄이는 효과가 큽니다 — 무게(wt)·마력(hp) 등 소수 피처만으로 충분한지 봅니다.
+  source: "R datasets::mtcars (Henderson & Velleman, 1981)"
+- id: sensor_mixing
+  name: 섞인 센서 신호 분리 (ICA)
+  file: sensor_mixing.csv
+  task: reduction
+  target: null
+  features: [mic1, mic2, mic3, mic4, mic5]
+  algorithm: ica
+  hyperparams: { n_components: 3, scale: false }
+  description: 사인파·사각파·톱니파 3개 신호가 마이크 5개에 서로 다른 비율로 섞여 녹음됐습니다(칵테일 파티 문제). ICA로 성분 3개를 분리하면 원래 신호가 돌아오고, 같은 피처로 PCA를 돌리면 신호가 섞인 채로 남습니다. 새 데이터셋으로 불러와 time_sec 대비 IC1~3을 그려 보세요.
+  source: "헤르메스 합성 데이터 (examples/make_examples.py, 시드 고정)"
+- id: shopping_baskets
+  name: 쇼핑 성향 나누기 (NMF)
+  file: shopping_baskets.csv
+  task: reduction
+  target: main_style
+  algorithm: nmf
+  hyperparams: { n_components: 4 }
+  description: 고객 1,000명의 품목 20개 월 구매액. 고객마다 육아·캠핑·홈쿡·뷰티 성향이 섞여 있습니다. NMF 부품 4개가 각 성향의 품목 묶음으로 나뉘는지, 정답 성향(main_style)과 맞는지 봅니다.
+  source: "헤르메스 합성 데이터 (examples/make_examples.py, 시드 고정)"
+- id: topic_words
+  name: 기사 토픽 찾기 (NMF)
+  file: topic_words.csv
+  task: reduction
+  target: topic
+  algorithm: nmf
+  hyperparams: { n_components: 4, scale: false }
+  description: 기사 600편의 단어 30개 출현 횟수. 토픽 모델링의 기본형으로, NMF 부품 4개가 스포츠·경제·날씨·IT 단어 묶음이 되는지 확인합니다. 어디에나 나오는 단어(today·new)가 어느 부품에 들어가는지도 보세요.
+  source: "헤르메스 합성 데이터 (examples/make_examples.py, 시드 고정)"
+- id: digits_nmf
+  name: 손글씨 숫자 부품 (NMF)
+  file: digits.csv
+  task: reduction
+  target: digit
+  algorithm: nmf
+  hyperparams: { n_components: 10, scale: false }
+  description: 8×8 손글씨 숫자의 픽셀 밝기(0~16)를 부품 10개로 나눕니다. NMF의 대표 시연(Lee & Seung 1999)처럼 부품이 획(stroke) 조각이 되는지, 적재량 히트맵에서 픽셀 위치로 확인합니다.
+  source: "UCI Optical Recognition of Handwritten Digits (CC BY 4.0), scikit-learn 내장"

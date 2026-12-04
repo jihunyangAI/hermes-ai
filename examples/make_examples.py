@@ -233,3 +233,89 @@ X, t = skd.make_swiss_roll(n_samples=1200, noise=0.4, random_state=7)
 df = pd.DataFrame(X.round(4), columns=["x", "y", "z"])
 df["segment"] = pd.cut(t, 6, labels=[f"구간{i}" for i in range(1, 7)]).astype(str)  # 말린 방향을 따라 6구간
 save(df, "swiss_roll.csv")
+
+# ================================================================ 4단계: 특성 선택 · 추출 예제
+rng4 = np.random.default_rng(404)
+
+# 섞인 센서 신호 (ICA 칵테일 파티): 원래 신호 3개(사인파·사각파·톱니파)가 마이크 5개에 서로 다른 비율로 섞여 들어옴
+t = np.arange(2000) / 200  # 10초, 초당 200번 측정
+src = np.c_[np.sin(2 * np.pi * 1.3 * t), np.sign(np.sin(2 * np.pi * 0.7 * t)), 2 * ((0.9 * t) % 1) - 1]
+mix = rng4.uniform(0.3, 1.5, size=(3, 5)) * rng4.choice([-1, 1], size=(3, 5))
+mics = src @ mix + rng4.normal(0, 0.05, size=(len(t), 5))
+df = pd.DataFrame(mics.round(4), columns=[f"mic{i}" for i in range(1, 6)])
+df.insert(0, "time_sec", t.round(3))
+save(df, "sensor_mixing.csv")
+
+# 쇼핑 장바구니 (NMF): 고객 1,000명의 품목 20개 월 구매액(만원) = 성향 4가지(육아·캠핑·홈쿡·뷰티)의 혼합 + 공통 생필품
+items = {"baby": ["diapers", "formula", "toys", "kids_clothes"], "camping": ["tent", "outdoor_wear", "camping_gear", "sports"],
+         "homecook": ["fresh_food", "sauces", "kitchenware", "wine"], "beauty": ["cosmetics", "perfume", "hair_care", "nail"]}
+common = ["water", "tissue", "snacks", "coffee"]
+cols = [c for v in items.values() for c in v] + common
+H = np.zeros((4, len(cols)))
+for k, v in enumerate(items.values()):
+    for c in v:
+        H[k, cols.index(c)] = rng4.uniform(3, 9)
+    for c in common:
+        H[k, cols.index(c)] = rng4.uniform(0.5, 1.5)
+W = rng4.gamma(0.4, 1.0, size=(1000, 4))  # 대부분 한두 성향에 치우친 고객
+spend = np.clip(W @ H + rng4.normal(0, 0.4, size=(1000, len(cols))), 0, None)
+df = pd.DataFrame(spend.round(1), columns=cols)
+df.insert(0, "customer_id", [f"C{i:04d}" for i in range(1, 1001)])
+df["main_style"] = np.array(["육아", "캠핑", "홈쿡", "뷰티"])[W.argmax(axis=1)]  # 가장 큰 성향 (정답 비교용)
+save(df, "shopping_baskets.csv")
+
+# 문서 단어 수 (NMF 토픽): 기사 600편 × 단어 30개 출현 횟수, 토픽 4개(스포츠·경제·날씨·IT)의 혼합
+words = {"스포츠": ["goal", "match", "team", "coach", "league", "season", "player"],
+         "경제": ["stock", "market", "rate", "bank", "invest", "price", "growth"],
+         "날씨": ["rain", "sunny", "temperature", "wind", "cloud", "storm", "forecast"],
+         "IT": ["phone", "app", "chip", "software", "data", "update", "launch"]}
+vocab = [w for v in words.values() for w in v] + ["today", "new"]
+topic_word = np.full((4, len(vocab)), 0.003)
+for k, v in enumerate(words.values()):
+    for w in v:
+        topic_word[k, vocab.index(w)] = rng4.uniform(0.5, 1.5)
+    topic_word[k, -2:] = 0.6  # 어느 토픽에나 나오는 단어
+topic_word /= topic_word.sum(axis=1, keepdims=True)
+mixw = rng4.dirichlet([0.25] * 4, size=600)
+counts = np.array([rng4.multinomial(rng4.poisson(80), mixw[i] @ topic_word) for i in range(600)])
+df = pd.DataFrame(counts, columns=vocab)
+df["topic"] = np.array(list(words))[mixw.argmax(axis=1)]
+save(df, "topic_words.csv")
+
+# 잡음 피처 회귀 (특성 선택): 진짜 신호 6개(직선 3·곡선 2·복사본 1) + 범주형 1개 + 잡음 16개
+n = 600
+X = rng4.normal(size=(n, 5))
+df = pd.DataFrame(X, columns=["lin1", "lin2", "lin3", "curve_sq", "curve_sin"])
+df["lin1_copy"] = df["lin1"] + rng4.normal(0, 0.15, n)  # lin1과 거의 같은 복사본 (중복 피처)
+df["region"] = rng4.choice(["north", "south", "east"], n)
+for i in range(1, 15):
+    df[f"noise{i:02d}"] = rng4.normal(size=n)
+df["color"] = rng4.choice(["red", "blue", "green", "white"], n)  # 타겟과 무관한 범주형
+df["y"] = (3 * df.lin1 + 2 * df.lin2 - 1.5 * df.lin3 + 2 * (df.curve_sq ** 2 - 1) + 2.5 * np.sin(2 * df.curve_sin)
+           + df.region.map({"north": 1.5, "south": -1.0, "east": 0.0}) + rng4.normal(0, 1.0, n))
+df = df.round(4)
+save(df, "feature_noise.csv")
+
+# 신용 연체 (특성 선택 분류): 고객 2,000명, 피처 18개 중 실제로 연체에 영향을 주는 것은 일부
+n = 2000
+income = rng4.lognormal(8.2, 0.45, n).round(0)  # 월소득(천원)
+age = rng4.integers(21, 70, n)
+debt_ratio = np.clip(rng4.beta(2, 5, n) + rng4.normal(0, 0.03, n), 0, 1).round(3)
+late = rng4.poisson(0.4, n)  # 최근 1년 연체 횟수
+util = np.clip(rng4.beta(2, 3, n), 0, 1).round(3)  # 카드 한도 사용률
+years = np.clip(rng4.normal(6, 4, n), 0, 40).round(1)
+home = rng4.choice(["own", "rent", "mortgage"], n, p=[0.3, 0.45, 0.25])
+logit = -2.6 + 5.0 * debt_ratio + 1.3 * late + 2.5 * (util > 0.8) + 1.5 * util - 0.0004 * (income - 3600) \
+        - 0.09 * years + 0.8 * (home == "rent")
+default = rng4.random(n) < 1 / (1 + np.exp(-logit))
+df = pd.DataFrame({
+    "income": income, "age": age, "debt_ratio": debt_ratio, "late_payments": late, "credit_util": util,
+    "years_employed": years, "home": home, "num_cards": rng4.integers(1, 9, n), "loan_amount": rng4.lognormal(9, 0.6, n).round(-1),
+    "purpose": rng4.choice(["car", "home", "education", "travel", "other"], n), "dependents": rng4.integers(0, 4, n),
+    "signup_weekday": rng4.choice(["월", "화", "수", "목", "금", "토", "일"], n), "phone_digit": rng4.integers(0, 10, n),
+    "app_visits": rng4.poisson(12, n), "email_opens": rng4.poisson(5, n), "zip_region": rng4.choice(list("ABCDEFGH"), n),
+    "tenure_months": rng4.integers(1, 120, n), "savings": rng4.lognormal(7, 1.2, n).round(0),
+})
+df["default"] = np.where(default, "연체", "정상")
+save(df, "credit_default.csv")
+print("4단계 예제 저장 완료")

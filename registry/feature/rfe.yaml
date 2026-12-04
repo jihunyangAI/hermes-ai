@@ -1,0 +1,45 @@
+id: rfe
+part: feature
+name: 재귀적 피처 제거 (RFE)
+order: 2
+tasks: [regression, classification]
+description: 선형 모델을 학습해 영향이 가장 작은 피처를 하나씩 빼는 일을 원하는 수가 남을 때까지 반복합니다. 피처들을 함께 보므로 서로 겹치는 피처 중 하나만 남기기 쉽습니다.
+template: select
+max_rows: 100000
+hyperparameters:
+  - key: n_select
+    label: 남길 피처 수
+    type: int
+    widget: slider
+    default: 5
+    min: 1
+    max: 50
+    step: 1
+    help: 이 수가 남을 때까지 피처를 하나씩 뺍니다.
+    map: { python: n_features_to_select, r: "(직접 반복)" }
+references:
+  - { type: paper, title: "Gene Selection for Cancer Classification using Support Vector Machines", authors: "I. Guyon, J. Weston, S. Barnhill, V. Vapnik", year: 2002, doi: "10.1023/A:1012487302797" }
+  - { type: doc, title: "scikit-learn RFE", url: "https://scikit-learn.org/stable/modules/feature_selection.html#recursive-feature-elimination" }
+  - { type: doc, title: "glmnet (R)", url: "https://cran.r-project.org/package=glmnet" }
+guide:
+  how: "표준화한 피처로 기준 선형 모델(회귀: Ridge, 분류: 로지스틱, 규제 강도 1)을 학습하고, 계수 크기가 가장 작은 피처를 뺍니다. 범주형 피처는 원-핫 열들의 계수를 합쳐 한 덩어리로 다룹니다. 남은 피처로 다시 학습 — 원하는 수가 남을 때까지 반복합니다."
+  strengths:
+  - 피처를 함께 보므로 서로 겹치는(상관 높은) 피처 중 하나만 남기기 쉽습니다
+  - 빠진 순서가 곧 중요도 순위입니다
+  - 계산이 정해져 있어(난수 없음) 언제 돌려도 같은 결과입니다
+  good_when:
+  - 피처 사이 상관이 높아 중복을 줄이고 싶을 때
+  - 선형 모델로 설명할 수 있는 관계일 때
+  weaknesses:
+  - issue: 선형 모델의 계수로 판단해 곡선 관계는 과소평가합니다
+    fix: 상호정보량·순열 중요도와 비교하세요
+  - issue: 피처가 많으면 학습을 여러 번 반복해 느립니다
+    fix: 상호정보량으로 먼저 후보를 줄이세요
+  tries:
+  - "[피처에 적용]으로 남은 피처만으로 학습해 원래 피처와 비교"
+  - 남길 피처 수를 바꿔 기준 모델 성능이 어디서 떨어지는지 보기
+  params:
+    n_select:
+      meaning: 마지막까지 남길 피처의 수
+      up: 정보를 덜 잃지만 쓸모없는 피처가 남을 수 있습니다
+      down: 단순해지지만 성능이 떨어질 수 있습니다

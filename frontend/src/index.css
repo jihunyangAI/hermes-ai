@@ -551,3 +551,8 @@ select:focus, input:focus { outline: 2px solid var(--brand-soft); border-color: 
 .output-actions button:hover:not(:disabled) { background: var(--brand-soft); }
 .output-actions button:disabled { opacity: 0.5; cursor: default; }
 .output-actions .muted { font-size: 11px; flex-basis: 100%; }
+/* 특성 선택 점수 막대 */
+.selection .bar-cell { display: inline-block; width: 70px; height: 8px; background: #eef0f7; border-radius: 4px; vertical-align: middle; margin-right: 6px; overflow: hidden; }
+.selection .bar-cell span { display: block; height: 100%; background: var(--brand); }
+.selection .tbl { margin-top: 10px; }
+.selection .tbl.cmp td:nth-child(2), .selection .tbl.cmp th:nth-child(2) { text-align: left; }

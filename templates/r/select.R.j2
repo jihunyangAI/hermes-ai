@@ -1,0 +1,247 @@
+{% set m = algo.id %}
+{% include "r/_header.j2" %}
+suppressPackageStartupMessages({
+  library(glmnet)  # 기준 선형 모델 (Python Ridge·로지스틱과 같은 목적식)
+{% if m == "permutation_select" %}
+  library(ranger)
+{% endif %}
+})
+
+SEED <- {{ seed }}
+TEST_SIZE <- {{ test_size }}
+set.seed(SEED)
+{% if hp.n_select is defined %}
+N_SELECT <- {{ hp.n_select }}  # 고를 피처 수
+{% endif %}
+
+{% include "r/_load.j2" %}
+df <- df[!is.na(df[[TARGET]]), c(FEATURES, TARGET)]  # 타겟이 비어 있는 행은 제외
+{% if is_clf %}
+classes <- sort(unique(as.character(df[[TARGET]])), method = "radix")
+df[[TARGET]] <- factor(as.character(df[[TARGET]]), levels = classes)
+{% else %}
+df[[TARGET]] <- as.numeric(df[[TARGET]])
+{% endif %}
+
+# 2. 학습 / 테스트 분할 -- 피처는 학습 데이터만 보고 고르고, 테스트 데이터로 '전체 피처 vs 고른 피처'를 비교
+test_idx <- sample.int(nrow(df), size = round(nrow(df) * TEST_SIZE))
+# 헤르메스 앱의 [R로 실행해 비교]에서는 Python과 같은 테스트 행을 쓴다 (직접 실행 시 무시됨)
+if (nzchar(Sys.getenv("HERMES_TEST_ROWS"))) test_idx <- which(rownames(df) %in% readLines(Sys.getenv("HERMES_TEST_ROWS")))
+train <- df[-test_idx, ]
+test <- df[test_idx, ]
+
+# 결측 대체: 학습 데이터 기준 중앙값(수치형) / 최빈값(범주형)
+for (col in FEATURES) {
+  if (is.numeric(df[[col]]) || is.logical(df[[col]])) {
+    fill <- median(as.numeric(train[[col]]), na.rm = TRUE)
+    for (part in c("train", "test")) { d <- get(part); x <- as.numeric(d[[col]]); x[is.na(x)] <- fill; d[[col]] <- x; assign(part, d) }
+  } else {
+    fill <- names(which.max(table(as.character(train[[col]]))))
+    lv <- sort(unique(c(fill, na.omit(as.character(df[[col]])))), method = "radix")
+    for (part in c("train", "test")) { d <- get(part); x <- as.character(d[[col]]); x[is.na(x)] <- fill; d[[col]] <- factor(x, levels = lv); assign(part, d) }
+  }
+}
+{% include "r/_scale.j2" %}
+sc <- scaler_of(train)
+train_s <- sc(train)
+test_s <- sc(test)
+
+# 원-핫 행렬 (범주형은 수준마다 0/1 열) -- assign 속성으로 열마다 원래 피처를 기억
+X_of <- function(data, cols) {
+  cats <- cols[!cols %in% num_cols]
+  ca <- setNames(lapply(cats, function(f) contrasts(data[[f]], contrasts = FALSE)), cats)
+  X <- model.matrix(reformulate(paste0("`", gsub("`", "\\`", cols, fixed = TRUE), "`")), data = data, contrasts.arg = if (length(cats)) ca)
+  a <- attr(X, "assign")[-1]
+  X <- X[, -1, drop = FALSE]
+  attr(X, "owner") <- cols[a]
+  X
+}
+pad <- function(X) if (ncol(X) < 2) cbind(X, .pad = 0) else X  # glmnet은 열이 2개 이상이어야 함 (0 열은 계수 0)
+
+# 기준 선형 모델 (규제 강도 1): Python {{ "LogisticRegression(C=1)" if is_clf else "Ridge(alpha=1)" }}과 같은 목적식
+fit_base <- function(cols) {
+  X <- X_of(train_s, cols)
+{% if is_clf %}
+  m <- glmnet(pad(X), train[[TARGET]], family = if (length(classes) > 2) "multinomial" else "binomial",
+              alpha = 0, lambda = 1 / nrow(train), standardize = FALSE, thresh = 1e-12)
+{% else %}
+  sy <- sqrt(mean((train[[TARGET]] - mean(train[[TARGET]]))^2))  # glmnet은 타겟을 표준편차로 나눠 적합 → 벌점 보정
+  m <- glmnet(pad(X), train[[TARGET]], family = "gaussian", alpha = 0, lambda = sy / nrow(train), standardize = FALSE, thresh = 1e-12)
+{% endif %}
+  list(m = m, cols = cols, owner = attr(X, "owner"))
+}
+coef_matrix <- function(m, p) {  # 행 = 원-핫 열, 열 = 클래스
+  cf <- coef(m)
+  B <- if (is.list(cf)) sapply(cf, function(b) as.numeric(b)[-1]) else matrix(as.numeric(cf)[-1])
+  B[seq_len(p), , drop = FALSE]
+}
+group_importance <- function(fit) {  # 피처별 계수 크기 (원-핫 열·클래스 묶음)
+  B <- coef_matrix(fit$m, length(fit$owner))
+  vapply(fit$cols, function(f) sqrt(sum(B[fit$owner == f, ]^2)), numeric(1))
+}
+predict_base <- function(fit, data) {
+  X <- pad(X_of(sc(data), fit$cols))
+{% if is_clf %}
+  pr <- predict(fit$m, X, type = "response")
+  if (length(classes) > 2) classes[apply(matrix(pr[, , 1], nrow = dim(pr)[1]), 1, which.max)] else classes[(as.numeric(pr) > 0.5) + 1]
+{% else %}
+  as.numeric(predict(fit$m, X))
+{% endif %}
+}
+
+# 3. 피처 선택 (학습 데이터만 사용)
+cat("[진행 30%] {{ algo.name }}\n"); flush.console()
+{% if m == "mutual_info" %}
+# 상호정보량 (KSG 추정, Python scikit-learn과 같은 식): 수치형은 표준편차로 나누고 아주 작은 잡음으로 동점을 깸
+K_NN <- {{ hp.n_neighbors }}
+within <- function(v, r) {  # 각 v[i]에서 거리가 r[i] 미만인 값의 수 (자기 포함, r = 0이면 같은 값) -- Python과 같은 기준
+  out <- integer(length(v))
+  for (s in seq(1, length(v), by = 500)) {
+    i <- s:min(s + 499, length(v))
+    D <- abs(outer(v[i], v, "-"))
+    out[i] <- rowSums(D < r[i] | D == 0)
+  }
+  out
+}
+kth <- function(D, k) apply(D, 1, function(d) sort(d, partial = k)[k])
+mi_cc <- function(x, y, k) {  # 둘 다 연속
+  n <- length(x); r <- numeric(n)
+  for (s in seq(1, n, by = 500)) {
+    i <- s:min(s + 499, n)
+    D <- pmax(abs(outer(x[i], x, "-")), abs(outer(y[i], y, "-")))  # 체비쇼프 거리
+    D[cbind(seq_along(i), i)] <- Inf
+    r[i] <- kth(D, k)
+  }
+  max(0, digamma(n) + digamma(k) - mean(digamma(within(x, r))) - mean(digamma(within(y, r))))
+}
+mi_cd <- function(cx, d, k) {  # 연속 cx, 이산 d
+  n <- length(cx); r <- kk <- numeric(n); lc <- integer(n)
+  for (lv in unique(d)) {
+    i <- which(d == lv)
+    if (length(i) > 1) {
+      kl <- min(k, length(i) - 1)
+      for (s in seq(1, length(i), by = 500)) {  # 500행씩 (큰 데이터에서 메모리 절약)
+        b <- s:min(s + 499, length(i))
+        D <- abs(outer(cx[i[b]], cx[i], "-")); D[cbind(seq_along(b), b)] <- Inf
+        r[i[b]] <- kth(D, kl)
+      }
+      kk[i] <- kl
+    }
+    lc[i] <- length(i)
+  }
+  keep <- lc > 1
+  max(0, digamma(sum(keep)) + mean(digamma(kk[keep])) - mean(digamma(lc[keep])) - mean(digamma(within(cx[keep], r[keep]))))
+}
+mi_dd <- function(a, b) {  # 둘 다 이산
+  t <- table(a, b) / length(a)
+  pa <- rowSums(t); pb <- colSums(t)
+  sum(ifelse(t > 0, t * log(t / outer(pa, pb)), 0))
+}
+noisy <- function(x) {
+  s <- sqrt(mean((x - mean(x))^2)); x <- x / (if (s > 0) s else 1)
+  x + 1e-10 * max(1, mean(abs(x))) * rnorm(length(x))
+}
+{% if is_clf %}
+yy <- as.integer(train[[TARGET]])
+{% else %}
+yy <- noisy(train[[TARGET]])
+{% endif %}
+scores <- vapply(FEATURES, function(f) {
+  x <- train[[f]]
+  if (f %in% num_cols) {
+    x <- noisy(as.numeric(x))
+    {{ "mi_cd(x, yy, K_NN)" if is_clf else "mi_cc(x, yy, K_NN)" }}
+  } else {
+    {{ "mi_dd(as.integer(x), yy)" if is_clf else "mi_cd(yy, as.integer(x), K_NN)" }}
+  }
+}, numeric(1))
+SCORE_LABEL <- "상호정보량 (nats)"
+ord <- FEATURES[order(-scores)]
+SELECTED <- head(ord, N_SELECT)
+{% elif m == "rfe" %}
+# 재귀적 피처 제거: 계수가 가장 작은 피처를 하나씩 뺌
+remaining <- FEATURES; removed <- c()
+while (length(remaining) > N_SELECT) {
+  imp <- group_importance(fit_base(remaining))
+  worst <- remaining[which.min(imp)]  # 동점이면 앞 피처
+  removed <- c(removed, setNames(imp[[worst]], worst))
+  remaining <- setdiff(remaining, worst)
+  cat("  제거:", worst, "(계수 크기", round(imp[[worst]], 4), ") →", length(remaining), "개 남음\n")
+}
+final <- group_importance(fit_base(remaining))
+scores <- c(final, removed)[FEATURES]
+SCORE_LABEL <- "계수 크기 (표준화, 제거 시점)"
+ord <- c(remaining[order(-final)], rev(names(removed)))
+SELECTED <- head(ord, N_SELECT)
+{% elif m == "lasso_select" %}
+# Lasso: L1 규제로 덜 중요한 피처의 계수를 0으로 -- 규제 세기 = λ_max(모든 계수가 0이 되는 값)의 비율
+Z <- X_of(train_s, FEATURES)
+n <- nrow(Z)
+Zc <- sweep(Z, 2, colMeans(Z))
+{% if is_clf %}
+Yk <- sapply(classes, function(k) as.numeric(train[[TARGET]] == k))
+lam_max <- max(abs(crossprod(Zc, sweep(Yk, 2, colMeans(Yk))))) / n
+{% else %}
+lam_max <- max(abs(crossprod(Zc, train[[TARGET]] - mean(train[[TARGET]])))) / n
+{% endif %}
+lam <- {{ hp.strength }} * lam_max
+cat("λ_max", signif(lam_max, 6), "→ λ", signif(lam, 6), "\n")
+{% if is_clf %}
+m <- glmnet(pad(Z), train[[TARGET]], family = if (length(classes) > 2) "multinomial" else "binomial",
+            alpha = 1, lambda = lam, standardize = FALSE, thresh = 1e-12)
+{% else %}
+m <- glmnet(pad(Z), train[[TARGET]], family = "gaussian", alpha = 1, lambda = lam, standardize = FALSE, thresh = 1e-12)
+{% endif %}
+B <- coef_matrix(m, ncol(Z))
+scores <- vapply(FEATURES, function(f) sqrt(sum(B[attr(Z, "owner") == f, ]^2)), numeric(1))
+SCORE_LABEL <- "계수 크기 (표준화, 0 = 제외)"
+ord <- FEATURES[order(-scores)]
+SELECTED <- ord[scores[ord] > 1e-6 * max(scores)]  # 0이 아닌 계수 (해법의 허용 오차 수준은 0으로 봄 -- Python과 같은 기준)
+{% else %}
+# 순열 중요도: 학습 데이터를 다시 3:1로 나눠(행 순서로 4번째마다 검증) 숲을 학습하고, 피처 하나씩 섞어 성능 하락을 잼
+val <- seq(4, nrow(train), by = 4)
+forest <- ranger(x = train[-val, FEATURES, drop = FALSE], y = train[[TARGET]][-val], num.trees = {{ hp.n_estimators }},
+                 seed = SEED, num.threads = 1)
+score_of <- function(d) {
+  pred <- predict(forest, d[, FEATURES, drop = FALSE])$predictions
+{% if is_clf %}
+  mean(as.character(pred) == as.character(d[[TARGET]]))
+{% else %}
+  1 - sum((d[[TARGET]] - pred)^2) / sum((d[[TARGET]] - mean(d[[TARGET]]))^2)
+{% endif %}
+}
+vd <- train[val, ]
+base <- score_of(vd)
+scores <- vapply(FEATURES, function(f) mean(replicate({{ hp.n_repeats }}, {
+  d <- vd; d[[f]] <- d[[f]][sample.int(nrow(d))]
+  base - score_of(d)
+})), numeric(1))
+SCORE_LABEL <- "섞었을 때 성능 하락 ({{ "정확도" if is_clf else "R²" }})"
+ord <- FEATURES[order(-scores)]
+SELECTED <- head(ord, N_SELECT)
+{% endif %}
+cat("고른 피처", length(SELECTED), "/", length(FEATURES), "개:", if (length(SELECTED)) paste(SELECTED, collapse = ", ") else "(없음)", "\n")
+
+# 4. 평가: 같은 기준 모델로 '전체 피처'와 '고른 피처'를 학습해 테스트 데이터에서 비교
+cat("[진행 70%] 전체 피처 vs 고른 피처\n"); flush.console()
+evaluate <- function(cols) {
+  truth <- test[[TARGET]]
+{% if is_clf %}
+  pred <- if (length(cols)) predict_base(fit_base(cols), test) else rep(classes[which.max(table(train[[TARGET]]))], nrow(test))
+  truth <- as.character(truth)
+  labs <- union(truth, pred)
+  f1 <- vapply(labs, function(k) {
+    tp <- sum(pred == k & truth == k); fp <- sum(pred == k & truth != k); fn <- sum(pred != k & truth == k)
+    if (tp == 0) 0 else 2 * tp / (2 * tp + fp + fn)
+  }, numeric(1))
+  c(accuracy = mean(pred == truth), f1_macro = mean(f1))
+{% else %}
+  pred <- if (length(cols)) predict_base(fit_base(cols), test) else rep(mean(train[[TARGET]]), nrow(test))
+  c(r2 = 1 - sum((truth - pred)^2) / sum((truth - mean(truth))^2), rmse = sqrt(mean((truth - pred)^2)))
+{% endif %}
+}
+all_scores <- evaluate(FEATURES)
+sel_scores <- evaluate(SELECTED)
+result_metrics <- c(sel_scores, setNames(all_scores, paste0(names(all_scores), "_all")),
+                    n_selected = length(SELECTED), n_features = length(FEATURES))
+print(round(rbind(전체피처 = all_scores, 고른피처 = sel_scores), 4))

@@ -170,6 +170,8 @@ export interface ExperimentResult {
   }
   reference?: { column: string; clusters?: number[]; values?: string[]; counts?: number[][]; positive?: string; n_positive?: number; n_levels?: number }
   reduction?: { method: string; columns: string[]; explained?: number[]; cumulative?: number[]; features?: string[]; communality?: number[]; uniqueness?: number[] }
+  // 특성 선택: 원래 피처마다 점수·순위와 고른 피처
+  selection?: { method: string; score_label: string; features: { name: string; score: number; rank: number; selected: boolean }[]; selected: string[] }
   top_anomalies?: { row: number; score: number; values: Record<string, string | number | boolean | null> }[]
   coef_nonzero?: { nonzero: number; total: number }
   versions?: Record<string, string>
@@ -535,6 +537,15 @@ export const METRIC_LABEL: Record<string, string> = {
   trustworthiness: '이웃 보존도',
   ref_silhouette: '정답 분리도 (실루엣)',
   n_components: '차원 수',
+  mean_abs_kurtosis: '평균 |첨도| (비정규성)',
+  relative_error: '재구성 오차 비율',
+  sparsity: '희소성',
+  accuracy_all: '정확도 (전체 피처)',
+  f1_macro_all: 'F1 (전체 피처)',
+  r2_all: 'R² (전체 피처)',
+  rmse_all: 'RMSE (전체 피처)',
+  n_selected: '고른 피처 수',
+  n_features: '전체 피처 수',
 }
 
 export const PRIMARY_METRIC: Record<Task, string> = {

@@ -1,6 +1,8 @@
-{% set scaled = algo.id == "factor_analysis" or hp.scale is not defined or hp.scale %}
-{% set K = hp.n_factors if algo.id == "factor_analysis" else hp.n_components if algo.id == "pca" else 2 %}
-{% set prefix = {"pca": "PC", "factor_analysis": "Factor", "tsne": "tSNE"}[algo.id] %}
+{% set scaled = algo.id == "factor_analysis" or (algo.id != "nmf" and (hp.scale is not defined or hp.scale)) %}
+{% set maxabs = algo.id == "nmf" and hp.scale %}
+{% set K = hp.n_factors if algo.id == "factor_analysis" else hp.n_components if algo.id in ("pca", "ica", "nmf") else 2 %}
+{% set prefix = {"pca": "PC", "factor_analysis": "Factor", "tsne": "tSNE", "ica": "IC", "nmf": "NMF"}[algo.id] %}
+{% set out_label = {"pca": "주성분 점수", "factor_analysis": "요인 점수", "tsne": "t-SNE 좌표", "ica": "독립성분 점수", "nmf": "NMF 성분 가중치"}[algo.id] %}
 {% include "python/_header.j2" %}
 import json
 import os
@@ -14,12 +16,20 @@ from sklearn import metrics
 from sklearn.compose import ColumnTransformer
 from sklearn.impute import SimpleImputer
 from sklearn.pipeline import Pipeline
-from sklearn.preprocessing import OneHotEncoder{{ ", StandardScaler" if scaled }}
+from sklearn.preprocessing import {{ "MaxAbsScaler, " if maxabs }}OneHotEncoder{{ ", StandardScaler" if scaled }}
 {% if algo.id == "pca" %}
 from sklearn.decomposition import PCA
 {% elif algo.id == "factor_analysis" %}
 from scipy import stats
 from scipy.optimize import minimize
+{% elif algo.id == "ica" %}
+import warnings
+
+from scipy import stats
+from sklearn.decomposition import FastICA
+from sklearn.exceptions import ConvergenceWarning
+{% elif algo.id == "nmf" %}
+from sklearn.decomposition import NMF
 {% else %}
 from sklearn.manifold import TSNE
 {% endif %}
@@ -27,14 +37,14 @@ from sklearn.manifold import TSNE
 SEED = {{ seed }}
 FEATURES = {{ features|py }}
 REFERENCE = {{ (target or None)|py }}  # 정답 비교용 열: 계산에는 쓰지 않고 지도에 색을 칠하고 분리 정도를 재는 데만 씀 (없으면 None)
-K = {{ K }}  # 줄인 차원 수 ({{ "주성분" if algo.id == "pca" else "요인" if algo.id == "factor_analysis" else "t-SNE 지도는 항상 2차원" }})
+K = {{ K }}  # 줄인 차원 수 ({{ {"pca": "주성분", "factor_analysis": "요인", "ica": "독립성분", "nmf": "NMF 성분"}.get(algo.id, "t-SNE 지도는 항상 2차원") }})
 
 # 1. 데이터 로드 -- 차원축소는 타겟 없이 전체 행을 씁니다 (학습/테스트 분할 없음)
 df = pd.read_csv({{ dataset_file|py }}, encoding={{ encoding|py }}, sep={{ sep|py }})
 print(f"[진행 10%] 데이터 {len(df):,}행을 불러왔습니다", flush=True)
 X = df[FEATURES]
 
-# 2. 전처리: 수치형 = 중앙값으로 결측 대체{{ " + 표준화(평균 0, 표준편차 1)" if scaled }}{{ " / 범주형 = 최빈값 대체 + 원-핫 인코딩" if algo.id != "factor_analysis" }}
+# 2. 전처리: 수치형 = 중앙값으로 결측 대체{{ " + 표준화(평균 0, 표준편차 1)" if scaled }}{{ " + 열마다 최댓값으로 나눔(0~1, 단위 맞추기)" if maxabs }}{{ " / 범주형 = 최빈값 대체 + 원-핫 인코딩" if algo.id != "factor_analysis" }}
 num_cols = {{ num_features|py }}  # 수치형 피처{{ " (요인분석은 수치형만 씀)" if algo.id == "factor_analysis" else " (나머지는 범주형)" }}
 cat_cols = [c for c in FEATURES if c not in num_cols]
 X = X.astype({c: float for c in num_cols} | {c: object for c in cat_cols})
@@ -42,6 +52,8 @@ preprocess = ColumnTransformer(
     [
 {% if scaled %}
         ("num", Pipeline([("impute", SimpleImputer(strategy="median")), ("scale", StandardScaler())]), num_cols),
+{% elif maxabs %}
+        ("num", Pipeline([("impute", SimpleImputer(strategy="median")), ("scale", MaxAbsScaler())]), num_cols),
 {% else %}
         ("num", SimpleImputer(strategy="median"), num_cols),
 {% endif %}
@@ -157,6 +169,76 @@ if dof > 0:  # 요인 K개로 충분한지 검정 (p-value가 크면 충분)
     result_metrics["fit_p_value"] = float(stats.chi2.sf(stat, dof))
 print("요인별 설명 분산:", ", ".join(f"Factor{j + 1}={v / p:.1%}" for j, v in enumerate(ss)))
 print(pd.DataFrame(L.round(3), index=names, columns=COLS).assign(고유분산=uniq.round(3)).to_string())
+{% elif algo.id == "ica" %}
+# 백색화: 주성분 K개로 줄이고 분산을 1로 맞춘다 -- 독립성분은 이 공간을 회전해서 찾는다 (R fastICA와 같은 방식)
+Zc = Z - Z.mean(axis=0)
+ev, vec = np.linalg.eigh(Zc.T @ Zc / n)
+ev, vec = ev[::-1], vec[:, ::-1]
+if ev[K - 1] <= 1e-10 * ev[0]:
+    raise ValueError(f"데이터에 서로 다른 방향이 {K}개보다 적어 독립성분 {K}개를 찾을 수 없습니다. 성분 수를 줄이세요.")
+Xw = Zc @ vec[:, :K] / np.sqrt(ev[:K])
+# FastICA: 비정규성(logcosh)이 가장 큰 방향을 동시에 찾음 -- 시작값을 단위행렬로 고정해 R과 같은 해에서 출발
+ica = FastICA(whiten=False, algorithm="parallel", fun="logcosh", w_init=np.eye(K), max_iter={{ hp.max_iter }}, tol=1e-4)
+with warnings.catch_warnings(record=True) as caught:
+    warnings.simplefilter("always", ConvergenceWarning)
+    S = ica.fit_transform(Xw)  # 독립성분 점수 (분산 1, 서로 상관 0)
+if any(issubclass(w.category, ConvergenceWarning) for w in caught):
+    print(f"주의: {ica.n_iter_}번 반복 안에 수렴하지 않았습니다. 최대 반복 수를 늘려 보세요.")
+loadings = Zc.T @ S / n  # 변수와 성분의 공분산 (표준화했다면 상관계수)
+order = np.argsort(-(loadings**2).sum(axis=0), kind="stable")  # 설명 분산이 큰 성분부터
+S, loadings = S[:, order], loadings[:, order]
+flip = loadings.sum(axis=0) < 0  # 부호: 적재량 합이 양수가 되게 (독립성분의 부호는 원래 임의)
+S[:, flip] *= -1
+loadings[:, flip] *= -1
+Y = S
+explained = (loadings**2).sum(axis=0) / ev.sum()  # 성분별 설명 분산 (합 = 주성분 K개의 설명 분산)
+kurt = stats.kurtosis(S, axis=0)  # 초과 첨도: 0이면 정규분포, 클수록 뾰족하거나 납작한 '신호다운' 분포
+result_metrics = {
+    "explained_variance": float(ev[:K].sum() / ev.sum()),  # 성분 K개가 담은 분산 비율
+    "mean_abs_kurtosis": float(np.abs(kurt).mean()),  # 비정규성 평균 (0에 가까우면 독립 신호가 뚜렷하지 않음)
+}
+print(f"반복 {ica.n_iter_}번 · 성분별 첨도:", ", ".join(f"IC{j + 1}={v:.2f}" for j, v in enumerate(kurt)))
+{% elif algo.id == "nmf" %}
+if (Z < 0).any():
+    raise ValueError("NMF는 음수가 없는 데이터에만 쓸 수 있습니다. 음수가 있는 피처를 빼 주세요.")
+
+
+def nndsvda(X, k):
+    """NNDSVDa 시작값: 특이값 분해의 양수 부분으로 W·H를 채움 (난수 없음 -- R 코드도 같은 식)."""
+    U, s, Vt = np.linalg.svd(X, full_matrices=False)
+    W, H = np.zeros((X.shape[0], k)), np.zeros((k, X.shape[1]))
+    W[:, 0], H[0] = np.sqrt(s[0]) * np.abs(U[:, 0]), np.sqrt(s[0]) * np.abs(Vt[0])
+    for j in range(1, k):
+        x, y = U[:, j], Vt[j]
+        xp, xn, yp, yn = np.maximum(x, 0), np.maximum(-x, 0), np.maximum(y, 0), np.maximum(-y, 0)
+        mp = np.linalg.norm(xp) * np.linalg.norm(yp)
+        mn = np.linalg.norm(xn) * np.linalg.norm(yn)
+        u, v, sg = (xp / np.linalg.norm(xp), yp / np.linalg.norm(yp), mp) if mp > mn else (xn / np.linalg.norm(xn), yn / np.linalg.norm(yn), mn)
+        W[:, j], H[j] = np.sqrt(s[j] * sg) * u, np.sqrt(s[j] * sg) * v
+    W[W < 1e-6], H[H < 1e-6] = 0, 0
+    W[W == 0], H[H == 0] = X.mean(), X.mean()
+    return W, H
+
+
+W0, H0 = nndsvda(Z, K)
+# 곱셈 갱신(multiplicative update)으로 ‖X − WH‖ 최소화: W·H가 항상 0 이상이라 '부품의 합'으로 해석됨
+model = NMF(n_components=K, init="custom", solver="mu", beta_loss="frobenius", max_iter={{ hp.max_iter }}, tol=1e-4)
+W = model.fit_transform(Z, W=W0, H=H0)
+H = model.components_
+h = H.max(axis=1)
+h[h == 0] = 1
+W, H = W * h, H / h[:, None]  # 성분마다 가장 큰 가중치가 1이 되게 (해석용 크기 맞춤)
+order = np.argsort(-(np.linalg.norm(W, axis=0) * np.linalg.norm(H, axis=1)), kind="stable")  # 기여가 큰 성분부터
+W, H = W[:, order], H[order]
+Y = W  # 행마다 성분(부품)을 얼마나 쓰는지
+loadings = H.T  # 성분마다 변수 구성 (0~1)
+err = np.linalg.norm(Z - W @ H)
+result_metrics = {
+    "relative_error": float(err / np.linalg.norm(Z)),  # 재구성 오차 비율 (작을수록 성분으로 잘 복원)
+    "explained_variance": float(1 - err**2 / ((Z - Z.mean(axis=0)) ** 2).sum()),  # 평균 대비 복원한 변동 비율
+    "sparsity": float((H < 0.01).mean()),  # 성분 구성 중 0에 가까운 몫 (클수록 성분마다 소수 변수에 집중)
+}
+print(f"반복 {model.n_iter_}번 · 재구성 오차 비율 {result_metrics['relative_error']:.4f}")
 {% else %}
 model = TSNE(n_components=2, perplexity={{ hp.perplexity }}, max_iter={{ hp.max_iter }}, init="pca", learning_rate="auto",
              random_state=SEED)
@@ -221,8 +303,12 @@ order = sorted(range(p), key=lambda i: (main[i], -abs(loadings[i, main[i]])))[:4
 result["plots"]["loadings"] = {"features": [names[i] for i in order], "components": COLS[:kk],
                                "values": loadings[order, :kk].round(4).tolist(),
                                "numeric": [names[i] in num_cols for i in order]}  # False = 원-핫 열 (이름에 범주 값이 들어 있음)
+{% if algo.id == "nmf" %}
+result["reduction"] = {"method": "nmf", "columns": COLS}  # NMF 성분은 서로 직교하지 않아 성분별 설명 분산을 나누지 않음
+{% else %}
 result["reduction"] = {"method": {{ algo.id|py }}, "columns": COLS, "explained": explained.round(5).tolist(),
                        "cumulative": np.cumsum(explained).round(5).tolist()}
+{% endif %}
 {% if algo.id == "factor_analysis" %}
 result["reduction"] |= {"features": names, "communality": communality.round(4).tolist(), "uniqueness": uniq.round(4).tolist()}
 {% endif %}
@@ -233,7 +319,7 @@ result["reduction"] = {"method": "tsne", "columns": COLS}
 result["reference"] = {"column": REFERENCE, "n_levels": int(ref.nunique())}
 {% endif %}
 
-# 6. 결과 저장: 원래 데이터에 {{ "주성분 점수" if algo.id == "pca" else "요인 점수" if algo.id == "factor_analysis" else "t-SNE 좌표" }} 열을 붙인 CSV
+# 6. 결과 저장: 원래 데이터에 {{ out_label }} 열을 붙인 CSV
 out = df.copy()
 for j, c in enumerate(COLS):
     out[c] = Y[:, j].round(6)

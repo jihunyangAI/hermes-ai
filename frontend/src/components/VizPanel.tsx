@@ -127,9 +127,10 @@ function Distribution({ col }: { col: DatasetPayload['profile']['columns'][numbe
 function ModelViz({ exp }: { exp: Experiment }) {
   const r = exp.result
   if (exp.status !== 'success' || !r) return <Empty text="실행이 실패해 그릴 결과가 없습니다. 결과 패널의 로그를 확인하세요." />
-  const pl = r.plots
+  const pl = r.plots ?? {}
   const cards: React.ReactNode[] = []
 
+  if (r.selection) cards.push(...selectionCards(exp))
   if (pl.confusion_matrix) {
     const { labels, matrix } = pl.confusion_matrix
     cards.push(
@@ -196,7 +197,7 @@ function ModelViz({ exp }: { exp: Experiment }) {
       </div>,
     )
   }
-  if (r.feature_importance?.length) {
+  if (r.feature_importance?.length && !r.selection) {
     const fi = [...r.feature_importance].slice(0, 15).reverse()
     cards.push(
       <div className="card" key="fi">
@@ -236,6 +237,34 @@ function ModelViz({ exp }: { exp: Experiment }) {
   }
   cards.push(...unsupervisedCards(exp))
   return <div className="viz-grid">{cards}</div>
+}
+
+// ---------------------------------------------------------------- 특성 선택 그래프
+function selectionCards(exp: Experiment): React.ReactNode[] {
+  const r = exp.result!
+  const sel = r.selection!
+  const fs = sel.features.slice(0, 30).reverse()
+  const m = r.metrics
+  const keys = r.task === 'classification' ? ['accuracy', 'f1_macro'] : ['r2']
+  return [
+    <div className="card wide" key="sel-score">
+      <div className="card-head"><h3>피처 점수 · {sel.score_label}</h3></div>
+      <Plot height={Math.max(220, 50 + fs.length * 22)} data={[{
+        type: 'bar', orientation: 'h', y: fs.map((f) => f.name), x: fs.map((f) => f.score),
+        marker: { color: fs.map((f) => (f.selected ? PALETTE[0] : '#c3c7d6')) },
+        hovertemplate: '%{y}: %{x:.4g}<extra></extra>',
+      }]} layout={{ margin: { l: 140, r: 16, t: 10, b: 36 }, yaxis: { type: 'category' } }} />
+      <p className="muted">파란 막대 = 고른 피처 {sel.selected.length}개{sel.features.length > 30 ? ` (상위 30개만 표시, 전체 ${sel.features.length}개)` : ''}. 점수는 학습 데이터만으로 계산했습니다.</p>
+    </div>,
+    <div className="card" key="sel-cmp">
+      <div className="card-head"><h3>전체 피처 vs 고른 피처 (테스트)</h3></div>
+      <Plot height={290} data={[
+        { type: 'bar', name: `전체 ${fmt(m.n_features, 0)}개`, x: keys.map((k) => METRIC_LABEL[k] ?? k), y: keys.map((k) => m[`${k}_all`]), marker: { color: '#c3c7d6' }, hovertemplate: '%{x}: %{y:.4f}<extra>전체 피처</extra>' },
+        { type: 'bar', name: `고른 ${fmt(m.n_selected, 0)}개`, x: keys.map((k) => METRIC_LABEL[k] ?? k), y: keys.map((k) => m[k]), marker: { color: PALETTE[0] }, hovertemplate: '%{x}: %{y:.4f}<extra>고른 피처</extra>' },
+      ]} layout={{ barmode: 'group', legend: { orientation: 'h', y: 1.12 }, yaxis: { rangemode: 'tozero' } }} />
+      <p className="muted">같은 기준 선형 모델({r.task === 'classification' ? '로지스틱, C=1' : 'Ridge, α=1'})을 두 피처 묶음으로 학습해 같은 테스트 행에서 비교했습니다.</p>
+    </div>,
+  ]
 }
 
 // ---------------------------------------------------------------- 비지도학습 그래프
@@ -417,7 +446,7 @@ function reductionCards(exp: Experiment): React.ReactNode[] {
     const ref = r.reference?.column
     cards.push(
       <div className="card wide" key="embed">
-        <div className="card-head"><h3>{method === 'tsne' ? 't-SNE 2D 지도' : method === 'pca' ? '주성분 지도 (바이플롯)' : '요인 점수 지도'}{ref ? ` · 색 = ${ref}` : ''}</h3></div>
+        <div className="card-head"><h3>{method === 'tsne' ? 't-SNE 2D 지도' : method === 'pca' ? '주성분 지도 (바이플롯)' : method === 'ica' ? '독립성분 지도' : method === 'nmf' ? 'NMF 성분 가중치 지도' : '요인 점수 지도'}{ref ? ` · 색 = ${ref}` : ''}</h3></div>
         <Plot height={400} data={traces} layout={{
           xaxis: { title: { text: axisTitle(0) }, zeroline: true }, yaxis: { title: { text: em.axes.length > 1 ? axisTitle(1) : '' }, zeroline: true },
           annotations: arrows, showlegend: !!em.group && groups.length <= 30,
@@ -484,19 +513,22 @@ function reductionCards(exp: Experiment): React.ReactNode[] {
 }
 
 // ---------------------------------------------------------------- 실험 비교
+const SELECT_ALGOS = ['mutual_info', 'rfe', 'lasso_select', 'permutation_select'] // 특성 선택 실험은 모델 성능 비교에서 뺌 (기준 선형 모델 점수라 의미가 다름)
+
 function CompareViz({ history, target, task: curTask, algoName, onPick, current }: {
   history: ExperimentSummary[]; target: string; task: Task; algoName: (id: string) => string; onPick: (id: number) => void; current?: number
 }) {
   const unsup = isUnsupervised(curTask)
   const rows = useMemo(() => {
     // 지도학습은 같은 타겟끼리, 비지도학습은 같은 과제(군집/이상치)끼리 비교
-    const ok = history.filter((h) => h.status === 'success' && h.metrics && (unsup ? h.task === curTask : h.target === target))
+    const ok = history.filter((h) => h.status === 'success' && h.metrics && !SELECT_ALGOS.includes(h.algorithm_id) && (unsup ? h.task === curTask : h.target === target))
     const task = unsup ? curTask : ok.find((h) => h.id === current)?.task ?? ok[0]?.task
     return ok.filter((h) => h.task === task).slice(0, 20).reverse()
   }, [history, target, current, unsup, curTask])
   if (rows.length === 0) return <Empty text={unsup ? `${TASK_LABEL[curTask]} 실험이 쌓이면 여기서 비교합니다.` : '같은 타겟으로 성공한 실험이 쌓이면 여기서 비교합니다.'} />
   const task = rows[rows.length - 1].task
-  const UNSCALED = ['rmse', 'mae', 'calinski_harabasz', 'inertia', 'bic', 'n_clusters', 'n_anomalies', 'kl_divergence', 'components_for_80', 'n_components'] // 0~1 막대와 함께 그리기 어려운 지표
+  const UNSCALED = ['rmse', 'mae', 'calinski_harabasz', 'inertia', 'bic', 'n_clusters', 'n_anomalies', 'kl_divergence', 'components_for_80', 'n_components',
+    'mean_abs_kurtosis', 'rmse_all', 'n_selected', 'n_features'] // 0~1 막대와 함께 그리기 어려운 지표
   const metricKeys = [...new Set(rows.flatMap((h) => Object.keys(h.metrics ?? {})))].filter((k) => task !== 'test' || k === 'p_value')
   const primary = PRIMARY_METRIC[task]
   // 같은 알고리즘을 여러 번 돌려도 구분되도록 번호와 실행 날짜를 함께 표시

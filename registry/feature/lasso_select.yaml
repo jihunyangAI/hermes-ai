@@ -1,0 +1,44 @@
+id: lasso_select
+part: feature
+name: Lasso 선택 (L1)
+order: 3
+tasks: [regression, classification]
+description: L1 규제로 덜 중요한 피처의 계수를 정확히 0으로 만들고, 0이 아닌 피처만 고릅니다. 규제를 세게 할수록 적게 고릅니다.
+template: select
+max_rows: 100000
+hyperparameters:
+  - key: strength
+    label: 규제 세기 (최대 대비 비율)
+    type: float
+    widget: number
+    default: 0.05
+    min: 0.001
+    max: 0.9
+    help: "모든 계수가 0이 되는 최소 규제(λ_max)에 대한 비율입니다. 0.05 = λ_max의 5%. 클수록 적게 고릅니다."
+    map: { python: "alpha (분류: C = 1/(n·alpha))", r: lambda }
+references:
+  - { type: paper, title: "Regression Shrinkage and Selection via the Lasso", authors: "R. Tibshirani", year: 1996, doi: "10.1111/j.2517-6161.1996.tb02080.x" }
+  - { type: paper, title: "Regularization Paths for Generalized Linear Models via Coordinate Descent", authors: "J. Friedman, T. Hastie, R. Tibshirani", year: 2010, doi: "10.18637/jss.v033.i01" }
+  - { type: doc, title: "scikit-learn Lasso", url: "https://scikit-learn.org/stable/modules/linear_model.html#lasso" }
+guide:
+  how: "표준화한 피처로 선형(분류는 로지스틱) 모델을 학습하되, 계수 절댓값의 합에 벌점을 줍니다. 벌점 때문에 도움이 적은 피처의 계수는 정확히 0이 되고, 0이 아닌 피처만 남습니다. 규제 세기는 모든 계수가 0이 되는 값(λ_max)의 비율로 정해 데이터 크기와 관계없이 같은 뜻이 되게 했습니다."
+  strengths:
+  - 고를 피처 수를 정하지 않아도 데이터가 정해 줍니다
+  - 학습 한 번으로 끝나 빠릅니다
+  - 계수의 부호로 영향 방향(+/−)도 볼 수 있습니다
+  good_when:
+  - 피처가 많고 그중 일부만 진짜로 중요할 것 같을 때
+  - 선형 관계를 가정할 수 있을 때
+  weaknesses:
+  - issue: 서로 비슷한 피처가 여럿이면 그중 하나만 임의로 고를 수 있습니다
+    fix: RFE·상호정보량과 겹치는지 비교하세요
+  - issue: 규제 세기에 따라 결과가 크게 바뀝니다
+    fix: 세기를 몇 가지로 바꿔 계속 남는 피처를 보세요
+  tries:
+  - 규제 세기를 0.01·0.1로 바꿔 계속 남는 피처 확인
+  - "[피처에 적용]으로 고른 피처만으로 학습해 원래 피처와 비교"
+  params:
+    strength:
+      meaning: L1 규제의 세기 (λ_max 대비 비율)
+      up: 더 적은 피처를 고릅니다
+      down: 더 많은 피처를 남깁니다

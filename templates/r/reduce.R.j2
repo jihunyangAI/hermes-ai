@@ -1,11 +1,15 @@
-{% set scaled = algo.id == "factor_analysis" or hp.scale is not defined or hp.scale %}
-{% set K = hp.n_factors if algo.id == "factor_analysis" else hp.n_components if algo.id == "pca" else 2 %}
-{% set prefix = {"pca": "PC", "factor_analysis": "Factor", "tsne": "tSNE"}[algo.id] %}
+{% set scaled = algo.id == "factor_analysis" or (algo.id != "nmf" and (hp.scale is not defined or hp.scale)) %}
+{% set maxabs = algo.id == "nmf" and hp.scale %}
+{% set K = hp.n_factors if algo.id == "factor_analysis" else hp.n_components if algo.id in ("pca", "ica", "nmf") else 2 %}
+{% set prefix = {"pca": "PC", "factor_analysis": "Factor", "tsne": "tSNE", "ica": "IC", "nmf": "NMF"}[algo.id] %}
+{% set out_label = {"pca": "주성분 점수", "factor_analysis": "요인 점수", "tsne": "t-SNE 좌표", "ica": "독립성분 점수", "nmf": "NMF 성분 가중치"}[algo.id] %}
 {% include "r/_header.j2" %}
-{% if algo.id == "tsne" or target %}
+{% if algo.id in ("tsne", "ica") or target %}
 suppressPackageStartupMessages({
 {% if algo.id == "tsne" %}
   library(Rtsne)
+{% elif algo.id == "ica" %}
+  library(fastICA)
 {% endif %}
 {% if target %}
   library(cluster)  # 실루엣 점수
@@ -19,7 +23,7 @@ K <- {{ K }}  # 줄인 차원 수
 
 {% include "r/_load.j2" %}
 
-# 2. 전처리: 수치형 = 중앙값으로 결측 대체{{ " + 표준화(평균 0, 모표준편차 1 -- Python StandardScaler와 같음)" if scaled }}{{ " / 범주형 = 최빈값 대체 + 원-핫" if algo.id != "factor_analysis" }}
+# 2. 전처리: 수치형 = 중앙값으로 결측 대체{{ " + 표준화(평균 0, 모표준편차 1 -- Python StandardScaler와 같음)" if scaled }}{{ " + 열마다 최댓값으로 나눔(Python MaxAbsScaler와 같음)" if maxabs }}{{ " / 범주형 = 최빈값 대체 + 원-핫" if algo.id != "factor_analysis" }}
 num_cols <- {{ num_features|r }}  # 수치형 피처 (Python과 같은 구분)
 cat_cols <- setdiff(FEATURES, num_cols)
 X <- df[FEATURES]
@@ -31,6 +35,9 @@ for (f in num_cols) {
 {% if scaled %}
   s <- sqrt(mean((x - mean(x))^2))
   x <- (x - mean(x)) / (if (s > 0) s else 1)
+{% elif maxabs %}
+  s <- max(abs(x))
+  x <- x / (if (s > 0) s else 1)
 {% endif %}
   X[[f]] <- x
 }
@@ -85,6 +92,67 @@ result_metrics <- list(explained_variance = sum(L^2) / p,
                        rmsr = sqrt(mean(resid[off]^2)))
 if (!is.null(fit$PVAL)) result_metrics$fit_p_value <- unname(fit$PVAL)  # 요인 K개로 충분한지 검정
 print(fit$loadings, cutoff = 0.3)
+{% elif algo.id == "ica" %}
+Zc <- sweep(Z, 2, colMeans(Z))
+ev <- eigen(crossprod(Zc) / n, symmetric = TRUE, only.values = TRUE)$values
+if (ev[K] <= 1e-10 * ev[1]) stop("데이터에 서로 다른 방향이 ", K, "개보다 적어 독립성분 ", K, "개를 찾을 수 없습니다. 성분 수를 줄이세요.")
+# fastICA: 백색화(주성분 K개, 분산 1) 후 logcosh로 독립 방향을 찾음 -- 시작값 단위행렬 (Python과 같은 출발점)
+ica <- fastICA(Z, n.comp = K, alg.typ = "parallel", fun = "logcosh", alpha = 1, method = "R",
+               maxit = {{ hp.max_iter }} + 1, tol = 1e-4, w.init = diag(K))  # maxit + 1: R은 시작을 1회로 세므로 Python과 같은 최대 갱신 횟수
+S <- ica$S
+loadings <- crossprod(Zc, S) / n  # 변수와 성분의 공분산 (표준화했다면 상관계수)
+ord <- order(-colSums(loadings^2))  # 설명 분산이 큰 성분부터
+S <- S[, ord, drop = FALSE]; loadings <- loadings[, ord, drop = FALSE]
+flip <- colSums(loadings) < 0  # 부호: 적재량 합이 양수가 되게
+S[, flip] <- -S[, flip]; loadings[, flip] <- -loadings[, flip]
+Y <- S
+kurt <- apply(S, 2, function(s) mean((s - mean(s))^4) / mean((s - mean(s))^2)^2 - 3)  # 초과 첨도
+result_metrics <- list(explained_variance = sum(ev[1:K]) / sum(ev), mean_abs_kurtosis = mean(abs(kurt)))
+cat("성분별 첨도:", round(kurt, 2), "\n")
+{% elif algo.id == "nmf" %}
+if (any(Z < 0)) stop("NMF는 음수가 없는 데이터에만 쓸 수 있습니다. 음수가 있는 피처를 빼 주세요.")
+nndsvda <- function(X, k) {  # NNDSVDa 시작값 (난수 없음 -- Python과 같은 식)
+  s <- svd(X, nu = k, nv = k)
+  W <- matrix(0, nrow(X), k); H <- matrix(0, k, ncol(X))
+  W[, 1] <- sqrt(s$d[1]) * abs(s$u[, 1]); H[1, ] <- sqrt(s$d[1]) * abs(s$v[, 1])
+  for (j in seq_len(k)[-1]) {
+    x <- s$u[, j]; y <- s$v[, j]
+    xp <- pmax(x, 0); xn <- pmax(-x, 0); yp <- pmax(y, 0); yn <- pmax(-y, 0)
+    mp <- sqrt(sum(xp^2)) * sqrt(sum(yp^2)); mn <- sqrt(sum(xn^2)) * sqrt(sum(yn^2))
+    if (mp > mn) { u <- xp / sqrt(sum(xp^2)); v <- yp / sqrt(sum(yp^2)); sg <- mp } else { u <- xn / sqrt(sum(xn^2)); v <- yn / sqrt(sum(yn^2)); sg <- mn }
+    W[, j] <- sqrt(s$d[j] * sg) * u; H[j, ] <- sqrt(s$d[j] * sg) * v
+  }
+  W[W < 1e-6] <- 0; H[H < 1e-6] <- 0
+  W[W == 0] <- mean(X); H[H == 0] <- mean(X)
+  list(W = W, H = H)
+}
+init <- nndsvda(Z, K)
+W <- init$W; H <- init$H
+# 곱셈 갱신 (Lee & Seung) -- scikit-learn NMF(solver="mu")와 같은 순서·같은 수렴 기준(10번마다 오차 확인)
+eps <- 1.1920928955078125e-07
+err0 <- sqrt(sum((Z - W %*% H)^2)); prev <- err0
+for (it in seq_len({{ hp.max_iter }})) {
+  den <- W %*% tcrossprod(H); den[den == 0] <- eps
+  W <- W * ((Z %*% t(H)) / den)
+  den <- crossprod(W) %*% H; den[den == 0] <- eps
+  H <- H * (crossprod(W, Z) / den)
+  if (it %% 10 == 0) {
+    e <- sqrt(sum((Z - W %*% H)^2))
+    if ((prev - e) / err0 < 1e-4) break
+    prev <- e
+  }
+}
+h <- apply(H, 1, max); h[h == 0] <- 1
+W <- sweep(W, 2, h, "*"); H <- H / h  # 성분마다 가장 큰 가중치가 1이 되게
+ord <- order(-(sqrt(colSums(W^2)) * sqrt(rowSums(H^2))))  # 기여가 큰 성분부터
+W <- W[, ord, drop = FALSE]; H <- H[ord, , drop = FALSE]
+Y <- W
+loadings <- t(H)
+err <- sqrt(sum((Z - W %*% H)^2))
+result_metrics <- list(relative_error = err / sqrt(sum(Z^2)),
+                       explained_variance = 1 - err^2 / sum(sweep(Z, 2, colMeans(Z))^2),
+                       sparsity = mean(H < 0.01))
+cat("반복", it, "번 · 재구성 오차 비율", round(err / sqrt(sum(Z^2)), 4), "\n")
 {% else %}
 pc <- prcomp(Z)$x[, 1:2]
 init <- pc / sqrt(mean((pc[, 1] - mean(pc[, 1]))^2)) * 1e-4  # Python(init="pca")과 같은 시작 배치
@@ -122,7 +190,7 @@ if (length(unique(ref[sil])) >= 2 && length(unique(ref[sil])) < length(sil)) {
 result_metrics$n_components <- K
 print(unlist(result_metrics))
 
-# 5. 결과 저장: 원래 데이터에 {{ "주성분 점수" if algo.id == "pca" else "요인 점수" if algo.id == "factor_analysis" else "t-SNE 좌표" }} 열을 붙인 CSV
+# 5. 결과 저장: 원래 데이터에 {{ out_label }} 열을 붙인 CSV
 out <- df
 for (j in seq_len(K)) out[[COLS[j]]] <- round(Y[, j], 6)
 write.csv(out, "hermes_{{ algo.id }}_result_R.csv", row.names = FALSE, fileEncoding = "UTF-8")

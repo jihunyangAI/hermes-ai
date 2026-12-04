@@ -311,7 +311,7 @@ export default function App() {
       setTuning(false)
     }
   }
-  const tuneBlocked = running ? '실행 중입니다' : unsupervised ? (effectiveTask === 'reduction' ? '차원축소는 자동 탐색 대신 결과의 스크리 그래프·이웃 보존도를 참고하세요' : '비지도학습은 자동 탐색 대신 결과의 군집 수 비교 그래프를 참고하세요') : previewError ?? (!spec ? '데이터와 모델을 먼저 고르세요' : null)
+  const tuneBlocked = running ? '실행 중입니다' : unsupervised ? (effectiveTask === 'reduction' ? '차원축소는 자동 탐색 대신 결과의 스크리 그래프·이웃 보존도를 참고하세요' : '비지도학습은 자동 탐색 대신 결과의 군집 수 비교 그래프를 참고하세요') : algo?.template === 'select' ? '특성 선택은 자동 탐색 대신 고를 피처 수를 바꿔 기준 모델 성능을 비교하세요' : previewError ?? (!spec ? '데이터와 모델을 먼저 고르세요' : null)
 
   const closeSettings = useCallback(() => setShowSettings(false), [])
   const algoName = (id: string) => allAlgos.find((a) => a.id === id)?.name ?? id
@@ -332,6 +332,13 @@ export default function App() {
       }
     }
     notify('헤르메스의 제안을 적용했습니다. ▶ 실행으로 결과를 확인하세요.')
+  }
+  // 특성 선택 결과 → 고른 피처만 남기고 예측 모델(랜덤포레스트)로 바꿔 둠 (타겟·문제 유형은 그대로)
+  const applySelection = (feats: string[]) => {
+    setFeatures(feats)
+    const rf = allAlgos.find((x) => x.id === 'random_forest')
+    if (rf) { setAlgoId(rf.id); setPartId(rf.part); setHp(defaultsOf(rf)) }
+    notify(`고른 피처 ${feats.length}개를 피처로 지정하고 모델을 랜덤포레스트로 바꿨습니다. ▶ 실행해 원래 피처의 결과와 비교해 보세요.`)
   }
   const applyScenario = (a: ChatAction, andRun: boolean): boolean => {
     const al = allAlgos.find((x) => x.id === a.algorithm_id)
@@ -450,7 +457,7 @@ export default function App() {
           algo={algo} running={running} tab={resTab} onTab={setResTab}
           datasetId={payload?.profile.dataset.id ?? null} chat={chat} algoName={algoName}
           onApply={applyAction} onScenario={applyScenario} onAskReferences={askReferences}
-          onRRun={onRRun} onNotify={notify} tuning={tuning} onDataset={applyDataset}
+          onRRun={onRRun} onNotify={notify} tuning={tuning} onDataset={applyDataset} onSelectFeatures={applySelection}
         />
       </main>
 

@@ -1,0 +1,75 @@
+id: nmf
+part: feature
+name: 비음수 행렬 분해 (NMF)
+order: 6
+tasks: [reduction]
+input_mode: unsupervised
+description: 음수가 없는 데이터(구매액, 단어 수, 픽셀 밝기)를 '부품'들의 합으로 나눕니다. 각 행은 부품을 얼마나 쓰는지, 각 부품은 어떤 변수로 이뤄졌는지로 해석합니다 (토픽, 쇼핑 성향).
+template: reduce
+max_rows: 200000
+hyperparameters:
+  - key: n_components
+    label: 성분(부품) 수
+    type: int
+    widget: slider
+    default: 3
+    min: 1
+    max: 20
+    step: 1
+    help: 데이터를 몇 개의 부품으로 나눌지입니다. 재구성 오차 비율이 더 줄지 않는 수가 적당합니다.
+    map: { python: n_components, r: "k (직접 구현)" }
+  - key: max_iter
+    label: 최대 반복 수
+    type: int
+    widget: slider
+    default: 500
+    min: 100
+    max: 3000
+    step: 100
+    help: 곱셈 갱신의 최대 반복 횟수입니다. 10번마다 오차가 거의 줄지 않으면 일찍 멈춥니다.
+    map: { python: max_iter, r: "(직접 반복)" }
+  - key: scale
+    label: 열마다 최댓값으로 나누기
+    type: bool
+    default: true
+    help: 단위가 다른 변수를 0~1로 맞춥니다. 음수가 생기지 않는 방식이라 NMF에 맞습니다. 모든 변수의 단위가 같으면(단어 수 등) 꺼도 됩니다.
+    map: { python: MaxAbsScaler, r: "(직접 나눔)" }
+references:
+  - { type: paper, title: "Learning the parts of objects by non-negative matrix factorization", authors: "D. D. Lee, H. S. Seung", year: 1999, doi: "10.1038/44565" }
+  - { type: paper, title: "Algorithms for Non-negative Matrix Factorization", authors: "D. D. Lee, H. S. Seung", year: 2001, url: "https://papers.nips.cc/paper/1861-algorithms-for-non-negative-matrix-factorization" }
+  - { type: paper, title: "SVD based initialization: A head start for nonnegative matrix factorization", authors: "C. Boutsidis, E. Gallopoulos", year: 2008, doi: "10.1016/j.patcog.2007.09.010" }
+  - { type: doc, title: "scikit-learn NMF", url: "https://scikit-learn.org/stable/modules/decomposition.html#nmf" }
+guide:
+  how: 데이터 행렬 X(행 × 변수)를 음수가 없는 두 행렬 W(행 × 부품)와 H(부품 × 변수)의 곱으로 근사합니다. 빼기가 없어서 각 행이 부품들을 '더해서' 만들어지는 꼴이 되고, 부품이 자연스럽게 해석 가능한 묶음(토픽, 구매 성향)이 됩니다. 특이값 분해로 시작값을 정하고(NNDSVDa) 곱셈 갱신을 반복합니다.
+  strengths:
+  - 결과가 모두 0 이상이라 '부품의 합'으로 직관적으로 해석됩니다
+  - 부품마다 소수의 변수에 집중되는(희소한) 경향이 있어 이름 붙이기 쉽습니다
+  - 시작값이 정해져 있어 언제 돌려도 같은 결과입니다
+  good_when:
+  - 구매액, 단어 빈도, 픽셀 밝기, 유전자 발현처럼 음수가 없는 데이터
+  - 고객·문서를 몇 가지 성향의 혼합으로 설명하고 싶을 때
+  weaknesses:
+  - issue: 음수가 있는 데이터에는 쓸 수 없습니다
+    fix: 음수가 있는 변수는 빼거나 PCA·ICA를 쓰세요
+  - issue: 성분 수를 바꾸면 부품 구성이 통째로 바뀔 수 있습니다
+    fix: 몇 가지 성분 수로 돌려 안정적인 부품을 찾으세요
+  - issue: 국소 해에 도달할 수 있습니다
+    fix: 재구성 오차 비율을 성분 수별로 비교하세요
+  tries:
+  - 성분 수를 하나씩 늘리며 재구성 오차 비율이 어디서 덜 줄어드는지 보기
+  - 적재량 히트맵에서 성분마다 큰 변수로 이름 붙이기
+  - "[새 데이터셋으로 불러오기]로 성분 가중치를 피처로 써 보기"
+  params:
+    n_components:
+      meaning: 나눌 부품의 수
+      up: 더 세밀하게 나누지만 부품의 뜻이 흐려질 수 있습니다
+      down: 단순하지만 다른 성향이 한 부품에 섞입니다
+    max_iter:
+      meaning: 곱셈 갱신의 최대 반복 수
+      up: 더 수렴하지만 느립니다
+      down: 빠르지만 덜 수렴할 수 있습니다
+    scale:
+      meaning: 열마다 최댓값으로 나눌지
+      options:
+        'True': '켬: 단위가 다른 변수를 같은 비중으로 봅니다'
+        'False': '끔: 단어 수처럼 단위가 같을 때 원래 크기를 살립니다'

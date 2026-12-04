@@ -1,0 +1,62 @@
+id: mutual_info
+part: feature
+name: 상호정보량 (필터)
+order: 1
+tasks: [regression, classification]
+description: 피처 하나하나가 타겟에 대해 얼마나 많은 정보를 주는지(상호정보량) 재서 상위 피처를 고릅니다. 직선 관계가 아니어도 잡아내며, 모델을 학습하지 않아 빠릅니다.
+template: select
+max_rows: 20000
+hyperparameters:
+  - key: n_select
+    label: 고를 피처 수
+    type: int
+    widget: slider
+    default: 5
+    min: 1
+    max: 50
+    step: 1
+    help: 점수가 높은 순서로 이 수만큼 고릅니다. 결과의 점수 그래프에서 뚝 떨어지는 지점을 보고 다시 정해도 됩니다.
+    map: { python: "상위 k개", r: "상위 k개" }
+  - key: n_neighbors
+    label: 이웃 수 (추정용)
+    type: int
+    widget: slider
+    default: 3
+    min: 1
+    max: 10
+    step: 1
+    help: 수치형 피처의 상호정보량을 가까운 이웃으로 추정할 때 쓰는 이웃 수입니다. 기본값 3이 일반적입니다.
+    map: { python: n_neighbors, r: "k (KSG 추정)" }
+references:
+  - { type: paper, title: "Estimating mutual information", authors: "A. Kraskov, H. Stögbauer, P. Grassberger", year: 2004, doi: "10.1103/PhysRevE.69.066138" }
+  - { type: paper, title: "Mutual Information between Discrete and Continuous Data Sets", authors: "B. C. Ross", year: 2014, doi: "10.1371/journal.pone.0087357" }
+  - { type: doc, title: "scikit-learn mutual_info_regression / mutual_info_classif", url: "https://scikit-learn.org/stable/modules/feature_selection.html#univariate-feature-selection" }
+guide:
+  how: 피처 값을 알면 타겟에 대한 불확실성이 얼마나 줄어드는지(상호정보량, 단위 nats)를 피처마다 따로 잽니다. 수치형은 가까운 이웃의 수로(KSG 추정), 범주형은 빈도표로 계산합니다. 학습 데이터만 씁니다.
+  strengths:
+  - 곡선·계단 같은 비선형 관계도 잡습니다 (상관계수는 직선만)
+  - 모델 학습이 없어 피처가 많아도 빠릅니다
+  - 0이면 관계 없음 — 점수의 뜻이 직관적입니다
+  good_when:
+  - 피처가 아주 많아 먼저 후보를 추리고 싶을 때
+  - 타겟과의 관계가 직선이 아닐 수 있을 때
+  weaknesses:
+  - issue: 피처를 하나씩 따로 봐서, 서로 비슷한 피처(중복)를 함께 고르기 쉽습니다
+    fix: RFE나 Lasso처럼 피처를 함께 보는 방법과 비교하세요
+  - issue: 둘이 함께일 때만 의미 있는 피처(상호작용)는 놓칩니다
+    fix: 순열 중요도(랜덤포레스트)로 확인하세요
+  - issue: 이웃 기반 추정이라 행이 적으면 점수가 흔들립니다
+    fix: 시드를 바꿔 순위가 안정적인지 보세요
+  tries:
+  - "[피처에 적용]으로 고른 피처만 남기고 랜덤포레스트를 학습해 원래 피처와 비교"
+  - 고를 피처 수를 점수가 뚝 떨어지는 지점으로 바꿔 보기
+  - 같은 데이터로 Lasso 선택 결과와 겹치는지 보기
+  params:
+    n_select:
+      meaning: 고를 피처의 수
+      up: 정보를 덜 잃지만 쓸모없는 피처가 섞일 수 있습니다
+      down: 모델이 단순해지지만 중요한 피처를 놓칠 수 있습니다
+    n_neighbors:
+      meaning: 상호정보량 추정에 쓰는 이웃 수
+      up: 추정이 안정적이지만 작은 구조를 덜 봅니다
+      down: 세밀하지만 잡음에 흔들립니다

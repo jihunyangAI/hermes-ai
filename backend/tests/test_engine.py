@@ -87,8 +87,8 @@ def _load(example: str) -> str:
 def test_health_and_registry():
     assert client.get("/api/health").json()["status"] == "ok"
     parts = client.get("/api/registry").json()["parts"]
-    assert {p["id"] for p in parts} == {"statistics", "machine_learning", "neural_network", "unsupervised", "reduction"}
-    assert sum(len(p["algorithms"]) for p in parts) == 27
+    assert {p["id"] for p in parts} == {"statistics", "machine_learning", "neural_network", "unsupervised", "reduction", "feature"}
+    assert sum(len(p["algorithms"]) for p in parts) == 33
 
 
 def test_profile_titanic():
@@ -1329,6 +1329,11 @@ REDUCE = [  # (예제, 알고리즘, 하이퍼파라미터 덮어쓰기)
     ("usarrests_pca", "factor_analysis", {"n_factors": 1}),
     ("digits_tsne", "tsne", {}),
     ("swiss_roll", "tsne", {"perplexity": 20, "max_iter": 500}),
+    ("sensor_mixing", "ica", {}),
+    ("state_x77", "ica", {"n_components": 2}),  # 표준화 + 정답 열(region)
+    ("shopping_baskets", "nmf", {}),
+    ("topic_words", "nmf", {}),
+    ("customers", "nmf", {"n_components": 2}),  # 범주형(gender) 원-핫 포함
 ]
 
 
@@ -1469,3 +1474,104 @@ def test_reduction_review_edge_cases():
     pc = _upload_df(df.assign(PC1=1.0))
     ok = prev(pc, "pca", list("abcd"))
     assert ok.status_code == 200 and any("PC1" in w for w in ok.json()["warnings"])
+
+
+
+SELECT = [  # (예제, 알고리즘, 하이퍼파라미터 덮어쓰기)
+    ("feature_noise", "mutual_info", {}),
+    ("titanic", "mutual_info", {"n_select": 3}),  # 분류 + 범주형 피처
+    ("diabetes_lasso", "lasso_select", {}),
+    ("breast_cancer_rfe", "lasso_select", {"strength": 0.1}),  # 이진 로지스틱 L1
+    ("iris", "lasso_select", {"strength": 0.2}),  # 다중 클래스
+    ("breast_cancer_rfe", "rfe", {}),
+    ("titanic", "rfe", {"n_select": 3}),  # 범주형 원-핫 묶음
+    ("mtcars_rfe", "rfe", {}),
+    ("credit_default", "permutation_select", {}),
+]
+
+
+@pytest.mark.parametrize("example,algo,hp", SELECT, ids=[f"{e}-{a}" for e, a, _ in SELECT])
+def test_feature_selection(example, algo, hp):
+    ds, ex, feats = _example_features(example)
+    target = ex["target"]
+    feats = [f for f in feats if f != target]
+    hyper = {**(ex.get("hyperparams") or {}), **hp} if ex["algorithm"] == algo else hp
+    exp = client.post("/api/experiments", json={"dataset_id": ds, "algorithm_id": algo, "target": target, "features": feats,
+                                                "hyperparams": hyper}).json()
+    assert exp["status"] == "success", exp.get("error", "") + "\n" + exp.get("log", "")[-3000:]
+    r, m = exp["result"], exp["result"]["metrics"]
+    sel = r["selection"]
+    key = "accuracy" if r["task"] == "classification" else "r2"
+    assert {key, f"{key}_all", "n_selected", "n_features"} <= set(m) and m["n_features"] == len(feats)
+    assert sorted(f["name"] for f in sel["features"]) == sorted(feats) and [f["rank"] for f in sel["features"]] == list(range(1, len(feats) + 1))
+    assert sel["selected"] == [f["name"] for f in sel["features"] if f["selected"]] and m["n_selected"] == len(sel["selected"])
+    if "n_select" in hyper:
+        assert len(sel["selected"]) == hyper["n_select"]
+    assert exp["hermes"]["headline"] and any("골랐습니다" in x for x in exp["hermes"]["results"])
+    if not RSCRIPT:
+        return
+    rr = client.post(f"/api/experiments/{exp['id']}/r").json()
+    assert rr["status"] == "success", f"{rr['error']}\n{rr['log'][-3000:]}"
+    cmp_ = rr["comparison"]
+    agr = cmp_["agreement"]
+    assert cmp_["same_split"] and agr is not None
+    rows = {x["key"]: x for x in cmp_["metrics"]}
+    assert abs(rows[f"{key}_all"]["diff"]) < 1e-3, rows[f"{key}_all"]  # 같은 행·같은 기준 모델 → 전체 피처 성능은 같아야
+    if algo in ("rfe", "lasso_select"):  # 결정적 방법: 같은 피처, 같은 점수
+        assert agr["selected_jaccard"] == 1 and agr["score_rel_diff"] < 1e-3, agr
+        # L1 로지스틱(saga, 허용 오차 1e-6)은 소수 6자리까지는 안 맞을 수 있음 → '거의 같음'
+        assert cmp_["verdict"]["level"] == "match" or (algo == "lasso_select" and r["task"] == "classification" and cmp_["verdict"]["level"] == "close")
+    elif algo == "mutual_info":  # 동점 깨기 잡음만 다름
+        assert agr["selected_jaccard"] >= 0.6 and agr["rank_corr"] > 0.8, agr
+    else:  # 순열 중요도: 난수가 달라도 상위 피처는 겹쳐야
+        assert agr["selected_jaccard"] >= 0.5, agr
+
+
+def test_feature_selection_spec_errors():
+    import numpy as np
+    import pandas as pd
+
+    rng = np.random.default_rng(9)
+    df = pd.DataFrame(rng.normal(size=(100, 3)), columns=list("abc")).assign(y=rng.normal(size=100), neg=rng.normal(size=100))
+    ds = _upload_df(df)
+    prev = lambda algo, feats, target="y", **hp: client.post("/api/experiments/preview", json={  # noqa: E731
+        "dataset_id": ds, "algorithm_id": algo, "target": target, "features": feats, "hyperparams": hp})
+    r = prev("mutual_info", ["a", "b", "c"], n_select=3)
+    assert r.status_code == 400 and "보다 작아야" in r.json()["detail"]
+    r = prev("rfe", ["a"])
+    assert r.status_code == 400 and "2개 이상" in r.json()["detail"]
+    r = prev("lasso_select", list("abc"))
+    assert r.status_code == 200
+    r = client.post("/api/experiments/preview", json={"dataset_id": ds, "algorithm_id": "nmf", "target": "", "features": ["a", "neg"],
+                                                       "hyperparams": {"n_components": 1}})
+    assert r.status_code == 400 and "음수" in r.json()["detail"] and "a" in r.json()["detail"]
+    small = _upload_df(df.head(40))
+    r = client.post("/api/experiments/preview", json={"dataset_id": small, "algorithm_id": "permutation_select", "target": "y",
+                                                       "features": list("abc"), "hyperparams": {"n_select": 2}})
+    assert r.status_code == 400 and "40개 이상" in r.json()["detail"]
+
+
+def test_feature_selection_review_edge_cases():
+    """리뷰에서 나온 경우: 값 하나뿐인 범주형·전부 결측 피처는 빼고 실행, 학습 행이 1개 남는 클래스는 막음."""
+    import numpy as np
+    import pandas as pd
+
+    rng = np.random.default_rng(11)
+    n = 120
+    df = pd.DataFrame({"a": rng.normal(size=n), "b": rng.normal(size=n), "c": rng.choice(["x", "y"], n),
+                       "country": "KR", "empty": np.nan})
+    df["y"] = np.where(df.a + rng.normal(0, 0.5, n) > 0, "yes", "no")
+    ds = _upload_df(df)
+    exp = client.post("/api/experiments", json={"dataset_id": ds, "algorithm_id": "rfe", "target": "y",
+                                                "features": ["a", "b", "c", "country", "empty"], "hyperparams": {"n_select": 2}}).json()
+    assert exp["status"] == "success", exp.get("error")
+    assert any("country" in w and "empty" in w for w in exp["hermes"]["results"])
+    assert {f["name"] for f in exp["result"]["selection"]["features"]} == {"a", "b", "c"}
+    if RSCRIPT:
+        rr = client.post(f"/api/experiments/{exp['id']}/r").json()
+        assert rr["status"] == "success", rr["error"]
+        assert rr["comparison"]["agreement"]["selected_jaccard"] == 1
+    rare = _upload_df(df.assign(y=["rare"] * 2 + list(df.y[2:])))
+    r = client.post("/api/experiments/preview", json={"dataset_id": rare, "algorithm_id": "lasso_select", "target": "y",
+                                                       "features": ["a", "b"], "hyperparams": {}})
+    assert r.status_code == 400 and "rare" in r.json()["detail"]

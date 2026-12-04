@@ -169,7 +169,8 @@
 
 ### 4.4 확장 예정 파트 (로드맵)
 - 비지도 학습: K-means, 계층적 군집, DBSCAN, GMM, 이상치 탐지(Isolation Forest·LOF) — **구현 완료 (모델 확장 2단계)**
-- 차원축소: PCA, 요인분석(최대우도·varimax), t-SNE — **구현 완료 (모델 확장 3단계)**. 특성 선택·추출(ICA·NMF)은 4단계
+- 차원축소: PCA, 요인분석(최대우도·varimax), t-SNE — **구현 완료 (모델 확장 3단계)**
+- 특성 선택(상호정보량·RFE·Lasso·순열 중요도)·추출(ICA·NMF) — **구현 완료 (모델 확장 4단계)**
 - 시계열: ARIMA, Prophet, ETS
 - 딥러닝: 표 데이터용 MLP/TabNet
 - 생존분석: Kaplan-Meier, Cox 회귀

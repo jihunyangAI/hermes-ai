@@ -14,3 +14,6 @@
 - id: reduction
   name: 차원축소
   description: 변수 여러 개를 몇 개의 축으로 요약 — 주성분·요인 해석, 2D 지도로 구조 보기
+- id: feature
+  name: 특성 선택·추출
+  description: 쓸모 있는 피처 고르기(선택)와 숨은 신호·부품 꺼내기(추출) — 적은 피처로 같은 성능, 해석하기 쉬운 성분

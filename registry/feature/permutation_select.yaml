@@ -1,0 +1,74 @@
+id: permutation_select
+part: feature
+name: 순열 중요도 (랜덤포레스트)
+order: 4
+tasks: [regression, classification]
+description: 랜덤포레스트를 학습한 뒤, 검증 데이터에서 피처 하나의 값을 무작위로 섞었을 때 성능이 얼마나 떨어지는지로 중요도를 잽니다. 비선형 관계와 상호작용도 반영합니다.
+template: select
+max_rows: 50000
+hyperparameters:
+  - key: n_select
+    label: 고를 피처 수
+    type: int
+    widget: slider
+    default: 5
+    min: 1
+    max: 50
+    step: 1
+    help: 중요도가 높은 순서로 이 수만큼 고릅니다.
+    map: { python: "상위 k개", r: "상위 k개" }
+  - key: n_estimators
+    label: 트리 수
+    type: int
+    widget: slider
+    default: 200
+    min: 50
+    max: 500
+    step: 50
+    help: 랜덤포레스트의 트리 수입니다. 많을수록 중요도가 안정적이지만 느립니다.
+    map: { python: n_estimators, r: num.trees }
+  - key: n_repeats
+    label: 섞기 반복 수
+    type: int
+    widget: slider
+    default: 5
+    min: 1
+    max: 20
+    step: 1
+    help: 피처마다 값을 섞어 보는 횟수입니다. 평균을 중요도로 씁니다.
+    map: { python: n_repeats, r: "(직접 반복)" }
+references:
+  - { type: paper, title: "Random Forests", authors: "L. Breiman", year: 2001, doi: "10.1023/A:1010933404324" }
+  - { type: paper, title: "All Models are Wrong, but Many are Useful", authors: "A. Fisher, C. Rudin, F. Dominici", year: 2019, url: "https://jmlr.org/papers/v20/18-760.html" }
+  - { type: doc, title: "scikit-learn permutation importance", url: "https://scikit-learn.org/stable/modules/permutation_importance.html" }
+  - { type: doc, title: "ranger (R)", url: "https://cran.r-project.org/package=ranger" }
+guide:
+  how: 학습 데이터를 다시 3:1로 나눠, 큰 쪽으로 랜덤포레스트를 학습하고 작은 쪽(검증)에서 피처 하나의 값만 섞어 성능(정확도 또는 R²) 하락을 잽니다. 많이 떨어질수록 모델이 그 피처에 기대고 있다는 뜻입니다. 테스트 데이터는 고르는 데 쓰지 않습니다.
+  strengths:
+  - 곡선 관계와 피처 간 상호작용까지 반영합니다
+  - 범주형 피처도 원래 열 단위로 평가합니다
+  - 어떤 모델에도 쓸 수 있는 방식이라 결과를 설명하기 쉽습니다
+  good_when:
+  - 관계가 복잡해 선형 모델로 고르기 어려울 때
+  - 최종 모델을 트리 계열로 쓸 계획일 때
+  weaknesses:
+  - issue: 서로 비슷한 피처가 있으면 하나를 섞어도 다른 쪽이 대신해 둘 다 낮게 나올 수 있습니다
+    fix: RFE나 상관 분석으로 중복을 먼저 확인하세요
+  - issue: 숲을 학습해야 해 느리고, 섞기에 난수가 있어 순위가 조금 흔들립니다
+    fix: 섞기 반복 수를 늘리세요
+  tries:
+  - 섞기 반복 수를 10으로 늘려 순위가 안정적인지 보기
+  - "[피처에 적용] 후 랜덤포레스트로 학습해 원래 피처와 비교"
+  params:
+    n_select:
+      meaning: 고를 피처의 수
+      up: 정보를 덜 잃지만 쓸모없는 피처가 섞일 수 있습니다
+      down: 단순해지지만 중요한 피처를 놓칠 수 있습니다
+    n_estimators:
+      meaning: 숲의 트리 수
+      up: 중요도가 안정적이지만 느립니다
+      down: 빠르지만 중요도가 흔들립니다
+    n_repeats:
+      meaning: 피처마다 섞어 보는 횟수
+      up: 중요도가 안정적이지만 느립니다
+      down: 빠르지만 중요도가 흔들립니다

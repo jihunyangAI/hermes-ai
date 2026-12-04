@@ -413,6 +413,28 @@ def _reduction_points(algo_id: str, r: dict, hp: dict):
         weak = [f for f, c in zip(feats, com) if c < 0.2]
         if weak:
             points.append(f"공통 요인과 거의 관계없는 변수(공통성 0.2 미만): {', '.join(f'`{f}`' for f in weak[:6])} — 빼고 다시 실행해 볼 만합니다.")
+    elif algo_id == "ica":
+        kurt = m.get("mean_abs_kurtosis", 0)
+        points.append(f"독립성분 {k}개가 전체 분산의 {_pct(m['explained_variance'])}를 담고 있습니다 (백색화한 주성분 {k}개의 공간을 회전해 찾음).")
+        points.append(f"성분들의 평균 |첨도| {kurt:.2f} → "
+                      + ("정규분포와 뚜렷이 다른 신호를 분리했습니다 (뾰족하거나 납작한 분포 = 독립 신호의 특징)." if kurt >= 1 else
+                         "어느 정도 비정규적인 신호입니다." if kurt >= 0.3 else "정규분포에 가까워 독립 신호가 뚜렷하지 않습니다."))
+        if kurt < 0.3:
+            issues.append({"issue": f"성분들의 평균 |첨도|가 {kurt:.2f}로 정규분포에 가깝습니다 → 독립 신호로 분리한 의미가 약하고, PCA 축을 임의로 돌린 것과 비슷합니다.",
+                           "fix": "PCA를 쓰거나 성분 수를 바꿔 보세요"})
+        for j, c in enumerate((lo.get("components") or [])[:5]):
+            points.append(f"{c} 성분과 관계가 큰 변수: {_top_loadings(lo['features'], lo['values'], j)}")
+        tries.append(f"성분 수를 {k + 1}개로 늘려 새 신호가 분리되는지 확인 (첨도가 0에 가까운 성분은 잡음일 가능성)")
+    elif algo_id == "nmf":
+        re_, sp = m.get("relative_error", 0), m.get("sparsity", 0)
+        points.append(f"부품(성분) {k}개로 평균 대비 변동의 {_pct(max(m['explained_variance'], 0))}를 복원합니다 (재구성 오차 비율 {re_:.3f}).")
+        points.append(f"희소성 {_pct(sp)} — 성분 구성 중 0에 가까운 몫입니다. 클수록 부품마다 소수 변수에 집중해 이름 붙이기 쉽습니다.")
+        for j, c in enumerate((lo.get("components") or [])[:6]):
+            points.append(f"{c} 부품을 이루는 주요 변수: {_top_loadings(lo['features'], lo['values'], j, cut=0.3)}")
+        if re_ > 0.6:
+            issues.append({"issue": f"재구성 오차 비율이 {re_:.2f}로 큽니다 → 부품 {k}개로는 데이터의 상당 부분을 설명하지 못합니다.",
+                           "fix": "성분 수를 늘리거나, 열마다 최댓값으로 나누기 설정을 바꿔 보세요"})
+        tries.append(f"성분 수를 {max(1, k - 1)}·{k + 1}개로 바꿔 재구성 오차 비율이 얼마나 줄어드는지 비교")
     else:
         points.append(f"KL 발산 {m.get('kl_divergence', 0):.3f} — 원래 공간의 이웃 확률과 지도의 이웃 확률 차이입니다 (작을수록 잘 맞춤, 같은 데이터에서 설정끼리 비교할 때 씀).")
         points.append("t-SNE 지도에서는 **가까운 이웃 관계만** 믿을 수 있습니다. 덩어리 사이의 거리와 덩어리 크기는 의미가 없습니다.")
@@ -435,7 +457,48 @@ def _reduction_points(algo_id: str, r: dict, hp: dict):
         tries.append("[새 데이터셋으로 불러오기]로 점수 열을 피처로 지도학습 — 변수 수를 줄여도 예측력이 유지되는지 확인")
     tries.append({"pca": "같은 피처로 t-SNE 지도와 비교 (선형으로 안 보이던 덩어리가 보이는지)",
                   "factor_analysis": "같은 피처로 PCA를 실행해 스크리 그래프로 요인 수 가늠하기",
-                  "tsne": "같은 피처로 PCA 지도와 비교, 덩어리 수로 K-평균 군집 실행"}[algo_id])
+                  "tsne": "같은 피처로 PCA 지도와 비교, 덩어리 수로 K-평균 군집 실행",
+                  "ica": "같은 피처로 PCA를 실행해 축의 해석이 어떻게 다른지 비교",
+                  "nmf": "같은 피처로 K-평균 군집을 실행해 부품 구성과 군집 중심을 비교"}[algo_id])
+    return points, issues, tries
+
+
+def _select_points(algo_id: str, task: str, r: dict, hp: dict):
+    """특성 선택: 고른 피처, 전체 vs 고른 피처 성능, 점수 해석."""
+    m, sel = r["metrics"], r.get("selection") or {}
+    key, lab = ("accuracy", "정확도") if task == "classification" else ("r2", "R²")
+    k, p = int(m.get("n_selected", 0)), int(m.get("n_features", 0))
+    feats = sel.get("features") or []
+    points, issues, tries = [], [], []
+    chosen = sel.get("selected") or []
+    points.append(f"피처 {p}개 중 {k}개를 골랐습니다" + (f": {', '.join(f'`{c}`' for c in chosen[:12])}" if chosen else " (하나도 고르지 않음)."))
+    a, s = m.get(f"{key}_all"), m.get(key)
+    if a is not None and s is not None:
+        d = s - a
+        points.append(f"같은 기준 선형 모델의 테스트 {lab}: 전체 피처 {a:.3f} → 고른 피처 {s:.3f} ({d:+.3f}).")
+        if d > 0.01:
+            points.append("피처를 줄였는데 오히려 좋아졌습니다 → 빠진 피처들이 예측에 잡음으로 작용했을 가능성이 큽니다.")
+        elif d >= -0.01:
+            points.append(f"피처를 {_pct(1 - k / p) if p else '0%'} 줄여도 성능이 거의 같습니다 → 빠진 피처는 이 모델에 거의 도움이 되지 않습니다.")
+        else:
+            issues.append({"issue": f"고른 피처만으로는 {lab}가 {-d:.3f} 떨어집니다 → 빠진 피처 중에도 쓸모 있는 것이 있습니다.",
+                           "fix": "고를 피처 수를 늘리거나 (Lasso는 규제 세기를 줄이거나) 다른 선택 방법과 비교하세요"})
+    if feats:
+        label = sel.get("score_label", "점수")
+        points.append(f"{label} 상위: " + ", ".join(f"`{f['name']}` {f['score']:.3g}" for f in feats[:5]))
+        zero = [f["name"] for f in feats if f["score"] <= 0]
+        if zero and algo_id in ("mutual_info", "permutation_select"):
+            points.append(f"점수가 0 이하인 피처 (타겟과 관계가 거의 없거나, 섞어도 성능이 그대로): {', '.join(f'`{c}`' for c in zero[:8])}")
+    if algo_id == "lasso_select":
+        if k == 0:
+            issues.append({"issue": "규제가 너무 세서 모든 계수가 0이 됐습니다.", "fix": "규제 세기를 0.01 정도로 줄이세요"})
+        elif k == p:
+            points.append("모든 피처가 남았습니다 → 규제가 약해 고르는 효과가 없습니다. 규제 세기를 올려 보세요.")
+    if algo_id == "mutual_info":
+        tries.append("같은 피처로 RFE를 실행해, 서로 비슷한 피처를 함께 고르지 않았는지 비교")
+    elif algo_id == "permutation_select":
+        tries.append("섞기 반복 수를 늘려 상위 피처 순위가 안정적인지 확인")
+    tries.insert(0, "[피처에 적용]으로 고른 피처만 남기고 랜덤포레스트 등 다른 모델로 학습해 원래 피처와 비교")
     return points, issues, tries
 
 
@@ -528,6 +591,14 @@ def _headline(spec, r: dict, issues: list) -> tuple[str, list[dict]]:
             head = f"주성분 {k}개가 전체 분산의 {_pct(m['explained_variance'])}를 설명합니다 (PC1 {_pct(m['pc1_variance'])})."
             badge("설명 분산", _pct(m["explained_variance"]), tone(m["explained_variance"], (0.7, 0.5)))
             badge("누적 80% 주성분", f"{m['components_for_80']}개")
+        elif spec.algo["id"] == "ica":
+            head = f"독립성분 {k}개를 분리했습니다 (평균 |첨도| {m['mean_abs_kurtosis']:.2f}, 담은 분산 {_pct(m['explained_variance'])})."
+            badge("담은 분산", _pct(m["explained_variance"]), tone(m["explained_variance"], (0.7, 0.5)))
+            badge("평균 |첨도|", f"{m['mean_abs_kurtosis']:.2f}", tone(m["mean_abs_kurtosis"], (1, 0.3)))
+        elif spec.algo["id"] == "nmf":
+            head = f"데이터를 부품 {k}개의 합으로 나눴습니다 (복원한 변동 {_pct(max(m['explained_variance'], 0))}, 재구성 오차 비율 {m['relative_error']:.3f})."
+            badge("재구성 오차 비율", f"{m['relative_error']:.3f}", "good" if m["relative_error"] <= 0.3 else "ok" if m["relative_error"] <= 0.6 else "bad")
+            badge("희소성", _pct(m["sparsity"]))
         elif spec.algo["id"] == "factor_analysis":
             kmo = m["kmo"]
             head = f"공통 요인 {k}개가 분산의 {_pct(m['explained_variance'])}를 설명합니다 (KMO {kmo:.2f})."
@@ -563,6 +634,13 @@ def _headline(spec, r: dict, issues: list) -> tuple[str, list[dict]]:
                              ("rank_biserial", "순위이연 상관", (0.5, 0.3))):
             if k in m:
                 badge(lab, f"{m[k]:.3f}", tone(abs(m[k]), cuts))
+    elif spec.algo.get("template") == "select":
+        key, lab = ("accuracy", "정확도") if task == "classification" else ("r2", "R²")
+        k, p, a, s = int(m["n_selected"]), int(m["n_features"]), m[f"{key}_all"], m[key]
+        head = f"{name}로 피처 {p}개 중 {k}개를 골랐습니다 — 기준 모델 {lab} {a:.3f} → {s:.3f}."
+        badge("고른 피처", f"{k} / {p}")
+        badge(f"{lab} (고른 피처)", f"{s:.3f}", "good" if s >= a - 0.01 else "ok" if s >= a - 0.03 else "bad")
+        badge(f"{lab} (전체 피처)", f"{a:.3f}")
     elif task == "classification":
         acc, base = m["accuracy"], r.get("baseline", {}).get("accuracy")
         lift = f"기준선보다 {(acc - base) * 100:+.1f}%p" if base is not None else ""
@@ -668,11 +746,13 @@ def explain(spec, result: dict, tuning: dict | None = None) -> dict:
         points, issues, tries = _anomaly_points(a, result, spec.hyperparams)
     elif spec.task == "reduction":
         points, issues, tries = _reduction_points(a, result, spec.hyperparams)
+    elif spec.algo.get("template") == "select":
+        points, issues, tries = _select_points(a, spec.task, result, spec.hyperparams)
     else:
         points, issues, tries = _ml_points(a, spec.task, result, spec.hyperparams)
     cp, ci, _ = _cv_points(spec.task, result)
     cv_tries = []
-    if not result.get("cv") and spec.task in ("classification", "regression") and (result.get("n_train") or 0) + (result.get("n_test") or 0) < 2000:
+    if not result.get("cv") and spec.task in ("classification", "regression") and spec.algo.get("template") != "select" and (result.get("n_train") or 0) + (result.get("n_test") or 0) < 2000:
         cv_tries = ["교차검증(5겹)을 켜고 다시 실행 — 데이터가 많지 않아 테스트 점수가 분할 운에 흔들릴 수 있습니다"]
     tp, _, tt = _tuning_points(tuning, spec.algo) if tuning else ([], [], [])
     if spec.algo.get("template") == "ml" and not tuning:
