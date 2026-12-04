@@ -1,3 +1,4 @@
+import type React from 'react'
 import { useEffect, useState } from 'react'
 import type { Algorithm, ComponentStatus, HyperParam, Part, Task } from '../api'
 import { TASK_LABEL, api } from '../api'
@@ -20,6 +21,12 @@ interface Props {
   tuneBlocked: string | null // null = 탐색 가능, 문자열 = 불가 사유
 }
 
+// 파트마다 고유 색: 탭·선택된 모델 카드에 써서 지금 어느 파트를 보고 있는지 바로 구분
+const PART_COLOR: Record<string, string> = {
+  statistics: '#3451d1', machine_learning: '#1e8a6e', neural_network: '#7a5cd6', unsupervised: '#c26a1d',
+  reduction: '#0e7c9a', feature: '#b8527a', timeseries: '#a87a1e', survival: '#c43d4e',
+}
+
 export function ModelPanel(p: Props) {
   const part = p.parts.find((x) => x.id === p.partId)
   const algo = part?.algorithms.find((a) => a.id === p.algoId) ?? p.parts.flatMap((x) => x.algorithms).find((a) => a.id === p.algoId)
@@ -36,7 +43,8 @@ export function ModelPanel(p: Props) {
 
       <div className="tabs part-tabs">
         {p.parts.map((x) => (
-          <button key={x.id} className={x.id === p.partId ? 'on' : ''} onClick={() => p.onPart(x.id)} title={x.description}>
+          <button key={x.id} className={x.id === p.partId ? 'on' : ''} onClick={() => p.onPart(x.id)} title={x.description}
+            style={{ '--c': PART_COLOR[x.id] ?? 'var(--signal)' } as React.CSSProperties}>
             {x.name}{x.algorithms.some((a) => p.advice[a.id]?.level === 'recommended' && !p.availability(a)) && <span className="star"> ★</span>}
           </button>
         ))}
@@ -44,7 +52,7 @@ export function ModelPanel(p: Props) {
       </div>
       {part && <p className="muted part-desc">{part.description}</p>}
 
-      <ul className="algo-list">
+      <ul className="algo-list" style={{ '--c': PART_COLOR[p.partId] ?? 'var(--signal)' } as React.CSSProperties}>
         {part?.algorithms.map((a) => {
           const reason = p.availability(a)
           const adv = reason ? undefined : p.advice[a.id]
@@ -59,7 +67,7 @@ export function ModelPanel(p: Props) {
               >
                 <span className="algo-name">{adv?.level === 'recommended' && <span className="star">★ </span>}{a.name}</span>
                 <span className="algo-tasks">
-                  {a.tasks.map((t) => <span key={t} className="badge">{TASK_LABEL[t]}</span>)}
+                  {a.tasks.map((t) => <span key={t} className={`badge t-${t}`}>{TASK_LABEL[t]}</span>)}
                 </span>
                 {reason && <span className="algo-why">{reason}</span>}
                 {adv && <span className={`algo-adv ${adv.level}`}>{adv.level === 'recommended' ? '추천' : '비추천'} · {adv.reason}</span>}
