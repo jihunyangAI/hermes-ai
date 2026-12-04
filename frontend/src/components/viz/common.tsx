@@ -47,3 +47,16 @@ export function sd(xs: number[]): number {
   const m = mean(xs)
   return Math.sqrt(xs.reduce((s, v) => s + (v - m) ** 2, 0) / Math.max(1, xs.length - 1))
 }
+
+/** 카드끼리 주고받는 작은 공유 상태 (같은 화면의 다른 카드에 마우스 위치를 알릴 때) */
+export function makeStore<T>(init: T) {
+  let v = init
+  const subs = new Set<() => void>()
+  return {
+    get: () => v,
+    set: (n: T) => { if (n !== v) { v = n; subs.forEach((f) => f()) } },
+    sub: (f: () => void) => { subs.add(f); return () => { subs.delete(f) } },
+  }
+}
+/** 군집 지도에서 마우스를 올린 묶음 (군집 번호 문자열 또는 '이상치'/'정상') */
+export const hoverGroup = makeStore<string | null>(null)

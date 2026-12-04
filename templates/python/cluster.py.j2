@@ -166,6 +166,16 @@ result["plots"]["scatter"] = {"x": xy[:, 0].round(4).tolist(), "y": xy[:, 1].rou
                               "group": flag[pts].astype(int).tolist(), "score": score[pts].round(4).tolist()}
 {% else %}
                               "group": cluster[pts].tolist()}
+# 실루엣 그림: 표본 행마다 '자기 군집에 얼마나 잘 맞나'(-1~1)를 군집별로 정렬 (군집당 최대 300개로 줄여 보냄)
+sil_rows = SIL_ROWS[mask[SIL_ROWS]]
+if len(set(cluster[sil_rows])) >= 2:
+    sv = metrics.silhouette_samples(Z[sil_rows], cluster[sil_rows])
+    sil_groups = []
+    for c in sorted(set(cluster[sil_rows])):
+        v = np.sort(sv[cluster[sil_rows] == c])[::-1]
+        keep = np.unique(np.linspace(0, len(v) - 1, min(300, len(v))).astype(int))
+        sil_groups.append({"cluster": int(c), "n": int(len(v)), "mean": float(v.mean()), "values": v[keep].round(4).tolist()})
+    result["plots"]["silhouette"] = {"groups": sil_groups, "mean": float(sv.mean()), "n": int(len(sil_rows))}
 {% endif %}
 
 # 변수별 비교: 각 군집(또는 이상치)의 평균이 전체 평균보다 표준편차 몇 개만큼 다른지 (z)

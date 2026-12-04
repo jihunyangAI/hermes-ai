@@ -6,6 +6,7 @@ import { PALETTE, Plot } from '../../Plot'
 import { ChartCard, SECTION_LABEL } from './ChartCard'
 import type { Badge, Section } from './ChartCard'
 import { C, Empty, mean, normInv, sd } from './common'
+import { diagnosticCards } from './diagCards'
 import { forecastCards, reductionCards, selectionCards, survivalCards, unsupervisedCards } from './taskCards'
 
 // ---------------------------------------------------------------- 모델 결과 탭: 카드를 만들고 묶음(한눈에 / 진단 / 영향)으로 나눠 놓는다
@@ -34,6 +35,7 @@ export function ModelViz({ exp }: { exp: Experiment }) {
   }
   if (pl.actual_vs_pred) cards.push(<ActualVsPredCard key="avp" section="summary" exp={exp} />)
   if (pl.residuals) cards.push(...residualCards(exp))
+  cards.push(...diagnosticCards(exp)) // PR·임계값·보정·클래스별·잔차 vs 변수
   if (pl.loss_curve) {
     const lc = pl.loss_curve
     const ep = lc.loss.map((_, i) => i + 1)

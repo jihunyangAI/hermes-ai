@@ -762,3 +762,18 @@ input[type='range'], input[type='checkbox'], input[type='radio'] { accent-color:
 .bad-text { color: var(--bad); }
 .plot.clickable .nsewdrag, .plot.clickable .bars path { cursor: pointer; }
 .plot-cap { margin: 0 2px 2px; font-size: var(--fs-xs); }
+
+/* ================================================================ 모델 진단 (임계값 · 위험 집합 표) */
+.thr-range { width: 140px; accent-color: var(--signal); }
+.thr-box { display: flex; flex-direction: column; gap: 10px; justify-content: center; }
+.thr-cm { width: 100%; text-align: center; }
+.thr-cm th, .thr-cm td { text-align: center; }
+.thr-cm td { font-size: var(--fs-lg, 16px); font-weight: 700; font-variant-numeric: tabular-nums; }
+.thr-cm td small { display: block; font-size: var(--fs-xs); font-weight: 500; color: var(--muted); }
+.thr-cm td.ok { background: color-mix(in srgb, var(--signal) 9%, transparent); color: var(--signal); }
+.thr-cm td.ng { background: color-mix(in srgb, var(--bad) 8%, transparent); color: var(--bad); }
+.thr-stats { display: grid; grid-template-columns: repeat(2, 1fr); gap: 4px 12px; font-size: var(--fs-sm); color: var(--muted); }
+.thr-stats b { color: var(--ink); font-variant-numeric: tabular-nums; margin-left: 4px; }
+.tbl.at-risk { margin-top: 6px; font-size: var(--fs-xs); }
+.tbl.at-risk th, .tbl.at-risk td { text-align: right; font-variant-numeric: tabular-nums; }
+.tbl.at-risk th:first-child, .tbl.at-risk td:first-child { text-align: left; }

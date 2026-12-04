@@ -9,14 +9,18 @@ export const PALETTE = ['#3451d1', '#c99a3e', '#1e8a6e', '#c43d4e', '#7a5cd6', '
 /** 크게 보기(모달) 안에서는 그래프 높이를 화면에 맞춰 키운다 */
 export const PlotExpanded = createContext(false)
 
-/** onPoint: 점·막대를 클릭하면 그 점의 x, y, 계열 이름을 넘긴다 (예: 순위 막대 → 그 변수 보기) */
-export function Plot({ data, layout, height: baseHeight = 280, onPoint }: {
+/** onPoint: 점·막대를 클릭하면 그 점의 x, y, 계열 이름을 넘긴다 (예: 순위 막대 → 그 변수 보기)
+ *  onHover: 마우스를 올린 계열의 legendgroup(없으면 이름), 벗어나면 null (예: 군집 지도 → 군집 특징 열 강조) */
+export function Plot({ data, layout, height: baseHeight = 280, onPoint, onHover }: {
   data: AnyObj[]; layout?: AnyObj; height?: number; onPoint?: (p: { x: unknown; y: unknown; name: string }) => void
+  onHover?: (group: string | null) => void
 }) {
   const ref = useRef<HTMLDivElement>(null)
   const expanded = useContext(PlotExpanded)
   const clickRef = useRef(onPoint)
   clickRef.current = onPoint
+  const hoverRef = useRef(onHover)
+  hoverRef.current = onHover
   const height = expanded ? Math.max(baseHeight, Math.round(window.innerHeight * 0.72)) : baseHeight
 
   useEffect(() => {
@@ -55,7 +59,16 @@ export function Plot({ data, layout, height: baseHeight = 280, onPoint }: {
         if (pt) clickRef.current?.({ x: pt.x, y: pt.y, name: pt.data?.name ?? '' })
       })
     }
-  }, [data, layout, height, !!onPoint]) // eslint-disable-line react-hooks/exhaustive-deps
+    gd.removeAllListeners?.('plotly_hover')
+    gd.removeAllListeners?.('plotly_unhover')
+    if (hoverRef.current) {
+      gd.on?.('plotly_hover', (ev: { points?: { data?: { name?: string; legendgroup?: string } }[] }) => {
+        const d = ev.points?.[0]?.data
+        hoverRef.current?.(d ? (d.legendgroup || d.name || null) : null)
+      })
+      gd.on?.('plotly_unhover', () => hoverRef.current?.(null))
+    }
+  }, [data, layout, height, !!onPoint, !!onHover]) // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     const el = ref.current

@@ -1837,3 +1837,51 @@ def test_explore_edge_cases():
     t0 = _t.perf_counter()
     assert ex.parse_dates(big, probe_only=True) is not None
     assert _t.perf_counter() - t0 < 1.0
+
+
+# ---------------------------------------------------------------- 3단계 모델 진단용 그래프 자료
+def _run(example, algo, target, features, hp=None, group=None):
+    ds = _load(example)
+    exp = client.post("/api/experiments", json={"dataset_id": ds, "algorithm_id": algo, "target": target, "features": features,
+                                                "group": group, "hyperparams": hp or {}, "test_size": 0.2, "seed": 42}).json()
+    assert exp["status"] == "success", exp.get("error", "") + "\n" + exp.get("log", "")[-3000:]
+    return exp["result"]
+
+
+def _example_run(example):
+    body = client.post(f"/api/examples/{example}").json()
+    ex = body["example"]
+    exp = client.post("/api/experiments", json={"dataset_id": body["profile"]["dataset"]["id"], "algorithm_id": ex["algorithm"],
+                                                "target": ex.get("target") or "", "features": ex.get("features") or [], "group": ex.get("group"),
+                                                "hyperparams": ex.get("hyperparams") or {}}).json()
+    assert exp["status"] == "success", exp.get("error", "") + "\n" + exp.get("log", "")[-3000:]
+    return exp["result"]
+
+
+def test_diagnostic_plots_classification_regression():
+    r = _run("titanic", "random_forest", "survived", TITANIC, FAST)
+    pr, ps = r["plots"]["pr_curve"], r["plots"]["proba_sample"]
+    assert 0 < pr["base_rate"] < 1 and pr["base_rate"] <= pr["ap"] <= 1 and len(pr["precision"]) == len(pr["recall"])
+    assert len(ps["y"]) == len(ps["p"]) == ps["n_test"] == r["n_test"] and all(0 <= p <= 1 for p in ps["p"])
+    r = _run("iris", "random_forest", "species", IRIS, FAST)
+    ps = r["plots"]["proba_sample"]
+    assert "pr_curve" not in r["plots"] and len(ps["p"][0]) == 3 and all(abs(sum(row) - 1) < 1e-3 for row in ps["p"])
+    r = _run("california_housing", "random_forest", "median_house_value", HOUSING, FAST)
+    rf = r["plots"]["residual_by_feature"]
+    assert rf and rf[0]["feature"] == r["feature_importance"][0]["feature"] and len(rf[0]["x"]) == len(r["plots"]["residuals"]["residual"])
+
+
+def test_diagnostic_plots_forecast_survival_cluster():
+    f = _example_run("air_passengers")["forecast"]
+    d = f["decomp"]
+    assert f["resid_pacf"] and len(d["trend"]) == len(d["seasonal"]) == len(f["y"]) and 0 <= d["strength_seasonal"] <= 1
+    assert _example_run("nile")["forecast"]["decomp"] is None  # 계절 없음
+    s = _example_run("lung_km")["survival"]
+    for g in s["groups"]:
+        ar = g["at_risk"]
+        assert ar["n"][0] == g["n"] and ar["n"] == sorted(ar["n"], reverse=True) and ar["t"][0] == 0
+    ds, ex, feats = _example_features("wine")
+    r = client.post("/api/experiments", json={"dataset_id": ds, "algorithm_id": "kmeans", "target": "", "features": feats, "hyperparams": {}}).json()["result"]
+    sil = r["plots"]["silhouette"]
+    assert len(sil["groups"]) == r["metrics"]["n_clusters"] and abs(sil["mean"] - r["metrics"]["silhouette"]) < 1e-6
+    assert all(g["values"] == sorted(g["values"], reverse=True) for g in sil["groups"])

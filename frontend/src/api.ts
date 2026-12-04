@@ -178,6 +178,11 @@ export interface ExperimentResult {
   plots: {
     confusion_matrix?: { labels: string[]; matrix: number[][] }
     roc_curve?: { fpr: number[]; tpr: number[]; auc: number; positive_class: string }
+    pr_curve?: { precision: number[]; recall: number[]; ap: number; base_rate: number; positive_class: string }
+    // 테스트 예측확률 표본(최대 2,000행): y = 클래스 번호, p = 이진이면 양성 확률, 다중이면 클래스별 확률
+    proba_sample?: { y: number[]; p: number[] | number[][]; n_test: number }
+    residual_by_feature?: { feature: string; x: (number | null)[] }[]
+    silhouette?: { groups: { cluster: number; n: number; mean: number; values: number[] }[]; mean: number; n: number }
     actual_vs_pred?: { actual: number[]; predicted: number[] }
     residuals?: { predicted: number[]; residual: number[] }
     groups?: Record<string, number[]>
@@ -211,12 +216,15 @@ export interface ExperimentResult {
     test_pred: number[]; test_lo: number[]; test_hi: number[]
     x_future: (string | number)[]; future: number[]; future_lo: number[]; future_hi: number[]
     resid_acf: number[]; acf_bound: number; order?: number[]; seasonal_order?: number[]
+    resid_pacf?: number[]
+    decomp?: { trend: number[]; seasonal: number[]; resid: number[]; log: boolean; strength_seasonal: number } | null
   }
   // 생존분석: 그룹별(KM) 또는 위험 점수 1/3 구간별(Cox) 카플란-마이어 곡선과 중앙 생존시간
   survival?: {
     time_label: string; group_label: string | null
     groups: { name: string; n: number; events: number; median: number | null; median_lo: number | null; median_hi: number | null
-      times: number[]; surv: number[]; lower: (number | null)[]; upper: (number | null)[]; t_max?: number }[]
+      times: number[]; surv: number[]; lower: (number | null)[]; upper: (number | null)[]; t_max?: number
+      at_risk?: { t: number[]; n: number[] } }[]
     logrank: { chi2: number; df: number; p_value: number } | null
   }
   selection?: { method: string; score_label: string; features: { name: string; score: number; rank: number; selected: boolean }[]; selected: string[] }

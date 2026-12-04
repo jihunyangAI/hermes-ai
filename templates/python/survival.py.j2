@@ -55,15 +55,19 @@ def r_median(times, curve):
     return float(x[below[0]]) if len(below) else None
 
 
+RISK_T = np.linspace(0, float(time.max()), 6)  # 위험 집합 수(at-risk)를 셀 시점 6개 (0 ~ 최대 관찰 시간)
+
+
 def summarize(name, t, e):
+    at_risk = {"t": RISK_T.round(6).tolist(), "n": [int((t >= u).sum()) for u in RISK_T]}  # 그 시점까지 사건·중도절단 없이 남은 수
     if not e.any():  # 사건이 없는 그룹: 곡선은 1에서 평평 (관찰 끝까지 그림)
         return {"name": name, "n": int(len(t)), "events": 0, "median": None, "median_lo": None, "median_hi": None,
-                "times": [], "surv": [], "lower": [], "upper": [], "t_max": float(t.max())}
+                "times": [], "surv": [], "lower": [], "upper": [], "t_max": float(t.max()), "at_risk": at_risk}
     tt, s, lo, hi = km_curve(t, e)
     return {"name": name, "n": int(len(t)), "events": int(e.sum()), "median": r_median(tt, s),
             "median_lo": r_median(tt, lo), "median_hi": r_median(tt, hi),  # 아래쪽 곡선이 먼저 0.5 아래로 → 하한
             "times": tt.tolist(), "surv": s.tolist(), "lower": [None if v != v else v for v in lo.tolist()],
-            "upper": [None if v != v else v for v in hi.tolist()], "t_max": float(t.max())}
+            "upper": [None if v != v else v for v in hi.tolist()], "t_max": float(t.max()), "at_risk": at_risk}
 
 
 def logrank_test(t, e, labels, names):

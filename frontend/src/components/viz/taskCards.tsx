@@ -1,10 +1,11 @@
+import { useState, useSyncExternalStore } from 'react'
 import type { ReactElement } from 'react'
 import type { Experiment } from '../../api'
 import { METRIC_LABEL, fmt } from '../../api'
 import { PALETTE, Plot } from '../../Plot'
 import { ChartCard } from './ChartCard'
 import type { Badge } from './ChartCard'
-import { C, DIVERGING } from './common'
+import { C, DIVERGING, hoverGroup } from './common'
 
 // 과제별 그래프 카드 (시계열 · 생존 · 특성 선택 · 군집/이상치 · 차원축소)
 
@@ -48,29 +49,75 @@ export function forecastCards(exp: Experiment): ReactElement[] {
         { type: 'scatter', mode: 'lines', name: '경계', x: [0.5, acfLags.length + 0.5], y: [-f.acf_bound, -f.acf_bound], line: { dash: 'dash', color: C.muted }, hoverinfo: 'skip' },
       ]} layout={{ showlegend: false, xaxis: { title: { text: '시차' } }, yaxis: { title: { text: '자기상관' } } }} />
     </ChartCard>,
+    ...(f.resid_pacf?.length ? [
+      <ChartCard key="pacf" section="diag" name="잔차_PACF" title="몇 시점 전까지가 직접 영향을 주나 (잔차 PACF)"
+        help={`편자기상관 = 중간 시차의 영향을 빼고 본 시차별 상관입니다. ACF는 천천히 줄어드는데 PACF가 시차 p 뒤에 뚝 끊기면 AR(p) 성분이 남은 것이니 ARIMA의 p를 늘려 보세요. 점선 = ±${fmt(f.acf_bound, 3)}.`}>
+        <Plot height={280} data={[
+          { type: 'bar', name: '편자기상관', x: f.resid_pacf.map((_, i) => i + 1), y: f.resid_pacf, marker: { color: f.resid_pacf.map((v) => (Math.abs(v) > f.acf_bound ? C.bad : C.model)) }, hovertemplate: '시차 %{x}: %{y:.3f}<extra></extra>' },
+        ]} layout={{
+          showlegend: false, xaxis: { title: { text: '시차' } }, yaxis: { title: { text: '편자기상관' } },
+          shapes: [f.acf_bound, -f.acf_bound].map((b) => ({ type: 'line', xref: 'paper', x0: 0, x1: 1, y0: b, y1: b, line: { dash: 'dash', color: C.muted, width: 1 } })),
+        }} />
+      </ChartCard>,
+    ] : []),
+    ...(f.decomp ? [<DecompCard key="decomp" section="diag" exp={exp} />] : []),
   ]
 }
 
+/** STL 분해: 관측 = 추세 + 계절 + 나머지 (네 줄을 같은 시간 축에) */
+function DecompCard({ exp }: { exp: Experiment; section: string }) {
+  const f = exp.result!.forecast!
+  const d = f.decomp!
+  const obs = d.trend.map((t, i) => t + d.seasonal[i] + d.resid[i])
+  const st = d.strength_seasonal
+  const rows = [
+    { name: d.log ? '관측 (로그)' : '관측', y: obs, color: C.ink },
+    { name: '추세', y: d.trend, color: C.model },
+    { name: '계절', y: d.seasonal, color: C.actual },
+    { name: '나머지', y: d.resid, color: C.muted },
+  ]
+  const gap = 0.04, h = (1 - gap * 3) / 4
+  return (
+    <ChartCard wide name="시계열_분해" title="추세와 계절 패턴은 어떻게 생겼나 (STL 분해)"
+      badges={[{ label: '계절성 강도', value: fmt(st, 2), tone: st >= 0.6 ? 'good' : st >= 0.3 ? 'warn' : 'plain' }]}
+      help={`시계열을 천천히 변하는 추세, 주기 ${f.period}마다 반복되는 계절, 그 밖의 나머지로 나눴습니다(STL, 이상값에 강한 방식). 계절성 강도 = 1 − 나머지 분산 ÷ (계절 + 나머지) 분산 — 0.6 이상이면 계절 패턴이 뚜렷하므로 계절 모형을 쓰는 것이 맞습니다. 나머지에 큰 튀는 점이 있으면 특이한 사건이 있었던 시점입니다.${d.log ? ' 모형과 같은 로그 단위입니다.' : ''}`}>
+      <Plot height={420} data={rows.map((r, i) => ({
+        type: 'scatter', mode: 'lines', name: r.name, x: f.x, y: r.y, line: { color: r.color, width: i === 3 ? 1 : 1.6 },
+        xaxis: 'x', yaxis: i ? `y${i + 1}` : 'y', hovertemplate: `${r.name} %{y:.4g}<extra>%{x}</extra>`,
+      }))} layout={{
+        showlegend: false, margin: { l: 64, r: 16, t: 10, b: 36 },
+        xaxis: { anchor: 'y4' },
+        ...Object.fromEntries(rows.map((r, i) => [i ? `yaxis${i + 1}` : 'yaxis', { anchor: 'x', domain: [1 - (i + 1) * h - i * gap, 1 - i * gap - i * h], title: { text: r.name, font: { size: 11 } } }])),
+      }} />
+    </ChartCard>
+  )
+}
+
 // ---------------------------------------------------------------- 생존분석
-export function survivalCards(exp: Experiment): ReactElement[] {
+/** 카플란-마이어 곡선 (생존 확률 ↔ 누적위험) + 위험 집합 수 표 */
+function KmCard({ exp }: { exp: Experiment; section: string }) {
   const r = exp.result!
   const sv = r.survival!
   const cox = !!r.coefficients?.length
   // 카플란-마이어 곡선: 시점 0에서 1로 시작하는 계단, 신뢰구간은 같은 계단 모양의 띠
+  const [mode, setMode] = useState<'surv' | 'haz'>('surv')
+  const tf = (v: number | null) => (v == null ? null : mode === 'surv' ? v : v > 0 ? -Math.log(v) : null) // 누적위험 H(t) = −ln S(t)
   const traces = sv.groups.flatMap((g, i) => {
     const color = cox ? ({ '위험 낮음': C.good, '위험 중간': C.actual, '위험 높음': C.bad } as Record<string, string>)[g.name] ?? C.model : PALETTE[i % PALETTE.length]
     // 마지막 사건 뒤의 중도절단 구간도 관찰 끝(t_max)까지 평평하게 그림
     const tail = g.t_max != null && g.t_max > (g.times[g.times.length - 1] ?? 0)
     const last = <T,>(a: T[], first: T) => (a.length ? a[a.length - 1] : first)
     const x = [0, ...g.times, ...(tail ? [g.t_max!] : [])]
-    const lo = [1, ...g.lower, ...(tail ? [last(g.lower, 1 as number | null)] : [])], hi = [1, ...g.upper, ...(tail ? [last(g.upper, 1 as number | null)] : [])]
-    const sy = [1, ...g.surv, ...(tail ? [last(g.surv, 1)] : [])]
+    const lo0 = [1, ...g.lower, ...(tail ? [last(g.lower, 1 as number | null)] : [])], hi0 = [1, ...g.upper, ...(tail ? [last(g.upper, 1 as number | null)] : [])]
+    // 누적위험에서는 위·아래가 뒤집힌다 (생존 하한 → 위험 상한)
+    const lo = (mode === 'surv' ? lo0 : hi0).map(tf), hi = (mode === 'surv' ? hi0 : lo0).map(tf)
+    const sy = [1, ...g.surv, ...(tail ? [last(g.surv, 1)] : [])].map(tf)
     const name = sv.groups.length > 1 ? g.name : '전체'
     return [
       { type: 'scatter', mode: 'lines', x, y: hi, name: `${name} 상한`, line: { width: 0, shape: 'hv', color }, hoverinfo: 'skip', showlegend: false, legendgroup: name, connectgaps: false },
       { type: 'scatter', mode: 'lines', x, y: lo, name: `${name} 하한`, line: { width: 0, shape: 'hv', color }, fill: 'tonexty', fillcolor: color + '22', hoverinfo: 'skip', showlegend: false, legendgroup: name, connectgaps: false },
       { type: 'scatter', mode: 'lines', x, y: sy, name: `${name} (${g.n}명·사건 ${g.events})`, legendgroup: name, line: { shape: 'hv', width: 2.2, color },
-        hovertemplate: `${name}<br>${sv.time_label} %{x}<br>생존 확률 %{y:.3f}<extra></extra>` },
+        hovertemplate: `${name}<br>${sv.time_label} %{x}<br>${mode === 'surv' ? '생존 확률' : '누적위험'} %{y:.3f}<extra></extra>` },
     ]
   })
   const lr = sv.logrank
@@ -78,19 +125,40 @@ export function survivalCards(exp: Experiment): ReactElement[] {
   const badges: Badge[] = []
   if (lr) badges.push({ label: '로그순위 p', value: fmt(lr.p_value), tone: lr.p_value < 0.05 ? 'good' : 'plain' })
   if (r.metrics.concordance != null) badges.push({ label: 'C-index', value: fmt(r.metrics.concordance, 3), tone: r.metrics.concordance >= 0.7 ? 'good' : 'warn' })
-  const cards: ReactElement[] = [
-    <ChartCard key="km" wide section="summary" name="생존곡선" badges={badges}
+  const risk = sv.groups.filter((g) => g.at_risk)
+  return (
+    <ChartCard wide name="생존곡선" badges={badges}
+      tools={(
+        <div className="mini-seg" role="group" aria-label="세로축">
+          <button className={mode === 'surv' ? 'on' : ''} onClick={() => setMode('surv')}>생존 확률</button>
+          <button className={mode === 'haz' ? 'on' : ''} onClick={() => setMode('haz')}>누적위험</button>
+        </div>
+      )}
       title={cox ? '위험 점수가 높을수록 사건이 빨리 오나 (생존곡선)' : `시간이 지나며 사건 없이 남는 비율${sv.group_label ? ` · ${sv.group_label}별` : ''} (카플란-마이어)`}
       note={sv.groups.map((g) => `${sv.groups.length > 1 ? g.name : '전체'} 중앙값 ${g.median == null ? '도달 안 함' : fmt(g.median)}`).join(' · ')}
       help={<>{cox ? 'Cox 모형의 위험 점수로 행을 1/3씩 나눠 그린 곡선입니다. 세 곡선이 잘 벌어질수록 모형이 위험을 잘 구분합니다. ' : '계단이 내려갈 때마다 사건이 일어난 것입니다. '}
-        띠 = {cl} 신뢰구간, 점선 = 생존 확률 0.5 (곡선이 점선을 지나는 시점이 중앙 생존시간). 로그순위 p &lt; 0.05면 곡선 사이의 차이가 우연이 아니라고 봅니다.</>}>
+        띠 = {cl} 신뢰구간, 점선 = 생존 확률 0.5 (곡선이 점선을 지나는 시점이 중앙 생존시간). 로그순위 p &lt; 0.05면 곡선 사이의 차이가 우연이 아니라고 봅니다.
+        누적위험(−ln 생존 확률)으로 바꾸면 기울기가 그 시점의 위험 속도입니다 — 그룹 곡선이 비례해서 벌어지면 비례위험 가정이 맞는 것입니다.
+        아래 표(위험 집합 수) = 그 시점까지 사건도 중도절단도 없이 남아 관찰 중인 수 — 수가 작아진 뒤쪽 곡선은 크게 믿지 마세요.</>}>
       <Plot height={340} data={traces} layout={{
         legend: { orientation: 'h', y: 1.1 }, xaxis: { title: { text: sv.time_label }, rangemode: 'tozero' },
-        yaxis: { title: { text: '생존 확률 (사건이 아직 없을 확률)' }, range: [0, 1.02] },
-        shapes: [{ type: 'line', xref: 'paper', x0: 0, x1: 1, y0: 0.5, y1: 0.5, line: { dash: 'dot', color: C.muted, width: 1 } }],
+        yaxis: mode === 'surv' ? { title: { text: '생존 확률 (사건이 아직 없을 확률)' }, range: [0, 1.02] } : { title: { text: '누적위험 H(t) = −ln S(t)' }, rangemode: 'tozero' },
+        shapes: mode === 'surv' ? [{ type: 'line', xref: 'paper', x0: 0, x1: 1, y0: 0.5, y1: 0.5, line: { dash: 'dot', color: C.muted, width: 1 } }] : [],
       }} />
-    </ChartCard>,
-  ]
+      {risk.length > 0 && (
+        <table className="tbl at-risk">
+          <thead><tr><th>위험 집합 수 · {sv.time_label}</th>{risk[0].at_risk!.t.map((t) => <th key={t}>{fmt(t, 3)}</th>)}</tr></thead>
+          <tbody>{risk.map((g) => <tr key={g.name}><td>{sv.groups.length > 1 ? g.name : '전체'}</td>{g.at_risk!.n.map((v, j) => <td key={j}>{v}</td>)}</tr>)}</tbody>
+        </table>
+      )}
+    </ChartCard>
+  )
+}
+
+export function survivalCards(exp: Experiment): ReactElement[] {
+  const r = exp.result!
+  const cl = `${Math.round(Number(exp.hyperparams?.conf_level ?? 0.95) * 100)}%`
+  const cards: ReactElement[] = [<KmCard key="km" section="summary" exp={exp} />]
   const cs = (r.coefficients ?? []).filter((c) => c.hazard_ratio != null).slice(0, 25).reverse()
   if (cs.length) {
     cards.push(
@@ -110,6 +178,71 @@ export function survivalCards(exp: Experiment): ReactElement[] {
     )
   }
   return cards
+}
+
+/** 군집(이상치) 특징 히트맵 — 지도에서 마우스를 올린 묶음의 열을 테두리로 강조 */
+function ProfileCard({ exp }: { exp: Experiment; section: string }) {
+  const r = exp.result!
+  const prof = r.profile!
+  const anomaly = r.task === 'anomaly'
+  const hovered = useSyncExternalStore(hoverGroup.sub, hoverGroup.get)
+  const feats = prof.numeric.slice(0, 14)
+  const glabels = prof.groups.map((g) => (anomaly ? g : g === '-1' ? '잡음' : `군집 ${g}`))
+  // 공유 상태는 '실험 번호:묶음' — 다른 실험의 지도에서 남은 값은 무시
+  const pre = `${exp.id}:`
+  const hi = hovered?.startsWith(pre) ? prof.groups.indexOf(hovered.slice(pre.length)) : -1
+  return (
+    <ChartCard name={anomaly ? '이상치_특징' : '군집_특징'}
+      title={anomaly ? '이상치는 정상과 무엇이 다른가' : '군집마다 어떤 특징이 있나'}
+      badges={hi >= 0 ? [{ label: '지도에서 가리킨 묶음', value: glabels[hi] }] : undefined}
+      help="칸 = 그 묶음의 평균이 전체 평균보다 표준편차 몇 개만큼 높은지(파랑) 낮은지(빨강). |z| 1 이상이면 뚜렷한 특징입니다. 지도의 점 위에 마우스를 올리면 그 묶음의 열에 테두리가 생깁니다.">
+      <Plot height={Math.max(220, 70 + feats.length * 22)} data={[{
+        type: 'heatmap', name: 'z', x: glabels, y: feats.map((f) => f.feature), z: feats.map((f) => f.z),
+        zmid: 0, colorscale: DIVERGING,
+        text: feats.map((f) => f.z.map((v) => fmt(v, 1))), texttemplate: glabels.length <= 8 ? '%{text}' : '',
+        hovertemplate: '%{y} · %{x}<br>z = %{z:.2f}<extra></extra>',
+      }]} layout={{
+        margin: { l: 10, r: 10, t: 10, b: 40 }, yaxis: { autorange: 'reversed', automargin: true }, xaxis: { type: 'category' },
+        shapes: hi >= 0 ? [{ type: 'rect', xref: 'x', yref: 'paper', x0: hi - 0.5, x1: hi + 0.5, y0: 0, y1: 1, line: { color: C.ink, width: 2.5 } }] : [],
+      }} />
+    </ChartCard>
+  )
+}
+
+/** 실루엣 그림: 표본 행마다 실루엣 값을 군집별로 내림차순 정렬해 가로 막대로 쌓는다 */
+function SilhouetteCard({ exp }: { exp: Experiment; section: string }) {
+  const sil = exp.result!.plots.silhouette!
+  let pos = 0
+  const traces: Record<string, unknown>[] = []
+  const ticks: { y: number; text: string }[] = []
+  sil.groups.forEach((g, i) => {
+    const ys = g.values.map((_, j) => pos + j)
+    ticks.push({ y: pos + g.values.length / 2, text: g.cluster < 0 ? '잡음' : `군집 ${g.cluster}` })
+    traces.push({
+      type: 'bar', orientation: 'h', name: `군집 ${g.cluster} (평균 ${fmt(g.mean, 2)})`, y: ys, x: g.values, width: 1,
+      marker: { color: g.values.map((v) => (v < 0 ? C.bad : PALETTE[i % PALETTE.length])), line: { width: 0 } },
+      customdata: g.values.map(() => g.n), hovertemplate: `군집 ${g.cluster} · 실루엣 %{x:.3f}<extra>표본 %{customdata}행</extra>`,
+    })
+    pos += g.values.length + Math.max(4, Math.round(g.values.length * 0.04))
+  })
+  const neg = sil.groups.reduce((a, g) => a + g.values.filter((v) => v < 0).length / g.values.length * g.n, 0) / (sil.n || 1)
+  const weak = sil.groups.reduce((w, g) => (g.mean < w.mean ? g : w), sil.groups[0])
+  return (
+    <ChartCard name="실루엣_그림" title="각 행이 자기 군집에 잘 들어맞나 (실루엣 그림)"
+      badges={[
+        { label: '평균 실루엣', value: fmt(sil.mean, 3), tone: sil.mean >= 0.5 ? 'good' : sil.mean >= 0.25 ? 'warn' : 'bad' },
+        { label: '음수 비율', value: `${(neg * 100).toFixed(0)}%`, tone: neg < 0.05 ? 'good' : neg < 0.15 ? 'warn' : 'bad' },
+      ]}
+      note={`가장 느슨한 군집: 군집 ${weak.cluster} (평균 ${fmt(weak.mean, 2)}). 군집당 최대 300개 행으로 줄여 그렸습니다.`}
+      help="막대 하나 = 행 하나의 실루엣 값(−1 ~ 1): 자기 군집과는 가깝고 이웃 군집과는 먼 정도입니다. 군집마다 막대를 큰 순서로 쌓았습니다. 막대가 대부분 점선(평균)을 넘고 두께(행 수)가 고르면 잘 나뉜 것입니다. 빨간 음수 막대는 다른 군집에 더 가까운 행 — 많으면 군집 수를 바꿔 보세요.">
+      <Plot height={Math.min(520, Math.max(280, 40 + pos * 0.35))} data={traces} layout={{
+        showlegend: false, bargap: 0, margin: { l: 70, r: 16, t: 10, b: 40 },
+        xaxis: { title: { text: '실루엣 값' }, range: [Math.min(-0.1, ...sil.groups.flatMap((g) => g.values)) - 0.02, 1] },
+        yaxis: { tickvals: ticks.map((t) => t.y), ticktext: ticks.map((t) => t.text), autorange: 'reversed', showgrid: false, zeroline: false },
+        shapes: [{ type: 'line', x0: sil.mean, x1: sil.mean, yref: 'paper', y0: 0, y1: 1, line: { color: C.bad, dash: 'dash', width: 1.5 } }],
+      }} />
+    </ChartCard>
+  )
 }
 
 // ---------------------------------------------------------------- 특성 선택
@@ -155,7 +288,7 @@ export function unsupervisedCards(exp: Experiment): ReactElement[] {
       const name = anomaly ? (g ? '이상치' : '정상') : g < 0 ? '잡음 (-1)' : `군집 ${g}`
       const color = anomaly ? (g ? C.bad : '#c3c8d5') : g < 0 ? C.muted : PALETTE[i % PALETTE.length]
       return {
-        type: 'scattergl', mode: 'markers', name, x: idx.map((j) => sc.x[j]), y: idx.map((j) => sc.y[j]),
+        type: 'scattergl', mode: 'markers', name, legendgroup: anomaly ? (g ? '이상치' : '정상') : String(g), x: idx.map((j) => sc.x[j]), y: idx.map((j) => sc.y[j]),
         text: sc.score ? idx.map((j) => `이상 점수 ${fmt(sc.score![j], 3)}`) : undefined,
         marker: { size: anomaly && g ? 7 : 5, color, opacity: anomaly && !g ? 0.35 : 0.65, symbol: g < 0 ? 'x' : 'circle' },
         hovertemplate: `${name}<br>PC1 %{x:.2f} · PC2 %{y:.2f}${sc.score ? '<br>%{text}' : ''}<extra></extra>`,
@@ -168,27 +301,15 @@ export function unsupervisedCards(exp: Experiment): ReactElement[] {
     cards.push(
       <ChartCard key="scatter" wide section="summary" name={anomaly ? '이상치_지도' : '군집_지도'} badges={badges}
         title={anomaly ? '이상치는 어디에 있나 (주성분 2D 지도)' : '군집이 잘 나뉘었나 (주성분 2D 지도)'}
-        help={`모든 피처를 주성분 분석(PCA)으로 두 축에 펼친 지도입니다. 두 축이 설명하는 분산(${ev[0]} + ${ev[1]})이 작으면 실제로는 떨어진 ${anomaly ? '점' : '군집'}이 겹쳐 보일 수 있습니다.`}>
-        <Plot height={340} data={traces} layout={{ xaxis: { title: { text: `PC1 (분산 ${ev[0]})` } }, yaxis: { title: { text: `PC2 (분산 ${ev[1]})` } } }} />
+        help={`모든 피처를 주성분 분석(PCA)으로 두 축에 펼친 지도입니다. 두 축이 설명하는 분산(${ev[0]} + ${ev[1]})이 작으면 실제로는 떨어진 ${anomaly ? '점' : '군집'}이 겹쳐 보일 수 있습니다. 점 위에 마우스를 올리면 '${anomaly ? '이상치 특징' : '군집 특징'}' 카드에서 그 묶음의 열이 강조됩니다.`}>
+        <Plot height={340} data={traces} onHover={(g) => hoverGroup.set(g == null ? null : `${exp.id}:${g}`)} layout={{ xaxis: { title: { text: `PC1 (분산 ${ev[0]})` } }, yaxis: { title: { text: `PC2 (분산 ${ev[1]})` } } }} />
       </ChartCard>,
     )
   }
   const prof = r.profile
   if (prof && prof.numeric.length) {
-    const feats = prof.numeric.slice(0, 14)
     const glabels = prof.groups.map((g) => (anomaly ? g : g === '-1' ? '잡음' : `군집 ${g}`))
-    cards.push(
-      <ChartCard key="profile" section="explain" name={anomaly ? '이상치_특징' : '군집_특징'}
-        title={anomaly ? '이상치는 정상과 무엇이 다른가' : '군집마다 어떤 특징이 있나'}
-        help="칸 = 그 묶음의 평균이 전체 평균보다 표준편차 몇 개만큼 높은지(파랑) 낮은지(빨강). |z| 1 이상이면 뚜렷한 특징입니다.">
-        <Plot height={Math.max(220, 70 + feats.length * 22)} data={[{
-          type: 'heatmap', name: 'z', x: glabels, y: feats.map((f) => f.feature), z: feats.map((f) => f.z),
-          zmid: 0, colorscale: DIVERGING,
-          text: feats.map((f) => f.z.map((v) => fmt(v, 1))), texttemplate: glabels.length <= 8 ? '%{text}' : '',
-          hovertemplate: '%{y} · %{x}<br>z = %{z:.2f}<extra></extra>',
-        }]} layout={{ margin: { l: 110, r: 10, t: 10, b: 40 }, yaxis: { autorange: 'reversed' }, xaxis: { type: 'category' } }} />
-      </ChartCard>,
-    )
+    cards.push(<ProfileCard key="profile" section="summary" exp={exp} />) // 지도 옆 (마우스 연동)
     if (!anomaly) {
       const total = prof.sizes.reduce((a, b) => a + b, 0) || 1
       const smallest = Math.min(...prof.sizes)
@@ -204,6 +325,7 @@ export function unsupervisedCards(exp: Experiment): ReactElement[] {
       )
     }
   }
+  if (pl.silhouette?.groups.length) cards.push(<SilhouetteCard key="silh" section="diag" exp={exp} />)
   if (pl.k_scan) {
     const ks = pl.k_scan
     const cur = Number(exp.hyperparams.n_clusters ?? exp.hyperparams.n_components)

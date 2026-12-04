@@ -305,12 +305,34 @@ if "roc_auc" in test_scores:
         "fpr": fpr[::step].tolist() + [1.0], "tpr": tpr[::step].tolist() + [1.0],
         "auc": test_scores["roc_auc"], "positive_class": classes[1],
     }
+    # 정밀도-재현율 곡선: 양성이 드문 데이터에서 ROC보다 솔직함 (기준선 = 양성 비율)
+    prec, rec, _ = metrics.precision_recall_curve(y_test, proba[:, 1])
+    step = max(1, len(prec) // 200)
+    result["plots"]["pr_curve"] = {
+        "precision": prec[::step].tolist() + [float(prec[-1])], "recall": rec[::step].tolist() + [float(rec[-1])],
+        "ap": float(metrics.average_precision_score(y_test, proba[:, 1])),
+        "base_rate": float((np.asarray(y_test) == 1).mean()), "positive_class": classes[1],
+    }
+if proba.shape[1] == len(classes):
+    # 테스트 예측확률 표본 (최대 2,000행): 임계값 탐색·확률 보정·클래스별 ROC를 화면에서 계산
+    idx = rng.permutation(len(y_test))[:2000]
+    result["plots"]["proba_sample"] = {
+        "y": np.asarray(y_test)[idx].astype(int).tolist(),
+        "p": (proba[idx, 1] if len(classes) == 2 else proba[idx]).round(4).tolist(),
+        "n_test": len(y_test),
+    }
 {% else %}
 idx = rng.permutation(len(y_test))[:2000]
 actual = np.asarray(y_test)[idx]
 predicted = np.asarray(pred)[idx]
 result["plots"]["actual_vs_pred"] = {"actual": actual.tolist(), "predicted": predicted.tolist()}
 result["plots"]["residuals"] = {"predicted": predicted.tolist(), "residual": (actual - predicted).tolist()}
+# 잔차 vs 변수: 같은 표본 행의 수치형 변수 값 (중요도 높은 순 최대 8개) -- 잔차에 패턴이 남았는지 확인
+top_num = sorted(num_cols, key=lambda c: -float(importance.get(c, 0)))[:8]
+xs = X_test.iloc[idx]
+result["plots"]["residual_by_feature"] = [
+    {"feature": c, "x": [None if v != v else round(float(v), 6) for v in xs[c].to_numpy(dtype=float)]} for c in top_num
+]
 {% endif %}
 {% if algo.id in ("mlp", "torch_mlp") %}
 result["plots"]["loss_curve"] = {

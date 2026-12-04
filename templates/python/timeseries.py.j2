@@ -11,7 +11,8 @@ import pandas as pd
 import statsmodels
 from scipy import stats
 from statsmodels.stats.diagnostic import acorr_ljungbox
-from statsmodels.tsa.stattools import acf
+from statsmodels.tsa.seasonal import STL
+from statsmodels.tsa.stattools import acf, pacf
 {% if m == "arima" %}
 from statsmodels.tsa.arima.model import ARIMA
 {% else %}
@@ -253,6 +254,15 @@ def time_axis():
 
 x, x_future = time_axis()
 acf_vals = acf(resid, nlags=min(24 if PERIOD <= 12 else 2 * PERIOD, len(resid) - 1), fft=False)[1:]
+# 편자기상관(PACF): 중간 시차의 영향을 빼고 본 시차별 상관 -- AR 차수 판단용
+pacf_lags = min(24 if PERIOD <= 12 else 2 * PERIOD, len(resid) // 2 - 1)
+pacf_vals = pacf(resid, nlags=pacf_lags, method="ywm")[1:] if pacf_lags >= 1 and np.var(resid) > 0 else []
+# STL 분해: 시계열 = 추세 + 계절 + 나머지 (계절 주기가 있고 두 주기 이상일 때만, 모형과 같은 단위{{ "(로그)" if hp.log else "" }})
+decomp = None
+if PERIOD > 1 and n >= 2 * PERIOD + 1:
+    stl = STL(pd.Series(z), period=PERIOD, robust=True).fit()
+    decomp = {"trend": stl.trend.round(6).tolist(), "seasonal": stl.seasonal.round(6).tolist(), "resid": stl.resid.round(6).tolist(),
+              "log": bool(LOG), "strength_seasonal": float(max(0.0, 1 - np.var(stl.resid) / np.var(stl.seasonal + stl.resid)))}
 result = {
     "task": "forecast",
     "metrics": result_metrics,
@@ -265,6 +275,7 @@ result = {
         "test_pred": pred.tolist(), "test_lo": lo.tolist(), "test_hi": hi.tolist(),
         "x_future": x_future, "future": future.tolist(), "future_lo": future_lo.tolist(), "future_hi": future_hi.tolist(),
         "resid_acf": [float(v) for v in acf_vals], "acf_bound": float(Z / np.sqrt(len(resid))),
+        "resid_pacf": [float(v) for v in pacf_vals], "decomp": decomp,
 {% if m == "arima" %}
         "order": list(ORDER), "seasonal_order": list(SEASONAL_ORDER),
 {% endif %}
