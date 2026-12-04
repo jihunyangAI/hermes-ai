@@ -2,6 +2,7 @@
 
 import json
 import math
+import re
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -13,7 +14,7 @@ from . import components, datasets, store
 from .config import TEMPLATES_DIR
 from .registry import SpecError, get_algorithm, resolve_hyperparams
 
-TASK_LABEL = {"regression": "회귀", "classification": "분류", "test": "가설검정", "clustering": "군집", "anomaly": "이상치 탐지", "reduction": "차원축소"}
+TASK_LABEL = {"regression": "회귀", "classification": "분류", "test": "가설검정", "clustering": "군집", "anomaly": "이상치 탐지", "reduction": "차원축소", "forecast": "시계열 예측", "survival": "생존분석"}
 R_ENCODING = {"utf-8-sig": "UTF-8-BOM", "utf-8": "UTF-8", "cp949": "CP949", "latin-1": "latin1"}
 
 
@@ -81,6 +82,10 @@ def build_spec(payload: dict) -> Spec:
     cols = [str(c) for c in df.columns]
     if algo["input_mode"] == "unsupervised":
         return _unsupervised_spec(ds, algo, df, cols, payload)
+    if algo["input_mode"] == "timeseries":
+        return _timeseries_spec(ds, algo, df, cols, payload)
+    if algo["input_mode"] == "survival":
+        return _survival_spec(ds, algo, df, cols, payload)
 
     target = payload.get("target")
     if target not in cols:
@@ -280,6 +285,198 @@ def _unsupervised_spec(ds: dict, algo: dict, df: pd.DataFrame, cols: list[str], 
     return Spec(ds, algo, task, ref, features, None, hp, 0.2, seed, warnings, 0, num_features)
 
 
+SEASON_BY_DAYS = ((0.009, 0.012, 96), (0.019, 0.023, 48), (0.03, 0.05, 24), (0.9, 1.1, 7), (6.5, 7.5, 52), (27, 32, 12),
+                  (88, 93, 4))  # (최소·최대 간격(일), 주기): 15분 96, 30분 48, 시간 24, 일 7, 주 52, 월 12, 분기 4
+
+
+def infer_period(times: pd.Series) -> tuple[int, str]:
+    """시간 열 간격으로 계절 주기를 추정한다: 시간별 24, 일별 7, 주별 52, 월별 12, 분기 4, 그 밖에는 계절성 없음(1)."""
+    if pd.api.types.is_numeric_dtype(times):
+        return 1, "숫자 시간 열(연도 등)"
+    dt = pd.to_datetime(times.astype(str), errors="coerce", format="mixed")
+    if dt.isna().mean() > 0.1 or len(dt) < 3:
+        return 1, "날짜로 읽을 수 없는 시간 열"
+    days = dt.diff().dropna().dt.total_seconds().median() / 86400
+    if 0.9 <= days <= 1.1 and (dt.dt.dayofweek < 5).all() and len(dt) >= 10:
+        return 5, "평일(영업일) 데이터"  # 월~금만 있으면 한 주 = 5행
+    for lo, hi, period in SEASON_BY_DAYS:
+        if lo <= days <= hi:
+            return period, {96: "15분 간격", 48: "30분 간격", 24: "시간별", 7: "일별", 52: "주별", 12: "월별", 4: "분기별"}[period] + " 데이터"
+    return 1, f"간격 {days:g}일"
+
+
+def _timeseries_spec(ds: dict, algo: dict, df: pd.DataFrame, cols: list[str], payload: dict) -> Spec:
+    """시계열 예측: 타겟(값) 하나를 시간 순서대로 쓴다. group = 시간 열(선택, 순서·그래프 축·계절 주기 추정용)."""
+    target = payload.get("target")
+    if target not in cols:
+        raise SpecError("예측할 값(시계열) 열을 선택해 주세요.")
+    if datasets.column_kind(df[target]) != "numeric":
+        raise SpecError(f"시계열 예측의 값 열은 수치형이어야 합니다. '{target}'은 수치형이 아닙니다.")
+    time_col = payload.get("group") or None
+    if time_col and (time_col not in cols or time_col == target):
+        raise SpecError("시간 열을 다시 선택해 주세요 (값 열과 달라야 합니다).")
+    try:
+        test_size = float(payload.get("test_size", 0.2))
+    except (TypeError, ValueError):
+        raise SpecError("검증 비율은 숫자여야 합니다.") from None
+    if not 0.1 <= test_size <= 0.5:
+        raise SpecError("검증 비율은 0.1 ~ 0.5 사이여야 합니다.")
+    warnings: list[str] = []
+    y = pd.to_numeric(df[target], errors="coerce")
+    ok = y.notna().to_numpy().nonzero()[0]
+    if len(ok) == 0:
+        raise SpecError(f"'{target}' 열의 값이 모두 비어 있습니다.")
+    y = y.iloc[ok[0]:ok[-1] + 1]
+    n = len(y)
+    if algo.get("max_rows") and n > algo["max_rows"]:
+        raise SpecError(f"{algo['name']}은(는) {algo['max_rows']:,}시점 이하에만 쓸 수 있습니다 (현재 {n:,}시점). 기간을 줄이거나 더 큰 단위(일→주)로 모아 주세요.")
+    gaps = int(y.isna().sum())
+    if gaps > 0.2 * n:
+        raise SpecError(f"값이 빈 시점이 {gaps}개({gaps / n:.0%})로 너무 많습니다. 빈 시점을 채우거나 기간을 줄여 주세요.")
+    if gaps:
+        warnings.append(f"중간의 빈 값 {gaps}개는 앞뒤 값을 직선으로 이어 채웠습니다.")
+    if (ok[0], ok[-1]) != (0, len(df) - 1):
+        warnings.append(f"앞뒤의 빈 값을 잘라 {n}시점을 썼습니다.")
+    hp = resolve_hyperparams(algo, "forecast", payload.get("hyperparams"))
+    if hp["log"] and (y.dropna() <= 0).any():
+        raise SpecError("로그 변환은 값이 모두 0보다 클 때만 쓸 수 있습니다. 로그 변환을 끄세요.")
+    period, why = 1, "시간 열 없음"
+    if time_col:
+        times = df[time_col].iloc[ok[0]:ok[-1] + 1]
+        if times.isna().any():
+            raise SpecError(f"시간 열 '{time_col}'에 빈 값이 있습니다. 빈 시점을 채우거나 시간 열 없이 실행하세요.")
+        order = times if pd.api.types.is_numeric_dtype(times) else pd.to_datetime(times.astype(str), errors="coerce", format="mixed")
+        if order.isna().any():
+            warnings.append(f"시간 열 '{time_col}'에 날짜로 읽을 수 없는 값이 있어, 읽을 수 있는 값으로만 순서를 확인했습니다.")
+        order = order.dropna()
+        if len(order):
+            if order.duplicated().any():
+                raise SpecError(f"시간 열 '{time_col}'에 같은 시점이 여러 번 있습니다 (예: {times[order.duplicated()].iloc[0]}). "
+                                "시점마다 한 행이 되도록 합계·평균으로 모아 주세요.")
+            if not order.is_monotonic_increasing:
+                raise SpecError(f"데이터가 시간 순서대로 정렬되어 있지 않습니다 ('{time_col}' 기준). 오래된 시점부터 정렬해 다시 올려 주세요.")
+        period, why = infer_period(times)
+        if len(order) >= 3:  # 간격이 고르지 않으면(빠진 날짜·연도) 시차의 뜻이 달라짐
+            step = order.diff().dropna()
+            uneven = float((step != step.median()).mean()) if pd.api.types.is_numeric_dtype(order) else \
+                float(((step - step.median()).abs() > step.median() * 0.15).mean())
+            if uneven > 0.01 and period not in (12, 4, 5):  # 월·분기(달 길이)·영업일(주말)은 원래 간격이 조금씩 다름
+                warnings.append(f"시간 간격이 고르지 않습니다 (간격의 {uneven:.0%}가 보통과 다름). 빠진 시점이 있으면 "
+                                "그 시점을 채운(빈 값으로 둔) 행을 넣어 주세요 — 빈 값은 직선 보간합니다.")
+        if pd.api.types.is_numeric_dtype(times) and times.between(100001, 999912).all() and (times % 100).between(1, 12).all():
+            warnings.append(f"시간 열 '{time_col}'이(가) 연월(YYYYMM) 숫자로 보입니다. '2024-01'처럼 날짜 문자로 바꾸면 월별 계절 주기(12)를 자동으로 잡습니다.")
+    n_test = max(1, int(n * test_size + 0.5))
+    n_train = n - n_test
+    hp["n_test"] = n_test
+    if hp["season"] == "auto":
+        if period > 1 and not _season_fits(algo, hp, n_train, period):  # 자동으로 잡은 주기가 데이터에 비해 길면 계절성 없이
+            warnings.append(f"계절 주기: {why} → {period}시점 주기는 학습 구간({n_train}시점)에 비해 길어 계절성 없이 맞춥니다.")
+            period = 1
+        else:
+            warnings.append(f"계절 주기: {why} → " + (f"{period}시점 주기로 보았습니다." if period > 1 else "계절성 없이 맞춥니다."))
+        hp["period"] = period
+    else:
+        hp["period"] = 1 if hp["season"] == "none" else int(hp["season"])
+    if y.dropna().nunique() <= 1:
+        raise SpecError(f"'{target}' 열의 값이 모두 같아 예측할 변화가 없습니다.")
+    s = hp["period"]
+    if n_train < 10:
+        raise SpecError(f"학습 구간이 {n_train}시점뿐입니다. 시계열 예측에는 학습 구간 10시점 이상이 필요합니다 (검증 비율을 줄이거나 데이터를 늘리세요).")
+    if s > 1 and n_train < 2 * s + 2:
+        raise SpecError(f"계절 주기 {s}로 맞추려면 학습 구간에 두 주기 이상({2 * s + 2}시점)이 필요합니다 (현재 {n_train}시점). "
+                        "계절 주기를 '없음'으로 하거나 더 긴 데이터를 쓰세요.")
+    if algo["id"] == "arima":
+        d = hp["d"] + (hp["D"] if s > 1 else 0) * s
+        k = hp["p"] + hp["q"] + ((hp["P"] + hp["Q"]) * s if s > 1 else 0)
+        if n_train - d <= k + 2:
+            raise SpecError(f"차분 후 남는 학습 시점({n_train - d})이 차수에 비해 너무 적습니다. 차수를 줄이거나 검증 비율을 줄이세요.")
+        if hp["auto"] and n_train > 1500:
+            raise SpecError("차수 자동 탐색은 학습 구간 1,500시점 이하에서만 쓸 수 있습니다 (조합마다 모형을 다시 맞춰 오래 걸림).")
+    seed = 42
+    return Spec(ds, algo, "forecast", target, [], time_col, hp, test_size, seed, warnings, 0)
+
+
+EVENT_WORDS = re.compile(r"(?i)^(1|true|yes|y|event|dead|death|died|deceased|fail|failed|failure|churn|churned|left|"
+                         r"relapse|recurred|사망|이탈|고장|발생|재발|해지|예|있음)$")
+
+
+def _survival_spec(ds: dict, algo: dict, df: pd.DataFrame, cols: list[str], payload: dict) -> Spec:
+    """생존분석: target = 시간(사건까지 또는 관찰 끝까지), group = 사건 여부 열, features = 그룹(KM, 0~1개) 또는 공변량(Cox)."""
+    target, event_col = payload.get("target"), payload.get("group") or None
+    features = [f for f in payload.get("features") or [] if f not in (target, event_col)]
+    if target not in cols:
+        raise SpecError("생존시간(사건까지 걸린 시간) 열을 선택해 주세요.")
+    if not event_col or event_col not in cols or event_col == target:
+        raise SpecError("사건 여부 열을 선택해 주세요 (사건이 일어났으면 1, 관찰이 끝날 때까지 없었으면 0인 열).")
+    if datasets.column_kind(df[target]) != "numeric":
+        raise SpecError(f"생존시간 열은 수치형이어야 합니다. '{target}'은 수치형이 아닙니다.")
+    if missing := [f for f in features if f not in cols]:
+        raise SpecError(f"없는 열이 있습니다: {', '.join(missing)}")
+    warnings: list[str] = []
+    d = df[[target, event_col] + features].dropna()
+    if len(d) < len(df):
+        warnings.append(f"사용하는 열 중 빈 값이 있는 {len(df) - len(d):,}행을 빼고 {len(d):,}행으로 분석합니다.")
+    if (d[target] < 0).any():
+        raise SpecError(f"생존시간 '{target}'에 음수가 있습니다. 시작 시점부터 잰 시간(0 이상)이어야 합니다.")
+    ev = d[event_col]
+    hp = resolve_hyperparams(algo, "survival", payload.get("hyperparams"))
+    if datasets.column_kind(ev) in ("numeric", "boolean"):
+        vals = set(ev.astype(float).unique())
+        if not vals <= {0.0, 1.0}:
+            raise SpecError(f"사건 여부 열 '{event_col}'은(는) 0(중도절단)과 1(사건)만 있어야 합니다 (현재 값: {sorted(vals)[:5]}). "
+                            "예: R lung 데이터의 status(1·2)는 2를 1로 바꿔 주세요.")
+        hp["event_value"] = None
+        events = ev.astype(float) == 1
+    else:
+        levels = sorted(ev.astype(str).unique())
+        hits = [v for v in levels if EVENT_WORDS.match(v.strip())]
+        if len(levels) != 2 or len(hits) != 1:
+            raise SpecError(f"사건 여부 열 '{event_col}'의 값으로 사건을 알 수 없습니다. 사건이면 1, 아니면 0인 열로 바꿔 주세요 "
+                            "(값이 두 가지이고 그중 하나가 '사망·이탈·고장·event·yes' 같은 말이면 자동으로 알아봅니다).")
+        hp["event_value"] = hits[0]
+        events = ev.astype(str) == hits[0]
+        warnings.append(f"사건 여부: '{event_col}' 값이 '{hits[0]}'인 행을 사건으로, 나머지를 중도절단으로 봅니다.")
+    n_ev = int(events.sum())
+    if len(d) < 10 or n_ev < 3:
+        raise SpecError(f"분석 행이 {len(d)}개, 사건이 {n_ev}건뿐입니다. 행 10개·사건 3건 이상이 필요합니다.")
+    if algo.get("max_rows") and len(d) > algo["max_rows"]:
+        raise SpecError(f"{algo['name']}은(는) {algo['max_rows']:,}행 이하에만 쓸 수 있습니다 (현재 {len(d):,}행).")
+    num_features = [f for f in features if datasets.column_kind(df[f]) in ("numeric", "boolean")]
+    if algo["id"] == "kaplan_meier":
+        if len(features) > 1:
+            raise SpecError("카플란-마이어는 그룹을 나눌 열을 하나만 고를 수 있습니다 (없으면 전체 곡선 하나). 여러 변수는 Cox 회귀를 쓰세요.")
+        if features and (k := d[features[0]].nunique()) > 10:
+            raise SpecError(f"그룹 열 '{features[0]}'의 값이 {k}종류입니다. 10종류 이하인 범주형 열을 고르세요 (연속형 변수는 Cox 회귀로).")
+        if features and k < 2:
+            raise SpecError(f"그룹 열 '{features[0]}'의 값이 한 종류뿐이라 비교할 수 없습니다.")
+        return Spec(ds, algo, "survival", target, features, event_col, hp, 0.2, 42, warnings, 0, [])
+    if not features:
+        raise SpecError("Cox 회귀에 넣을 설명 변수를 하나 이상 고르세요.")
+    p = len(num_features)
+    for f in features:
+        k = d[f].nunique()
+        if k <= 1:
+            raise SpecError(f"'{f}' 열의 값이 한 종류뿐이라 모형에 넣을 수 없습니다. 이 변수를 빼세요.")
+        if f not in num_features:
+            if k > 30:
+                raise SpecError(f"범주형 변수 '{f}'의 값이 {k}종류로 너무 많습니다 (30 이하). ID·자유 입력 열은 빼세요.")
+            p += k - 1
+    if n_ev < 2 * p:
+        raise SpecError(f"사건 {n_ev}건에 비해 계수가 {p}개로 너무 많습니다 (사건이 계수의 2배 이상 필요). 변수를 줄이세요.")
+    if n_ev < 10 * p:
+        warnings.append(f"사건 {n_ev}건에 계수 {p}개 — 계수 하나당 사건 10건 이상이 권장됩니다. 계수가 불안정할 수 있습니다.")
+    return Spec(ds, algo, "survival", target, features, event_col, hp, 0.2, 42, warnings, 0, num_features)
+
+
+def _season_fits(algo: dict, hp: dict, n_train: int, s: int) -> bool:
+    """계절 주기 s로 맞출 만큼 학습 구간이 충분한지 (두 주기 이상, ARIMA는 차분 후 남는 시점이 차수보다 충분히 많은지)."""
+    if n_train < 2 * s + 2:
+        return False
+    if algo["id"] == "arima":
+        return n_train - hp["d"] - hp["D"] * s > hp["p"] + hp["q"] + (hp["P"] + hp["Q"]) * s + 2
+    return True
+
+
 MAX_ENCODED = 500  # 원-핫 후 열 수 상한 (조밀 행렬 · 전체 SVD 메모리)
 
 
@@ -367,6 +564,10 @@ def _packages(spec: Spec) -> tuple[str, list[str]]:
         return "pandas numpy scipy scikit-learn", ({"tsne": ["Rtsne"], "ica": ["fastICA"]}.get(a, [])) + (["cluster"] if spec.target else [])
     if spec.algo["template"] == "select":
         return "pandas numpy scipy scikit-learn", ["glmnet"] + (["ranger"] if a == "permutation_select" else [])
+    if spec.algo["template"] == "timeseries":
+        return "pandas numpy scipy statsmodels", []
+    if spec.algo["template"] == "survival":
+        return "pandas numpy scipy statsmodels", ["survival"]
     py = "pandas numpy scikit-learn matplotlib" + {"xgboost": " xgboost", "lightgbm": " lightgbm", "torch_mlp": " torch"}.get(a, "")
     r = {"decision_tree": ["rpart"], "random_forest": ["ranger"], "xgboost": ["xgboost"], "lightgbm": ["lightgbm"],
          "svm": ["e1071"], "knn": ["kknn"], "linear_model": ["glmnet"], "extra_trees": ["ranger"], "gradient_boosting": ["gbm"],
@@ -401,6 +602,8 @@ def generate(spec: Spec, exp_no: int) -> dict[str, str]:
         "created": datetime.now().strftime("%Y-%m-%d %H:%M"),
         "pip_packages": pip_packages,
         "r_packages": r_packages,
+        "event_numeric": spec.hyperparams.get("event_value") is None,
+        "event_value": spec.hyperparams.get("event_value"),
     }
     tpl = spec.algo["template"]
     return {

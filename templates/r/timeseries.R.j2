@@ -1,0 +1,128 @@
+{% set m = algo.id %}
+{% set seasonal = hp.period > 1 %}
+{% include "r/_header.j2" %}
+PERIOD <- {{ hp.period }}  # 계절 주기 ({{ "계절성 없음" if not seasonal else "한 주기 = " ~ hp.period ~ "시점" }})
+N_TEST <- {{ hp.n_test }}  # 검증 구간: 마지막 {{ hp.n_test }}시점
+HORIZON <- {{ hp.horizon }}  # 미래 예측 시점 수
+LOG <- {{ hp.log|r }}  # 로그 변환
+{% if m == "arima" %}
+ORDER <- c({{ hp.p }}, {{ hp.d }}, {{ hp.q }})  # (p, d, q)
+SEASONAL_ORDER <- c({{ hp.P if seasonal else 0 }}, {{ hp.D if seasonal else 0 }}, {{ hp.Q if seasonal else 0 }})  # (P, D, Q)
+AUTO <- {{ hp.auto|r }}  # 차수 자동 탐색 (AIC)
+{% else %}
+TREND <- {{ hp.trend|r }}  # 추세 포함
+{% endif %}
+
+{% include "r/_load.j2" %}
+TIME <- {{ group|r if group else "NULL" }}  # 시간 열 (없으면 행 순서)
+
+# 2. 시계열 준비: 앞뒤의 빈 값은 자르고, 중간의 빈 값은 앞뒤 값을 직선으로 이어 채움
+y <- as.numeric(df[[TARGET]])
+ok <- which(!is.na(y))
+y <- y[min(ok):max(ok)]
+if (anyNA(y)) {
+  cat("중간의 빈 값", sum(is.na(y)), "개를 직선 보간으로 채웠습니다\n")
+  y <- approx(seq_along(y), y, xout = seq_along(y))$y
+}
+z <- if (LOG) log(y) else y  # 모형은 z(로그 또는 원래 값)에 맞추고, 예측은 원래 단위로 되돌림
+n <- length(z)
+n_train <- n - N_TEST
+cat("시계열", n, "시점 → 학습", n_train, "/ 검증(마지막)", N_TEST, "\n")
+
+{% if m == "arima" %}
+# 3. ARIMA 적합 함수 (최대우도, 칼만 필터)
+fit_arima <- function(series, order, sorder) {
+  arima(ts(series, frequency = PERIOD), order = order, seasonal = list(order = sorder, period = PERIOD),
+        include.mean = order[2] + sorder[2] == 0, method = "ML", optim.control = list(maxit = 1000))
+}
+
+cat("[진행 20%] 모형 적합\n"); flush.console()
+if (AUTO) {
+  # 학습 구간에서 p·q(0~2){{ ", 계절 P·Q(0~1)" if seasonal else "" }} 조합을 모두 맞춰 AIC가 가장 작은 차수를 고름 (차분 d·D는 고정)
+  best <- NULL
+  for (p in 0:2) for (q in 0:2) for (P in if (PERIOD > 1) 0:1 else 0) for (Q in if (PERIOD > 1) 0:1 else 0) {
+    o <- c(p, ORDER[2], q); so <- c(P, SEASONAL_ORDER[2], Q)
+    aic <- tryCatch(fit_arima(z[1:n_train], o, so)$aic, error = function(e) NA)  # 추정이 안 되는 조합은 건너뜀
+    if (is.na(aic)) next
+    cat(sprintf("  ARIMA(%s)(%s)  AIC %.3f\n", paste(o, collapse = ","), paste(so, collapse = ","), aic))
+    if (is.finite(aic) && (is.null(best) || aic < best$aic - 1e-6)) best <- list(aic = aic, o = o, so = so)
+  }
+  if (is.null(best)) stop("어떤 차수 조합도 추정되지 않았습니다. 차분(d·D)이나 계절 주기 설정을 바꿔 보세요.")
+  ORDER <- best$o; SEASONAL_ORDER <- best$so
+  cat(sprintf("AIC가 가장 작은 차수: ARIMA(%s)(%s) (AIC %.3f)\n", paste(ORDER, collapse = ","), paste(SEASONAL_ORDER, collapse = ","), best$aic))
+}
+
+model <- fit_arima(z[1:n_train], ORDER, SEASONAL_ORDER)
+print(model)
+fc <- predict(model, n.ahead = N_TEST)
+pred_z <- as.numeric(fc$pred); se_z <- as.numeric(fc$se)
+skip <- ORDER[2] + SEASONAL_ORDER[2] * PERIOD  # 차분 때문에 첫 시점들의 잔차는 의미가 없어 뺌
+resid <- as.numeric(residuals(model))[(skip + 1):n_train]
+fitdf <- ORDER[1] + ORDER[3] + SEASONAL_ORDER[1] + SEASONAL_ORDER[3]
+{% else %}
+# 3. 홀트-윈터스 적합: 시작값은 처음 구간({{ "처음 두 주기를 decompose로 분해" if seasonal else "처음 값들" }})으로 정하고, α·β·γ는 한 시점 앞 예측 오차 제곱합 최소
+fit_hw <- function(series) {
+  HoltWinters(ts(series, frequency = PERIOD), beta = if (TREND) NULL else FALSE, gamma = {{ "NULL" if seasonal else "FALSE" }})
+}
+
+cat("[진행 20%] 모형 적합\n"); flush.console()
+model <- fit_hw(z[1:n_train])
+prm <- c(alpha = unname(model$alpha), beta = if (TREND) unname(model$beta) else 0, gamma = {{ "unname(model$gamma)" if seasonal else "0" }})
+print(round(prm[c(TRUE, TREND, {{ "TRUE" if seasonal else "FALSE" }})], 4))
+fc <- predict(model, n.ahead = N_TEST, prediction.interval = TRUE)
+pred_z <- as.numeric(fc[, "fit"]); se_z <- as.numeric(fc[, "upr"] - fc[, "fit"]) / qnorm(0.975)
+resid <- as.numeric(residuals(model))
+fitdf <- 0
+{% endif %}
+
+# 4. 검증: 마지막 {{ hp.n_test }}시점을 예측해 실제 값과 비교 (원래 단위)
+cat("[진행 60%] 검증 구간 예측\n"); flush.console()
+Z <- qnorm(0.975)  # 95% 예측 구간
+back <- if (LOG) exp else identity
+pred <- back(pred_z); lo <- back(pred_z - Z * se_z); hi <- back(pred_z + Z * se_z)
+truth <- y[(n_train + 1):n]
+err <- truth - pred
+# 비교 기준: 단순 예측 ({{ "한 주기 전 같은 시점 값" if seasonal else "마지막 값" }}을 그대로 씀)
+naive <- if (PERIOD > 1) y[n_train - PERIOD + ((seq_len(N_TEST) - 1) %% PERIOD) + 1] else rep(y[n_train], N_TEST)
+result_metrics <- list(rmse = sqrt(mean(err^2)), mae = mean(abs(err)))
+if (all(truth > 0)) result_metrics$mape <- mean(abs(err) / truth)
+result_metrics$naive_rmse <- sqrt(mean((truth - naive)^2))
+if (result_metrics$naive_rmse > 0) result_metrics$skill <- 1 - result_metrics$rmse / result_metrics$naive_rmse
+{% if m == "arima" %}
+result_metrics$aic <- model$aic
+{% endif %}
+# 잔차 자기상관 검정 (Ljung-Box): p > 0.05면 잔차에 남은 패턴이 없다고 봄
+LAG <- max(1, min(if (PERIOD > 1) 2 * PERIOD else 10, length(resid) %/% 5))
+if (LAG > fitdf) result_metrics$ljung_box_p <- Box.test(resid, lag = LAG, type = "Ljung-Box", fitdf = fitdf)$p.value
+print(round(unlist(result_metrics), 4))
+
+# 5. 전체 데이터로 다시 학습해 미래 {{ hp.horizon }}시점 예측
+cat("[진행 80%] 전체 데이터로 미래 예측\n"); flush.console()
+{% if m == "arima" %}
+final <- fit_arima(z, ORDER, SEASONAL_ORDER)
+ffc <- predict(final, n.ahead = HORIZON)
+fz <- as.numeric(ffc$pred); fse <- as.numeric(ffc$se)
+est <- coef(final); se <- sqrt(diag(final$var.coef))[names(est)]
+zval <- est / se
+coef_table <- data.frame(term = names(est), coef = est, std_err = se, p_value = 2 * pnorm(-abs(zval)),
+                         ci_low = est - Z * se, ci_high = est + Z * se, row.names = NULL)
+print(coef_table, digits = 4)
+{% else %}
+final <- fit_hw(z)
+fprm <- c(alpha = unname(final$alpha), beta = if (TREND) unname(final$beta) else 0, gamma = {{ "unname(final$gamma)" if seasonal else "0" }})
+ffc <- predict(final, n.ahead = HORIZON, prediction.interval = TRUE)
+fz <- as.numeric(ffc[, "fit"]); fse <- as.numeric(ffc[, "upr"] - ffc[, "fit"]) / Z
+keep <- c(TRUE, TREND, {{ "TRUE" if seasonal else "FALSE" }})
+coef_table <- data.frame(term = names(fprm)[keep], coef = unname(fprm[keep]), std_err = NA, p_value = NA, ci_low = NA, ci_high = NA)
+print(coef_table[, 1:2], digits = 4)
+{% endif %}
+future <- back(fz); future_lo <- back(fz - Z * fse); future_hi <- back(fz + Z * fse)
+print(head(data.frame(예측 = future, 하한 = future_lo, 상한 = future_hi), 24), digits = 6)
+
+# 6. 그림: 실제 값 + 검증 구간 예측 + 미래 예측 (95% 구간)
+plot(seq_len(n), y, type = "l", xlim = c(1, n + HORIZON), ylim = range(c(y, lo, hi, future_lo, future_hi)),
+     xlab = if (is.null(TIME)) "시점" else TIME, ylab = TARGET, main = "{{ algo.name }} 예측")
+lines((n_train + 1):n, pred, col = "orange", lwd = 2)
+lines((n + 1):(n + HORIZON), future, col = "blue", lwd = 2)
+lines((n + 1):(n + HORIZON), future_lo, col = "blue", lty = 2); lines((n + 1):(n + HORIZON), future_hi, col = "blue", lty = 2)
+abline(v = n_train + 0.5, lty = 3)

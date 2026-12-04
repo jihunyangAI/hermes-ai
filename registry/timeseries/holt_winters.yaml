@@ -1,0 +1,75 @@
+id: holt_winters
+part: timeseries
+name: 홀트-윈터스 지수평활
+order: 2
+tasks: [forecast]
+input_mode: timeseries
+description: 최근 값일수록 큰 가중치를 주는 평균으로 수준·추세·계절 모양을 계속 갱신해 예측합니다. 설정이 단순하고 계절성이 뚜렷한 데이터에 강합니다.
+template: timeseries
+max_rows: 5000
+hyperparameters:
+  - key: trend
+    label: 추세 포함
+    type: bool
+    default: true
+    help: 값이 꾸준히 오르거나 내리면 켭니다. 끄면 수준만 따라갑니다.
+    map: { python: "trend='add'", r: "beta" }
+  - key: season
+    label: 계절 주기
+    type: enum
+    options: [auto, none, "4", "7", "12", "24", "52"]
+    default: auto
+    help: "한 주기의 길이입니다 (월별 데이터 12, 분기 4, 일별 7, 시간별 24). auto는 시간 열의 간격으로 정합니다."
+    map: { python: seasonal_periods, r: "frequency" }
+  - key: log
+    label: 로그 변환
+    type: bool
+    default: false
+    help: 값이 커질수록 계절 변동 폭도 커지면(곱셈형 계절성) 로그를 취해 덧셈형으로 바꿉니다. 예측은 원래 단위로 되돌려 보여 줍니다.
+    map: { python: np.log, r: log }
+  - key: horizon
+    label: 미래 예측 기간
+    type: int
+    widget: slider
+    default: 12
+    min: 1
+    max: 120
+    step: 1
+    help: 전체 데이터로 다시 학습한 뒤 마지막 시점 이후 몇 시점을 예측할지입니다.
+    map: { python: forecast, r: "predict(n.ahead)" }
+references:
+  - { type: book, title: "Hyndman & Athanasopoulos, Forecasting: Principles and Practice (3판) — 8장 지수평활", url: "https://otexts.com/fpp3/expsmooth.html" }
+  - { type: doc, title: "R HoltWinters()", url: "https://stat.ethz.ch/R-manual/R-devel/library/stats/html/HoltWinters.html" }
+  - { type: doc, title: "statsmodels ExponentialSmoothing", url: "https://www.statsmodels.org/stable/generated/statsmodels.tsa.holtwinters.ExponentialSmoothing.html" }
+  - { type: paper, title: "Winters (1960), Forecasting sales by exponentially weighted moving averages. Management Science" }
+guide:
+  how: 수준(지금의 평균값)·추세(시점당 증가량)·계절(주기 안 위치별 보정값) 세 상태를 두고, 새 값이 들어올 때마다 '새 정보 × α + 이전 상태 × (1−α)'로 갱신합니다. α·β·γ는 한 시점 앞 예측 오차 제곱합이 가장 작게 정합니다.
+  strengths:
+  - 설정이 거의 필요 없고 계산이 빠릅니다
+  - α·β·γ로 '최근 값을 얼마나 믿는지' 바로 해석됩니다
+  - 계절성이 뚜렷한 판매·수요 데이터에서 ARIMA만큼 잘 맞는 경우가 많습니다
+  good_when:
+  - 계절 모양이 해마다 비슷하게 반복될 때
+  - 빠르게 기본 예측을 만들어 비교 기준으로 삼을 때
+  weaknesses:
+  - issue: 추세를 그대로 연장해 먼 미래 예측이 과하게 오르내릴 수 있습니다
+    fix: 미래 예측 기간을 짧게 보거나 추세를 끄고 비교하세요
+  - issue: 계절 변동 폭이 값에 비례해 커지면(곱셈형) 덧셈형 계절이 맞지 않습니다
+    fix: 로그 변환을 켜세요
+  - issue: 시작값을 처음 두 주기로 정해 처음 구간이 짧거나 특이하면 영향이 큽니다
+    fix: 이상한 초기 구간을 잘라 내고 다시 실행하세요
+  tries:
+  - 같은 데이터로 ARIMA와 검증 RMSE 비교
+  - 로그 변환을 켜고 끈 결과 비교
+  - 추세를 끄고 검증 성능이 나빠지는지 확인
+  params:
+    trend:
+      meaning: 추세 포함
+      options: { "True": 추세(시점당 증가량)를 갱신하며 연장, "False": 수준만 따라감 (평평한 예측) }
+    season:
+      meaning: 계절 주기
+      options: { auto: 시간 열 간격으로 자동, none: 계절성 없음, "4": 분기, "7": 요일, "12": 월, "24": 시간, "52": 주 }
+    log:
+      meaning: 로그 변환
+      options: { "True": "곱셈형 계절성 (변동 폭이 값에 비례)", "False": 덧셈형 계절성 }
+    horizon: { meaning: 미래 예측 시점 수, up: 더 먼 미래까지 (예측 구간이 넓어짐), down: 가까운 미래만 }

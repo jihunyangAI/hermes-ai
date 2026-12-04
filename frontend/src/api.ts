@@ -1,6 +1,6 @@
 // 헤르메스 엔진 API 클라이언트와 타입
 
-export type Task = 'regression' | 'classification' | 'test' | 'clustering' | 'anomaly' | 'reduction'
+export type Task = 'regression' | 'classification' | 'test' | 'clustering' | 'anomaly' | 'reduction' | 'forecast' | 'survival'
 export const isUnsupervised = (t: Task | undefined | null) => t === 'clustering' || t === 'anomaly' || t === 'reduction'
 
 export interface HyperParam {
@@ -35,7 +35,7 @@ export interface Algorithm {
   r_support?: boolean // false = Python 전용 (R 코드 없음)
   name: string
   tasks: Task[]
-  input_mode: 'features' | 'group' | 'unsupervised'
+  input_mode: 'features' | 'group' | 'unsupervised' | 'timeseries' | 'survival'
   max_rows?: number // 이 행 수를 넘으면 쓸 수 없음 (메모리·시간)
   group_levels?: [number, number]
   binary_only: boolean
@@ -125,7 +125,7 @@ export interface ExperimentResult {
   train_metrics?: Record<string, number>
   baseline?: Record<string, number>
   model_stats?: Record<string, number>
-  coefficients?: { term: string; coef: number; std_err: number; p_value: number; ci_low: number; ci_high: number; odds_ratio?: number }[]
+  coefficients?: { term: string; coef: number; std_err: number | null; p_value: number | null; ci_low: number | null; ci_high: number | null; odds_ratio?: number; hazard_ratio?: number; hr_low?: number; hr_high?: number }[]
   feature_importance?: { feature: string; value: number }[]
   classes?: string[]
   n_train?: number
@@ -171,6 +171,20 @@ export interface ExperimentResult {
   reference?: { column: string; clusters?: number[]; values?: string[]; counts?: number[][]; positive?: string; n_positive?: number; n_levels?: number }
   reduction?: { method: string; columns: string[]; explained?: number[]; cumulative?: number[]; features?: string[]; communality?: number[]; uniqueness?: number[] }
   // 특성 선택: 원래 피처마다 점수·순위와 고른 피처
+  // 시계열 예측: 실제 값, 검증 구간 예측(마지막 n_test시점), 미래 예측 (95% 구간), 잔차 자기상관
+  forecast?: {
+    x: (string | number)[]; y: number[]; n_train: number; period: number; log: boolean
+    test_pred: number[]; test_lo: number[]; test_hi: number[]
+    x_future: (string | number)[]; future: number[]; future_lo: number[]; future_hi: number[]
+    resid_acf: number[]; acf_bound: number; order?: number[]; seasonal_order?: number[]
+  }
+  // 생존분석: 그룹별(KM) 또는 위험 점수 1/3 구간별(Cox) 카플란-마이어 곡선과 중앙 생존시간
+  survival?: {
+    time_label: string; group_label: string | null
+    groups: { name: string; n: number; events: number; median: number | null; median_lo: number | null; median_hi: number | null
+      times: number[]; surv: number[]; lower: (number | null)[]; upper: (number | null)[]; t_max?: number }[]
+    logrank: { chi2: number; df: number; p_value: number } | null
+  }
   selection?: { method: string; score_label: string; features: { name: string; score: number; rank: number; selected: boolean }[]; selected: string[] }
   top_anomalies?: { row: number; score: number; values: Record<string, string | number | boolean | null> }[]
   coef_nonzero?: { nonzero: number; total: number }
@@ -546,6 +560,18 @@ export const METRIC_LABEL: Record<string, string> = {
   rmse_all: 'RMSE (전체 피처)',
   n_selected: '고른 피처 수',
   n_features: '전체 피처 수',
+  mape: 'MAPE (평균 백분율 오차)',
+  naive_rmse: 'RMSE (단순 예측)',
+  skill: '단순 예측 대비 개선',
+  ljung_box_p: '잔차 자기상관 p',
+  aic: 'AIC',
+  n: '분석 행 수',
+  n_events: '사건 수',
+  median_survival: '중앙 생존시간',
+  logrank_chi2: '로그순위 카이제곱',
+  concordance: '일치도 (C-index)',
+  lr_chi2: '우도비 카이제곱',
+  lr_p_value: '우도비 검정 p',
 }
 
 export const PRIMARY_METRIC: Record<Task, string> = {
@@ -555,6 +581,8 @@ export const PRIMARY_METRIC: Record<Task, string> = {
   clustering: 'silhouette',
   anomaly: 'roc_auc',
   reduction: 'trustworthiness',
+  forecast: 'rmse',
+  survival: 'concordance',
 }
 
 export const TASK_LABEL: Record<Task, string> = {
@@ -564,6 +592,8 @@ export const TASK_LABEL: Record<Task, string> = {
   clustering: '군집',
   anomaly: '이상치 탐지',
   reduction: '차원축소',
+  forecast: '시계열 예측',
+  survival: '생존분석',
 }
 
 export function fmt(v: number | null | undefined, digits = 4): string {

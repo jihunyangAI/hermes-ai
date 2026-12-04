@@ -1,0 +1,141 @@
+id: arima
+part: timeseries
+name: ARIMA (자기회귀 누적 이동평균)
+order: 1
+tasks: [forecast]
+input_mode: timeseries
+description: 과거 값(AR)과 과거 예측 오차(MA)의 선형 결합으로 다음 값을 예측합니다. 차분(I)으로 추세를, 계절 항으로 주기를 다룹니다. 시계열 예측의 표준 모델입니다.
+template: timeseries
+max_rows: 5000
+hyperparameters:
+  - key: p
+    label: AR 차수 (p)
+    type: int
+    widget: slider
+    default: 1
+    min: 0
+    max: 5
+    step: 1
+    help: 직전 몇 개의 값을 쓸지입니다. 값이 천천히 오르내리는 관성이 크면 1~2.
+    map: { python: "order[0]", r: "order[1]" }
+  - key: d
+    label: 차분 (d)
+    type: int
+    widget: slider
+    default: 1
+    min: 0
+    max: 2
+    step: 1
+    help: 추세를 없애려고 '지난 값과의 차이'를 몇 번 취할지입니다. 추세가 있으면 1, 없으면 0.
+    map: { python: "order[1]", r: "order[2]" }
+  - key: q
+    label: MA 차수 (q)
+    type: int
+    widget: slider
+    default: 1
+    min: 0
+    max: 5
+    step: 1
+    help: 직전 몇 개의 예측 오차를 쓸지입니다. 갑작스러운 충격이 몇 시점 이어지면 1~2.
+    map: { python: "order[2]", r: "order[3]" }
+  - key: season
+    label: 계절 주기
+    type: enum
+    options: [auto, none, "4", "7", "12", "24", "52"]
+    default: auto
+    help: "한 주기의 길이입니다 (월별 데이터 12, 분기 4, 일별 7, 시간별 24). auto는 시간 열의 간격으로 정합니다."
+    map: { python: "seasonal_order[3]", r: "seasonal$period" }
+  - key: P
+    label: 계절 AR (P)
+    type: int
+    widget: slider
+    default: 0
+    min: 0
+    max: 2
+    step: 1
+    help: 한 주기 전 값을 쓸지입니다 (계절 주기가 있을 때만).
+    map: { python: "seasonal_order[0]", r: "seasonal$order[1]" }
+  - key: D
+    label: 계절 차분 (D)
+    type: int
+    widget: slider
+    default: 1
+    min: 0
+    max: 1
+    step: 1
+    help: 작년 같은 달과의 차이처럼, 한 주기 전 값과의 차이를 취할지입니다. 계절 모양이 해마다 반복되면 1.
+    map: { python: "seasonal_order[1]", r: "seasonal$order[2]" }
+  - key: Q
+    label: 계절 MA (Q)
+    type: int
+    widget: slider
+    default: 1
+    min: 0
+    max: 2
+    step: 1
+    help: 한 주기 전의 예측 오차를 쓸지입니다 (계절 주기가 있을 때만).
+    map: { python: "seasonal_order[2]", r: "seasonal$order[3]" }
+  - key: log
+    label: 로그 변환
+    type: bool
+    default: false
+    help: 값이 커질수록 변동 폭도 커지면(승객 수·매출 등) 로그를 취해 폭을 고르게 합니다. 예측은 원래 단위로 되돌려 보여 줍니다.
+    map: { python: np.log, r: log }
+  - key: auto
+    label: 차수 자동 탐색
+    type: bool
+    default: false
+    help: "p·q(0~2)와 계절 P·Q(0~1) 조합을 학습 구간에서 모두 맞춰 보고 AIC가 가장 작은 것을 고릅니다. 차분(d·D)은 직접 정한 값을 씁니다."
+    map: { python: "AIC 격자 탐색", r: "AIC 격자 탐색" }
+  - key: horizon
+    label: 미래 예측 기간
+    type: int
+    widget: slider
+    default: 12
+    min: 1
+    max: 120
+    step: 1
+    help: 전체 데이터로 다시 학습한 뒤 마지막 시점 이후 몇 시점을 예측할지입니다.
+    map: { python: get_forecast, r: "predict(n.ahead)" }
+references:
+  - { type: book, title: "Hyndman & Athanasopoulos, Forecasting: Principles and Practice (3판) — 9장 ARIMA", url: "https://otexts.com/fpp3/arima.html" }
+  - { type: doc, title: "statsmodels ARIMA", url: "https://www.statsmodels.org/stable/generated/statsmodels.tsa.arima.model.ARIMA.html" }
+  - { type: doc, title: "R arima()", url: "https://stat.ethz.ch/R-manual/R-devel/library/stats/html/arima.html" }
+  - { type: paper, title: "Box & Jenkins (1970), Time Series Analysis: Forecasting and Control" }
+guide:
+  how: 차분으로 추세를 없앤 뒤, '지금 값 = 과거 값들의 가중합 + 과거 예측 오차들의 가중합 + 잡음'으로 맞춥니다. 계절 항은 같은 식을 한 주기 전 값에 적용합니다. 계수는 최대우도(칼만 필터)로 추정합니다.
+  strengths:
+  - 예측 구간(불확실성)을 이론적으로 계산합니다
+  - 계수가 몇 개뿐이라 짧은 시계열에도 쓸 수 있습니다
+  - 계절 ARIMA(0,1,1)(0,1,1)처럼 검증된 표준형이 많습니다
+  good_when:
+  - 하나의 시계열을 수십~수백 시점 정도 갖고 있을 때
+  - 추세·계절성이 비교적 규칙적일 때
+  weaknesses:
+  - issue: 차수(p·d·q)를 잘못 고르면 예측이 크게 빗나갑니다
+    fix: 차수 자동 탐색을 켜고, 잔차 자기상관(Ljung-Box p)이 0.05보다 큰지 확인하세요
+  - issue: 구조 변화(코로나 같은 충격)가 있으면 과거 패턴이 맞지 않습니다
+    fix: 변화 이후 구간만 쓰거나, 검증 구간을 바꿔 가며 확인하세요
+  - issue: 변동 폭이 값에 비례해 커지면 예측 구간이 틀어집니다
+    fix: 로그 변환을 켜세요
+  tries:
+  - 차수 자동 탐색을 켜고 AIC가 낮은 모형과 비교
+  - 같은 데이터로 홀트-윈터스와 검증 RMSE 비교
+  - 로그 변환을 켜고 끈 결과 비교
+  params:
+    p: { meaning: 직전 값 몇 개로 다음 값을 설명할지, up: 더 긴 관성을 반영 (과적합 위험), down: 단순한 모형 }
+    d: { meaning: 추세 제거를 위한 차분 횟수, up: 추세를 더 강하게 제거 (2는 드묾), down: "추세가 없다고 봄 (0이면 평균 수준으로 돌아감)" }
+    q: { meaning: 직전 예측 오차 몇 개를 쓸지, up: 충격의 여파를 더 길게 반영, down: 단순한 모형 }
+    season:
+      meaning: 계절 주기
+      options: { auto: 시간 열 간격으로 자동, none: 계절성 없음, "4": 분기, "7": 요일, "12": 월, "24": 시간, "52": 주 }
+    P: { meaning: 한 주기 전 값의 영향, up: 계절 관성을 더 반영, down: 계절 AR 없음 }
+    D: { meaning: 계절 차분, up: 해마다 반복되는 계절 모양을 제거, down: 계절 차분 없음 }
+    Q: { meaning: 한 주기 전 예측 오차의 영향, up: 계절 충격을 더 반영, down: 계절 MA 없음 }
+    log:
+      meaning: 로그 변환
+      options: { "True": "변동 폭이 값에 비례할 때 (곱셈형 계절성)", "False": 원래 단위로 모형화 }
+    auto:
+      meaning: 차수 자동 탐색
+      options: { "True": AIC가 가장 작은 p·q·P·Q 조합을 고름, "False": 직접 정한 차수 사용 }
+    horizon: { meaning: 미래 예측 시점 수, up: 더 먼 미래까지 (예측 구간이 넓어짐), down: 가까운 미래만 }

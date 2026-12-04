@@ -502,6 +502,134 @@ def _select_points(algo_id: str, task: str, r: dict, hp: dict):
     return points, issues, tries
 
 
+def _forecast_points(algo_id: str, r: dict, hp: dict):
+    """시계열 예측: 검증 오차, 단순 예측 대비 개선, 잔차 자기상관, 계수(평활 계수) 해석, 미래 예측 요약."""
+    m, fc = r["metrics"], r.get("forecast") or {}
+    points, issues, tries = [], [], []
+    period, n_test = fc.get("period", 1), r.get("n_test", 0)
+    if algo_id == "arima" and fc.get("order"):
+        o, so = fc["order"], fc.get("seasonal_order") or [0, 0, 0]
+        name = f"ARIMA({o[0]},{o[1]},{o[2]})" + (f"({so[0]},{so[1]},{so[2]})[{period}]" if period > 1 else "")
+        points.append(f"모형: {name}" + (" — 차수 자동 탐색(AIC 최소)으로 골랐습니다." if hp.get("auto") else "."))
+    rmse, mae = m.get("rmse"), m.get("mae")
+    head = f"마지막 {n_test}시점(검증 구간) 예측 오차: RMSE {rmse:.4g}, MAE {mae:.4g}"
+    if m.get("mape") is not None:
+        head += f", 평균 {m['mape']:.1%} 빗나감 (MAPE)"
+    points.append(head + ".")
+    sk = m.get("skill")
+    naive = "한 주기 전 같은 시점 값" if period > 1 else "마지막 값"
+    if sk is not None:
+        if sk > 0.1:
+            points.append(f"'{naive}을 그대로 쓰는' 단순 예측보다 오차가 {sk:.0%} 작습니다 → 모형이 추세·패턴을 실제로 배웠습니다.")
+        elif sk > -0.05:
+            points.append(f"단순 예측({naive})과 오차가 거의 같습니다 ({sk:+.0%}) → 이 데이터에서는 모형의 이점이 크지 않습니다.")
+        else:
+            issues.append({"issue": f"단순 예측({naive})보다 오차가 {-sk:.0%} 큽니다 → 모형이 패턴을 잘못 잡았거나 검증 구간에 구조 변화가 있습니다.",
+                           "fix": "계절 주기·차분·로그 변환 설정을 바꾸거나, 다른 시계열 모델과 비교하세요"})
+    lb = m.get("ljung_box_p")
+    if lb is not None:
+        if lb < 0.05:
+            issues.append({"issue": f"잔차에 자기상관이 남아 있습니다 (Ljung-Box p = {lb:.3g}) → 모형이 잡지 못한 패턴이 있습니다.",
+                           "fix": "차수를 늘리거나(ARIMA 자동 탐색) 계절 주기를 확인하세요"})
+        else:
+            points.append(f"잔차에 남은 자기상관이 없습니다 (Ljung-Box p = {lb:.3g}) → 남은 오차는 예측할 수 없는 잡음에 가깝습니다.")
+    coefs = {c["term"]: c["coef"] for c in r.get("coefficients") or []}
+    if algo_id == "holt_winters" and coefs:
+        a = coefs.get("alpha", 0)
+        desc = [f"α(수준) {a:.3f} — " + ("최근 값에 크게 반응" if a > 0.5 else "긴 기간을 고르게 평균")]
+        if "beta" in coefs:
+            desc.append(f"β(추세) {coefs['beta']:.3f}" + (" — 추세가 거의 고정" if coefs["beta"] < 0.05 else " — 추세가 최근 변화를 바로 따라감" if coefs["beta"] > 0.5 else ""))
+        if "gamma" in coefs:
+            desc.append(f"γ(계절) {coefs['gamma']:.3f}" + (" — 계절 모양이 빠르게 바뀜" if coefs["gamma"] > 0.5 else " — 계절 모양이 안정적"))
+        points.append("평활 계수: " + ", ".join(desc) + ".")
+    elif algo_id == "arima":
+        weak = [c["term"] for c in r.get("coefficients") or [] if c.get("p_value") is not None and c["p_value"] > 0.05]
+        if weak:
+            points.append(f"유의하지 않은 계수 (p > 0.05): {', '.join(weak)} → 이 항을 빼고(차수를 줄여) AIC를 비교해 볼 만합니다.")
+    fut = fc.get("future") or []
+    if fut:
+        xs = fc.get("x_future") or []
+        lo, hi = fc["future_lo"][-1], fc["future_hi"][-1]
+        band = f"95% 구간 {lo:.4g} ~ {hi:.4g}" if fc.get("log") else f"95% 구간 ±{(hi - lo) / 2:.3g}"
+        points.append(f"전체 데이터로 다시 학습해 {len(fut)}시점 앞까지 예측: 마지막 예측{f'({xs[-1]})' if xs else ''} {fut[-1]:.4g} "
+                      f"({band}). 먼 미래일수록 구간이 넓어집니다.")
+    if not hp.get("log") and (m.get("mape") is not None):
+        tries.append("로그 변환을 켜고 검증 RMSE 비교 (변동 폭이 값에 비례해 커질 때 유리)")
+    tries.append("검증 비율을 바꿔(예: 마지막 10%·30%) 오차가 비슷한지 확인")
+    return points, issues, tries
+
+
+def _survival_points(algo_id: str, r: dict, hp: dict):
+    """생존분석: 사건·중도절단 수, 그룹별 중앙 생존시간과 로그순위 검정(KM), 위험비와 일치도(Cox)."""
+    m, sv = r["metrics"], r.get("survival") or {}
+    points, issues, tries = [], [], []
+    n, ev = int(m["n"]), int(m["n_events"])
+    unit = sv.get("time_label", "시간")
+    cl = f"{float(hp.get('conf_level', 0.95)):.0%}"  # 신뢰수준 표기
+    points.append(f"분석 {n:,}행 중 사건 {ev:,}건, 중도절단(관찰 끝까지 사건 없음) {n - ev:,}건({(n - ev) / n:.0%}).")
+    if (n - ev) / n > 0.8:
+        issues.append({"issue": f"중도절단이 {(n - ev) / n:.0%}로 많아 곡선 뒷부분과 계수가 불안정할 수 있습니다",
+                       "fix": "관찰 기간이 더 긴 데이터를 쓰거나, 사건이 충분한 앞 구간 위주로 해석하세요"})
+
+    def med(g):
+        if g.get("median") is None:
+            return "중앙값 도달 안 함 (끝까지 절반 이상 생존)"
+        ci = f" ({cl} 구간 {g['median_lo']:.4g} ~ {g['median_hi']:.4g})" if g.get("median_lo") is not None and g.get("median_hi") is not None else \
+            f" (구간 하한 {g['median_lo']:.4g}, 상한은 추정 안 됨)" if g.get("median_lo") is not None else ""
+        return f"중앙 생존시간 {g['median']:.4g}{ci}"
+
+    groups = sv.get("groups") or []
+    if algo_id == "kaplan_meier":
+        for g in groups:
+            points.append(f"{g['name']}: {g['n']:,}행 · 사건 {g['events']:,}건 — {med(g)}.")
+        lr = sv.get("logrank")
+        if lr:
+            sig = lr["p_value"] < 0.05
+            points.append(f"로그순위 검정: 카이제곱 {lr['chi2']:.3f} (자유도 {lr['df']}), p = {lr['p_value']:.3g} → "
+                          + ("그룹 간 생존곡선이 **유의하게 다릅니다**." if sig else "그룹 간 차이가 통계적으로 뚜렷하지 않습니다."))
+            if sig:
+                tries.append("Cox 비례위험 회귀로 다른 변수를 보정해도 이 그룹 차이가 남는지 확인")
+        else:
+            tries.append("그룹 열을 골라 그룹별 생존곡선과 로그순위 검정 보기")
+        small = [g["name"] for g in groups if g["events"] < 5]
+        if small:
+            issues.append({"issue": f"사건이 5건 미만인 그룹이 있습니다 ({', '.join(small)}) — 이 그룹의 곡선과 중앙값은 믿기 어렵습니다",
+                           "fix": "작은 그룹을 비슷한 그룹과 합치세요"})
+    else:
+        coefs = r.get("coefficients") or []
+        sig = [c for c in coefs if c["p_value"] is not None and c["p_value"] < 0.05]
+        for c in sorted(sig, key=lambda c: c["p_value"])[:5]:
+            hr = c["hazard_ratio"]
+            if hr is None or c.get("hr_low") is None or c.get("hr_high") is None:  # 분리 등으로 exp가 넘친 항
+                points.append(f"`{c['term']}`: 계수 {c['coef']:.3g} (p = {c['p_value']:.2g}) — 위험비가 너무 커서 계산되지 않았습니다.")
+                continue
+            points.append(f"`{c['term']}`: 위험비 {hr:.3g} ({cl} 구간 {c['hr_low']:.3g} ~ {c['hr_high']:.3g}, p = {c['p_value']:.2g}) — "
+                          + (f"1 늘(해당하)면 사건 위험이 {hr - 1:.0%} 높아집니다." if hr >= 1 else f"1 늘(해당하)면 사건 위험이 {1 - hr:.0%} 낮아집니다."))
+        ns = [c["term"] for c in coefs if c not in sig]
+        if ns:
+            points.append(f"유의하지 않은 항 (p ≥ 0.05): {', '.join(ns[:8])}{' 외' if len(ns) > 8 else ''}.")
+        cidx = m.get("concordance")
+        if cidx is None:
+            cidx = 0.5
+            issues.append({"issue": "비교할 수 있는 쌍(먼저 사건이 난 행과 그 뒤까지 관찰된 행)이 없어 일치도를 계산하지 못했습니다",
+                           "fix": "사건 시점이 다양한 데이터인지 확인하세요"})
+        points.append(f"일치도(C-index) {cidx:.3f} — 사건 순서를 위험 점수로 맞히는 비율 (0.5 = 무작위, 0.7 이상이면 쓸 만함). "
+                      f"우도비 검정 p = {m['lr_p_value']:.3g}.")
+        if m.get("concordance") is not None and cidx < 0.6:
+            issues.append({"issue": f"일치도가 {cidx:.3f}로 낮아 위험 순위를 거의 구분하지 못합니다",
+                           "fix": "사건과 관련 있을 만한 변수를 더 넣거나, 카플란-마이어로 변수별 차이부터 확인하세요"})
+        if any(abs(c["coef"]) > 5 for c in coefs):
+            issues.append({"issue": "계수 절댓값이 5를 넘는 항이 있습니다 — 한 범주에 사건이 전혀 없거나(분리) 단위가 매우 작은 변수일 수 있습니다",
+                           "fix": "해당 범주를 합치거나 변수 단위를 바꾸세요 (예: 원 → 만 원)"})
+        if len(groups) == 3:
+            points.append("위험 점수를 1/3씩 나눈 세 그룹의 생존곡선이 잘 벌어질수록 모형의 구분력이 좋습니다: "
+                          + ", ".join(f"{g['name']} {med(g).replace('중앙 생존시간 ', '중앙값 ')}" for g in groups) + ".")
+        tries.append("R 코드의 cox.zph 결과로 비례위험 가정(효과가 시간에 따라 일정한지) 확인")
+    if m.get("median_survival") is not None and algo_id == "kaplan_meier" and len(groups) > 1:
+        points.append(f"전체 중앙 생존시간: {m['median_survival']:.4g} ({unit} 단위).")
+    return points, issues, tries
+
+
 def _cv_points(task: str, r: dict):
     """교차검증: 평균 ± 표준편차로 성능의 흔들림을 보고, 한 번의 테스트 점수가 운이었는지 판단."""
     cv = r.get("cv")
@@ -634,6 +762,38 @@ def _headline(spec, r: dict, issues: list) -> tuple[str, list[dict]]:
                              ("rank_biserial", "순위이연 상관", (0.5, 0.3))):
             if k in m:
                 badge(lab, f"{m[k]:.3f}", tone(abs(m[k]), cuts))
+    elif task == "forecast":
+        rmse, sk = m["rmse"], m.get("skill")
+        head = f"{name}로 `{spec.target}`을(를) 예측했습니다 — 검증 구간 RMSE {rmse:.4g}" + (
+            (", 단순 예측과 비슷한 수준." if abs(sk) < 0.05 else f", 단순 예측보다 오차 {abs(sk):.0%} {'작음' if sk > 0 else '큼'}.")
+            if sk is not None else ".")
+        badge("검증 RMSE", f"{rmse:.4g}")
+        if m.get("mape") is not None:
+            badge("MAPE", _pct(m["mape"]), "good" if m["mape"] < 0.05 else "ok" if m["mape"] < 0.15 else "bad")
+        if sk is not None:
+            badge("단순 예측 대비", f"{sk:+.0%}", tone(sk, (0.2, 0.0)))
+        if m.get("ljung_box_p") is not None:
+            badge("잔차 자기상관 p", f"{m['ljung_box_p']:.3g}", "good" if m["ljung_box_p"] >= 0.05 else "bad")
+    elif task == "survival":
+        n, ev = int(m["n"]), int(m["n_events"])
+        if spec.algo["id"] == "cox":
+            sig = [c for c in r.get("coefficients") or [] if c["p_value"] is not None and c["p_value"] < 0.05]
+            top = min(sig, key=lambda c: c["p_value"]) if sig else None
+            head = (f"{name}로 `{spec.target}`까지의 위험 요인을 분석했습니다 — 유의한 항 {len(sig)}개"
+                    + (f", 가장 뚜렷한 `{top['term']}` 위험비 {top['hazard_ratio']:.3g}." if top and top.get("hazard_ratio") is not None else "."))
+            if m.get("concordance") is not None:
+                badge("일치도 (C-index)", f"{m['concordance']:.3f}", tone(m["concordance"], (0.7, 0.6)))
+            badge("우도비 검정 p", f"{m['lr_p_value']:.3g}", "good" if m["lr_p_value"] < 0.05 else "bad")
+        else:
+            lr = (r.get("survival") or {}).get("logrank")
+            med = m.get("median_survival")
+            head = (f"{name}: {n:,}행 중 사건 {ev:,}건" + (f", 전체 중앙 생존시간 {med:.4g}" if med is not None else ", 절반 이상이 끝까지 생존")
+                    + (f" — 그룹 간 차이 {'유의함' if lr['p_value'] < 0.05 else '뚜렷하지 않음'} (로그순위 p = {lr['p_value']:.3g})." if lr else "."))
+            if med is not None:
+                badge("중앙 생존시간", f"{med:.4g}")
+            if lr:
+                badge("로그순위 p", f"{lr['p_value']:.3g}", "good" if lr["p_value"] < 0.05 else "ok")
+        badge("사건 / 전체", f"{ev:,} / {n:,}")
     elif spec.algo.get("template") == "select":
         key, lab = ("accuracy", "정확도") if task == "classification" else ("r2", "R²")
         k, p, a, s = int(m["n_selected"]), int(m["n_features"]), m[f"{key}_all"], m[key]
@@ -724,6 +884,16 @@ def _why(spec, r: dict) -> dict:
     if spec.task in ("clustering", "anomaly", "reduction"):
         ctx.append(f"이번 데이터: {r.get('n_rows') or 0:,}행, 피처 {len(spec.features)}개 (원-핫 후 {r.get('n_encoded', '?')}열), "
                    f"{TASK_LABEL[spec.task]} — 타겟 없이 전체 행 사용")
+    elif spec.task == "survival":
+        m = r.get("metrics") or {}
+        ctx.append(f"이번 데이터: {int(m.get('n', 0)):,}행 (사건 {int(m.get('n_events', 0)):,}건), "
+                   + (f"그룹 열 `{spec.features[0]}`" if spec.algo["id"] == "kaplan_meier" and spec.features else
+                      "전체 곡선" if spec.algo["id"] == "kaplan_meier" else f"설명 변수 {len(spec.features)}개")
+                   + " — 데이터를 나누지 않고 전체 행 사용")
+    elif spec.task == "forecast":
+        p = (r.get("forecast") or {}).get("period", 1)
+        ctx.append(f"이번 데이터: {n:,}시점 (학습 {r.get('n_train', 0):,} / 검증 마지막 {r.get('n_test', 0):,})"
+                   + (f", 계절 주기 {p}" if p > 1 else ", 계절성 없음"))
     elif spec.task != "test":
         ctx.append(f"이번 데이터: {n:,}행, 피처 {len(spec.features)}개, {TASK_LABEL[spec.task]} 문제")
     return {"how": g.get("how", spec.algo.get("description", "")), "strengths": g.get("strengths", []),
@@ -748,6 +918,10 @@ def explain(spec, result: dict, tuning: dict | None = None) -> dict:
         points, issues, tries = _reduction_points(a, result, spec.hyperparams)
     elif spec.algo.get("template") == "select":
         points, issues, tries = _select_points(a, spec.task, result, spec.hyperparams)
+    elif spec.task == "forecast":
+        points, issues, tries = _forecast_points(a, result, spec.hyperparams)
+    elif spec.task == "survival":
+        points, issues, tries = _survival_points(a, result, spec.hyperparams)
     else:
         points, issues, tries = _ml_points(a, spec.task, result, spec.hyperparams)
     cp, ci, _ = _cv_points(spec.task, result)

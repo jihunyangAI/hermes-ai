@@ -1,0 +1,80 @@
+{% set m = algo.id %}
+{% include "r/_header.j2" %}
+library(survival)
+CONF <- {{ hp.conf_level }}  # 신뢰수준
+
+{% include "r/_load.j2" %}
+EVENT <- {{ group|r }}  # 사건 여부 열 ({{ "값이 1(참)이면 사건" if event_numeric else "값이 " ~ event_value ~ "이면 사건" }}, 아니면 중도절단)
+{% if m == "cox" %}
+NUM_FEATURES <- {{ num_features|r if num_features else "character(0)" }}  # 수치형으로 다룰 피처 (나머지는 범주형 → 첫 수준이 기준)
+{% endif %}
+
+# 값 → 문자 (Python과 같은 표기: 참/거짓은 True/False, 숫자는 지수 표기 없이)
+as_label <- function(x) {
+  if (is.logical(x)) return(ifelse(x, "True", "False"))
+  if (is.numeric(x)) return(vapply(x, function(v) format(v, scientific = FALSE, digits = 15), ""))
+  as.character(x)
+}
+
+# 2. 생존 데이터: 사건까지(또는 관찰 끝까지)의 시간 + 사건 여부. 사용 변수 중 하나라도 비어 있는 행은 제외
+d <- df[complete.cases(df[c(TARGET, EVENT, FEATURES)]), c(TARGET, EVENT, FEATURES), drop = FALSE]
+time <- as.numeric(d[[TARGET]])
+{% if event_numeric %}
+event <- as.integer(as.character(d[[EVENT]]) %in% c("1", "TRUE", "True", "true"))  # 0/1 또는 참/거짓
+{% else %}
+event <- as.integer(as_label(d[[EVENT]]) == {{ event_value|r }})
+{% endif %}
+cat("분석 행", nrow(d), "개 · 사건", sum(event), "건 · 중도절단", sum(event == 0), "건\n")
+
+{% if m == "kaplan_meier" %}
+# 3. 카플란-마이어 곡선{{ " — `" ~ features[0] ~ "` 그룹별" if features else " (전체)" }} (로그 변환 신뢰구간, Greenwood 분산)
+cat("[진행 30%] 생존곡선 계산\n"); flush.console()
+{% if features %}
+g <- as_label(d[[FEATURES[1]]])  # Python(pandas)과 같은 표기
+grp <- factor(g, levels = sort(unique(g), method = "radix"))
+fit <- survfit(Surv(time, event) ~ grp, conf.int = CONF)
+tab <- summary(fit)$table
+print(tab[, c("records", "events", "median")])
+lr <- survdiff(Surv(time, event) ~ grp)  # 로그순위 검정
+lr_df <- sum(lr$exp > 0) - 1  # 기대 사건 수가 0인 그룹은 자유도에서 뺌 (print.survdiff와 같음)
+lr_p <- pchisq(lr$chisq, lr_df, lower.tail = FALSE)
+cat(sprintf("로그순위 검정: 카이제곱 %.4f (자유도 %d), p = %.4g\n", lr$chisq, lr_df, lr_p))
+q <- quantile(fit, 0.5, conf.int = TRUE)
+group_rows <- lapply(seq_along(levels(grp)), function(i) list(name = levels(grp)[i], n = unname(tab[i, "records"]), events = unname(tab[i, "events"]),
+                                                             median = unname(q$quantile[i, 1]), median_lo = unname(q$lower[i, 1]), median_hi = unname(q$upper[i, 1])))
+{% else %}
+fit <- survfit(Surv(time, event) ~ 1, conf.int = CONF)
+print(fit)
+q <- quantile(fit, 0.5, conf.int = TRUE)
+group_rows <- list(list(name = "전체", n = nrow(d), events = sum(event), median = unname(q$quantile[1]), median_lo = unname(q$lower[1]), median_hi = unname(q$upper[1])))
+{% endif %}
+overall <- quantile(survfit(Surv(time, event) ~ 1), 0.5, conf.int = FALSE)
+result_metrics <- list(n = nrow(d), n_events = sum(event))
+if (!is.na(overall[1])) result_metrics$median_survival <- unname(overall[1])
+{% if features %}
+result_metrics$logrank_chi2 <- lr$chisq
+result_metrics$p_value <- lr_p
+{% endif %}
+plot(fit, conf.int = TRUE, col = seq_along(group_rows), xlab = TARGET, ylab = "생존 확률", main = "카플란-마이어 생존곡선")
+{% else %}
+# 3. 범주형 피처는 factor로 (수준을 문자 코드 순으로 정렬해 첫 수준이 기준 -- Python과 같음)
+for (col in FEATURES) {
+  if (col %in% NUM_FEATURES) d[[col]] <- if (is.character(d[[col]])) as.numeric(d[[col]] %in% c("TRUE", "True", "true")) else as.numeric(d[[col]])  # 참/거짓 → 1/0
+  else d[[col]] <- factor(as_label(d[[col]]), levels = sort(unique(as_label(d[[col]])), method = "radix"))
+}
+cat("[진행 30%] Cox 비례위험 회귀 (Efron 동점 처리)\n"); flush.console()
+formula <- reformulate(paste0("`", gsub("`", "\\`", FEATURES, fixed = TRUE), "`"), response = quote(Surv(.time, .event)))
+d$.time <- time; d$.event <- event
+fit <- coxph(formula, data = d, ties = "efron")
+print(summary(fit, conf.int = CONF))
+est <- coef(fit); se <- sqrt(diag(vcov(fit)))
+zq <- qnorm(0.5 + CONF / 2)
+coef_table <- data.frame(term = gsub("`", "", names(est)), coef = est, std_err = se, p_value = 2 * pnorm(-abs(est / se)),
+                         ci_low = est - zq * se, ci_high = est + zq * se, row.names = NULL)
+lt <- summary(fit)$logtest  # 우도비 검정: 모든 계수 = 0 대비
+result_metrics <- list(n = fit$n, n_events = fit$nevent, concordance = unname(fit$concordance["concordance"]),
+                       lr_chi2 = unname(lt["test"]), lr_p_value = unname(lt["pvalue"]), aic = AIC(fit))
+print(round(unlist(result_metrics), 4))
+# 비례위험 가정 확인 (Schoenfeld 잔차): p < 0.05인 변수는 효과가 시간에 따라 변할 수 있음
+print(tryCatch(cox.zph(fit), error = function(e) conditionMessage(e)))
+{% endif %}

@@ -1,0 +1,279 @@
+{% set m = algo.id %}
+{% set seasonal = hp.period > 1 %}
+{% include "python/_header.j2" %}
+import json
+import os
+import sys
+import warnings
+
+import numpy as np
+import pandas as pd
+import statsmodels
+from scipy import stats
+from statsmodels.stats.diagnostic import acorr_ljungbox
+from statsmodels.tsa.stattools import acf
+{% if m == "arima" %}
+from statsmodels.tsa.arima.model import ARIMA
+{% else %}
+from scipy import optimize
+{% endif %}
+
+warnings.filterwarnings("ignore", module="statsmodels")  # 수렴·빈도 안내 경고는 로그를 어지럽혀 숨김
+PERIOD = {{ hp.period }}  # 계절 주기 ({{ "계절성 없음" if not seasonal else "한 주기 = " ~ hp.period ~ "시점" }})
+N_TEST = {{ hp.n_test }}  # 검증 구간: 마지막 {{ hp.n_test }}시점 (전체의 약 {{ (test_size * 100)|round|int }}%)
+HORIZON = {{ hp.horizon }}  # 미래 예측 시점 수
+LOG = {{ hp.log|py }}  # 로그 변환
+{% if m == "arima" %}
+ORDER = ({{ hp.p }}, {{ hp.d }}, {{ hp.q }})  # (p, d, q)
+SEASONAL_ORDER = ({{ hp.P if seasonal else 0 }}, {{ hp.D if seasonal else 0 }}, {{ hp.Q if seasonal else 0 }})  # (P, D, Q)
+AUTO = {{ hp.auto|py }}  # 차수 자동 탐색 (AIC)
+{% else %}
+TREND = {{ hp.trend|py }}  # 추세 포함
+{% endif %}
+
+{% include "python/_load.j2" %}
+TIME = {{ group|py }}  # 시간 열 (없으면 행 순서)
+
+# 2. 시계열 준비: 앞뒤의 빈 값은 자르고, 중간의 빈 값은 앞뒤 값을 직선으로 이어 채움
+y = df[TARGET].astype(float).to_numpy()
+ok = np.flatnonzero(~np.isnan(y))
+y = y[ok[0]:ok[-1] + 1]
+times = df[TIME].iloc[ok[0]:ok[-1] + 1].reset_index(drop=True) if TIME else None
+if np.isnan(y).any():
+    print(f"중간의 빈 값 {int(np.isnan(y).sum())}개를 직선 보간으로 채웠습니다")
+    y = pd.Series(y).interpolate(method="linear").to_numpy()
+z = np.log(y) if LOG else y  # 모형은 z(로그 또는 원래 값)에 맞추고, 예측은 원래 단위로 되돌림
+n = len(z)
+n_train = n - N_TEST
+print(f"시계열 {n}시점 → 학습 {n_train} / 검증(마지막) {N_TEST}")
+
+{% if m == "arima" %}
+
+# 3. ARIMA 적합 함수 (최대우도, 칼만 필터)
+def fit(series, order, sorder):
+    return ARIMA(series, order=order, seasonal_order=sorder + (PERIOD if any(sorder) else 0,),
+                 trend="c" if order[1] + sorder[1] == 0 else "n").fit(method_kwargs={"maxiter": 1000})
+
+
+def param_names(res):
+    """statsmodels 이름 → R arima 이름 (ar.L1 → ar1, ma.S.L12 → sma1, const → intercept)."""
+    out = []
+    for k in res.model.param_names:
+        if k == "const":
+            out.append("intercept")
+        elif k.startswith(("ar.S.L", "ma.S.L")):
+            out.append(("s" + k[:2]) + str(int(k.split("L")[1]) // PERIOD))
+        elif k.startswith(("ar.L", "ma.L")):
+            out.append(k[:2] + k.split("L")[1])
+        else:
+            out.append(k)
+    return out
+
+
+print("[진행 20%] 모형 적합", flush=True)
+if AUTO:
+    # 학습 구간에서 p·q(0~2){{ ", 계절 P·Q(0~1)" if seasonal else "" }} 조합을 모두 맞춰 AIC가 가장 작은 차수를 고름 (차분 d·D는 고정)
+    best = None
+    for p in range(3):
+        for q in range(3):
+            for P in (range(2) if PERIOD > 1 else [0]):
+                for Q in (range(2) if PERIOD > 1 else [0]):
+                    o, so = (p, ORDER[1], q), (P, SEASONAL_ORDER[1], Q)
+                    try:
+                        aic = fit(z[:n_train], o, so).aic
+                    except Exception:  # noqa: BLE001 -- 추정이 안 되는 조합은 건너뜀
+                        continue
+                    print(f"  ARIMA{o}{so if PERIOD > 1 else ''}  AIC {aic:.3f}")
+                    if np.isfinite(aic) and (best is None or aic < best[0] - 1e-6):
+                        best = (aic, o, so)
+    if best is None:
+        raise SystemExit("어떤 차수 조합도 추정되지 않았습니다. 차분(d·D)이나 계절 주기 설정을 바꿔 보세요.")
+    ORDER, SEASONAL_ORDER = best[1], best[2]
+    print(f"AIC가 가장 작은 차수: ARIMA{ORDER}{SEASONAL_ORDER if PERIOD > 1 else ''} (AIC {best[0]:.3f})")
+
+model = fit(z[:n_train], ORDER, SEASONAL_ORDER)
+print(model.summary())
+fc = model.get_forecast(N_TEST)
+pred_z, se_z = np.asarray(fc.predicted_mean), np.asarray(fc.se_mean)
+skip = ORDER[1] + SEASONAL_ORDER[1] * PERIOD  # 차분 때문에 첫 시점들의 잔차는 의미가 없어 뺌
+resid = np.asarray(model.resid)[skip:]
+fitdf = ORDER[0] + ORDER[2] + SEASONAL_ORDER[0] + SEASONAL_ORDER[2]
+{% else %}
+
+# 3. 홀트-윈터스 적합 (R HoltWinters와 같은 식을 그대로 구현: 시작값은 처음 구간으로 정하고, α·β·γ는 한 시점 앞 예측 오차 제곱합 최소)
+def start_values(series):
+    """시작 시점과 초기 수준·추세·계절값."""
+{% if seasonal %}
+    # 처음 두 주기를 이동평균으로 분해(R decompose) → 추세에 직선을 맞춰 수준·추세, 계절 평균을 계절값으로
+    w = series[:2 * PERIOD]
+    kernel = np.r_[0.5, np.ones(PERIOD - 1), 0.5] / PERIOD if PERIOD % 2 == 0 else np.ones(PERIOD) / PERIOD
+    ma = np.convolve(w, kernel, mode="valid")
+    trend = np.full(len(w), np.nan)
+    trend[PERIOD // 2:PERIOD // 2 + len(ma)] = ma
+    figure = np.array([np.nanmean((w - trend)[i::PERIOD]) for i in range(PERIOD)])
+    figure -= figure.mean()
+    dat = trend[~np.isnan(trend)]
+    slope, intercept = np.polyfit(np.arange(1, len(dat) + 1), dat, 1)
+    return PERIOD, intercept, slope, figure
+{% else %}
+    if TREND:
+        return 2, series[1], series[1] - series[0], None
+    return 1, series[0], None, None
+{% endif %}
+
+
+def run(series, start, level, slope, season, a, b, g):
+    """한 시점씩 앞으로 가며 예측하고 상태(수준·추세·계절)를 갱신 (R HoltWinters와 같은 식)."""
+    L, B, S = level, slope if TREND else 0.0, list(season) if season is not None else None
+    fitted = np.empty(len(series) - start)
+    for t in range(start, len(series)):
+        s = S[-PERIOD] if S is not None else 0.0  # 한 주기 전 같은 위치의 계절값
+        fitted[t - start] = L + B + s  # 한 시점 앞 예측
+        L_new = a * (series[t] - s) + (1 - a) * (L + B)
+        if TREND:
+            B = b * (L_new - L) + (1 - b) * B
+        if S is not None:
+            S.append(g * (series[t] - L_new) + (1 - g) * s)
+        L = L_new
+    return fitted, L, B, (S[-PERIOD:] if S is not None else None)
+
+
+def fit(series):
+    """α·β·γ를 0~1 범위에서 한 시점 앞 예측 오차 제곱합이 가장 작게 고름 (R과 같음: 계수가 여럿이면 L-BFGS-B, 시작점 0.3·0.1·0.1)."""
+    start, level, slope, season = start_values(series)
+    names = ["alpha"] + (["beta"] if TREND else []) + ({{ '["gamma"]' if seasonal else "[]" }})
+    x0 = {"alpha": 0.3, "beta": 0.1, "gamma": 0.1}
+
+    def sse(v):
+        p = dict(zip(names, v))
+        fitted, *_ = run(series, start, level, slope, season, p["alpha"], p.get("beta", 0.0), p.get("gamma", 0.0))
+        return float(np.sum((series[start:] - fitted) ** 2))
+
+    if len(names) == 1:  # α 하나뿐이면 R처럼 구간 탐색(Brent)으로
+        opt = optimize.minimize_scalar(lambda a: sse([a]), bounds=(0, 1), method="bounded", options={"xatol": 1e-8})
+        x = [opt.x]
+    else:
+        opt = optimize.minimize(sse, [x0[k] for k in names], method="L-BFGS-B", bounds=[(0, 1)] * len(names))
+        x = opt.x
+    prm = {"alpha": 0.0, "beta": 0.0, "gamma": 0.0} | dict(zip(names, map(float, x)))
+    fitted, L, B, S = run(series, start, level, slope, season, prm["alpha"], prm["beta"], prm["gamma"])
+    return {"resid": series[start:] - fitted, "level": L, "trend": B, "season": S, "sse": opt.fun}, prm
+
+
+def forecast(res, h):
+    """h시점 앞 예측 = 마지막 수준 + h × 추세 + 같은 계절 위치의 마지막 계절값 (R predict.HoltWinters와 같은 식)."""
+    k = np.arange(1, h + 1)
+    out = res["level"] + k * res["trend"]
+{% if seasonal %}
+    out = out + np.asarray(res["season"])[(k - 1) % PERIOD]
+{% endif %}
+    return np.asarray(out, dtype=float)
+
+
+def interval_se(res, prm, h):
+    """예측 구간의 표준오차 (R predict.HoltWinters와 같은 식)."""
+    var = np.var(res["resid"], ddof=1)
+    psi = lambda j: prm["alpha"] * (1 + j * prm["beta"]) + (j % max(PERIOD, 1) == 0) * prm["gamma"] * (1 - prm["alpha"])  # noqa: E731
+    return np.sqrt(var * np.array([1 + sum(psi(j) ** 2 for j in range(1, k)) for k in range(1, h + 1)]))
+
+
+print("[진행 20%] 모형 적합", flush=True)
+model, prm = fit(z[:n_train])
+print("평활 계수: " + ", ".join(f"{k} = {v:.4f}" for k, v in prm.items() if k == "alpha" or (k == "beta" and TREND) or (k == "gamma" and PERIOD > 1)))
+pred_z, se_z = forecast(model, N_TEST), interval_se(model, prm, N_TEST)
+resid = model["resid"]
+fitdf = 0
+{% endif %}
+
+# 4. 검증: 마지막 {{ hp.n_test }}시점을 예측해 실제 값과 비교 (원래 단위)
+print("[진행 60%] 검증 구간 예측", flush=True)
+Z = stats.norm.ppf(0.975)  # 95% 예측 구간
+back = np.exp if LOG else (lambda v: v)
+pred, lo, hi = back(pred_z), back(pred_z - Z * se_z), back(pred_z + Z * se_z)
+truth = y[n_train:]
+err = truth - pred
+# 비교 기준: 단순 예측 ({{ "한 주기 전 같은 시점 값" if seasonal else "마지막 값" }}을 그대로 씀)
+naive = np.array([y[n_train - PERIOD + (h % PERIOD)] for h in range(N_TEST)]) if PERIOD > 1 else np.full(N_TEST, y[n_train - 1])
+result_metrics = {"rmse": float(np.sqrt(np.mean(err ** 2))), "mae": float(np.mean(np.abs(err)))}
+if (truth > 0).all():
+    result_metrics["mape"] = float(np.mean(np.abs(err) / truth))
+result_metrics["naive_rmse"] = float(np.sqrt(np.mean((truth - naive) ** 2)))
+if result_metrics["naive_rmse"] > 0:
+    result_metrics["skill"] = 1 - result_metrics["rmse"] / result_metrics["naive_rmse"]
+{% if m == "arima" %}
+result_metrics["aic"] = float(model.aic)
+{% endif %}
+# 잔차 자기상관 검정 (Ljung-Box): p > 0.05면 잔차에 남은 패턴이 없다고 봄
+LAG = max(1, min(2 * PERIOD if PERIOD > 1 else 10, len(resid) // 5))
+if LAG > fitdf:
+    result_metrics["ljung_box_p"] = float(acorr_ljungbox(resid, lags=[LAG], model_df=fitdf)["lb_pvalue"].iloc[0])
+print(pd.Series(result_metrics).round(4).to_string())
+
+# 5. 전체 데이터로 다시 학습해 미래 {{ hp.horizon }}시점 예측
+print("[진행 80%] 전체 데이터로 미래 예측", flush=True)
+{% if m == "arima" %}
+final = fit(z, ORDER, SEASONAL_ORDER)
+ffc = final.get_forecast(HORIZON)
+fz, fse = np.asarray(ffc.predicted_mean), np.asarray(ffc.se_mean)
+terms = param_names(final)
+ci = np.asarray(final.conf_int())
+coefficients = [{"term": t, "coef": float(c), "std_err": float(s), "p_value": float(p), "ci_low": float(a), "ci_high": float(b)}
+                for t, c, s, p, (a, b) in zip(terms, final.params, final.bse, final.pvalues, ci) if t != "sigma2"]
+{% else %}
+final, fprm = fit(z)
+fz, fse = forecast(final, HORIZON), interval_se(final, fprm, HORIZON)
+coefficients = [{"term": k, "coef": v, "std_err": None, "p_value": None, "ci_low": None, "ci_high": None}
+                for k, v in fprm.items() if k == "alpha" or (k == "beta" and TREND) or (k == "gamma" and PERIOD > 1)]
+{% endif %}
+future, future_lo, future_hi = back(fz), back(fz - Z * fse), back(fz + Z * fse)
+print(pd.DataFrame({"예측": future, "하한(95%)": future_lo, "상한(95%)": future_hi}).round(4).head(24).to_string())
+
+
+# 6. 그래프용 시간 축: 날짜로 읽히면 날짜, 숫자면 숫자, 아니면 순번 (미래 시점은 간격을 이어 붙임)
+def time_axis():
+    steps = np.arange(1, HORIZON + 1)
+    if times is None:
+        return list(range(1, n + 1)), [n + int(s) for s in steps]
+    if pd.api.types.is_numeric_dtype(times):
+        t = times.astype(float).to_numpy()
+        step = float(np.median(np.diff(t))) if n > 1 else 1.0
+        fut = [float(t[-1] + step * s) for s in steps]
+        if all(float(v).is_integer() for v in list(t) + fut):  # 연도 등 정수 시간
+            return [int(v) for v in t], [int(v) for v in fut]
+        return [float(v) for v in t], fut
+    dt = pd.to_datetime(times.astype(str), errors="coerce", format="mixed")
+    if dt.isna().any():
+        return list(range(1, n + 1)), [n + int(s) for s in steps]
+    freq = pd.infer_freq(pd.DatetimeIndex(dt)) if n >= 3 else None
+    nxt = pd.date_range(dt.iloc[-1], periods=HORIZON + 1, freq=freq)[1:] if freq else dt.iloc[-1] + (dt.diff().median() * steps)
+    monthly = (dt.dt.day == 1).all() and dt.diff().median() >= pd.Timedelta(days=28)
+    fmt = "%Y-%m-%d %H:%M" if (dt.dt.hour + dt.dt.minute).any() else "%Y-%m" if monthly else "%Y-%m-%d"
+    return list(dt.dt.strftime(fmt)), list(pd.DatetimeIndex(nxt).strftime(fmt))
+
+
+x, x_future = time_axis()
+acf_vals = acf(resid, nlags=min(24 if PERIOD <= 12 else 2 * PERIOD, len(resid) - 1), fft=False)[1:]
+result = {
+    "task": "forecast",
+    "metrics": result_metrics,
+    "n_train": int(n_train),
+    "n_test": int(N_TEST),
+    "plots": {},
+    "coefficients": coefficients,
+    "forecast": {
+        "x": x, "y": [float(v) for v in y], "n_train": int(n_train), "period": PERIOD, "log": LOG,
+        "test_pred": pred.tolist(), "test_lo": lo.tolist(), "test_hi": hi.tolist(),
+        "x_future": x_future, "future": future.tolist(), "future_lo": future_lo.tolist(), "future_hi": future_hi.tolist(),
+        "resid_acf": [float(v) for v in acf_vals], "acf_bound": float(Z / np.sqrt(len(resid))),
+{% if m == "arima" %}
+        "order": list(ORDER), "seasonal_order": list(SEASONAL_ORDER),
+{% endif %}
+    },
+    "versions": {"python": sys.version.split()[0], "statsmodels": statsmodels.__version__, "pandas": pd.__version__},
+}
+print("[진행 95%] 결과 정리", flush=True)
+
+# 헤르메스 결과 저장 -- 헤르메스 앱에서 실행할 때만 동작합니다 (직접 실행 시 무시됨)
+if os.environ.get("HERMES_RESULT"):
+    with open(os.environ["HERMES_RESULT"], "w", encoding="utf-8") as f:
+        json.dump(result, f, ensure_ascii=False, default=float)

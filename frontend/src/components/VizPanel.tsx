@@ -131,6 +131,8 @@ function ModelViz({ exp }: { exp: Experiment }) {
   const cards: React.ReactNode[] = []
 
   if (r.selection) cards.push(...selectionCards(exp))
+  if (r.forecast) cards.push(...forecastCards(exp))
+  if (r.survival) cards.push(...survivalCards(exp))
   if (pl.confusion_matrix) {
     const { labels, matrix } = pl.confusion_matrix
     cards.push(
@@ -207,14 +209,14 @@ function ModelViz({ exp }: { exp: Experiment }) {
       </div>,
     )
   }
-  if (r.coefficients?.length) {
+  if (!r.survival && r.coefficients?.length && r.coefficients.every((c) => c.ci_low != null && c.ci_high != null)) {
     const cs = r.coefficients.filter((c) => c.term !== 'const').slice(0, 25).reverse()
     cards.push(
       <div className="card" key="coef">
         <div className="card-head"><h3>계수와 95% 신뢰구간</h3></div>
         <Plot height={Math.max(200, 60 + cs.length * 24)} data={[{
           type: 'scatter', mode: 'markers', y: cs.map((c) => c.term), x: cs.map((c) => c.coef),
-          error_x: { type: 'data', symmetric: false, array: cs.map((c) => c.ci_high - c.coef), arrayminus: cs.map((c) => c.coef - c.ci_low), color: '#9aa0b4' },
+          error_x: { type: 'data', symmetric: false, array: cs.map((c) => c.ci_high! - c.coef), arrayminus: cs.map((c) => c.coef - c.ci_low!), color: '#9aa0b4' },
           marker: { size: 9, color: cs.map((c) => (c.p_value != null && c.p_value < 0.05 ? PALETTE[0] : '#b8bccb')) },
           hovertemplate: '%{y}<br>계수 %{x:.4g}<extra></extra>',
         }]} layout={{ margin: { l: 120, r: 16, t: 10, b: 36 }, xaxis: { zeroline: true, zerolinecolor: PALETTE[3] }, showlegend: false }} />
@@ -237,6 +239,105 @@ function ModelViz({ exp }: { exp: Experiment }) {
   }
   cards.push(...unsupervisedCards(exp))
   return <div className="viz-grid">{cards}</div>
+}
+
+// ---------------------------------------------------------------- 시계열 예측 그래프
+function forecastCards(exp: Experiment): React.ReactNode[] {
+  const f = exp.result!.forecast!
+  const nt = f.n_train
+  const xTest = f.x.slice(nt)
+  const band = (x: (string | number)[], lo: number[], hi: number[], color: string, name: string) => ({
+    type: 'scatter', mode: 'lines', x: [...x, ...[...x].reverse()], y: [...hi, ...[...lo].reverse()], fill: 'toself',
+    fillcolor: color, line: { width: 0 }, hoverinfo: 'skip', name, showlegend: true,
+  })
+  const acfLags = f.resid_acf.map((_, i) => i + 1)
+  return [
+    <div className="card wide" key="fc">
+      <div className="card-head"><h3>실제 값 · 검증 구간 예측 · 미래 예측 (95% 구간)</h3></div>
+      <Plot height={340} data={[
+        { type: 'scatter', mode: 'lines', x: f.x.slice(0, nt + 1), y: f.y.slice(0, nt + 1), name: '학습 구간', line: { color: '#5b6178', width: 1.6 } },
+        { type: 'scatter', mode: 'lines', x: xTest, y: f.y.slice(nt), name: '검증 구간 실제', line: { color: '#1b1f3b', width: 1.8 } },
+        band(xTest, f.test_lo, f.test_hi, 'rgba(232,163,61,0.18)', '검증 예측 구간'),
+        { type: 'scatter', mode: 'lines', x: xTest, y: f.test_pred, name: '검증 구간 예측', line: { color: PALETTE[1], width: 2.2, dash: 'dot' } },
+        band(f.x_future, f.future_lo, f.future_hi, 'rgba(61,90,254,0.14)', '미래 예측 구간'),
+        { type: 'scatter', mode: 'lines', x: f.x_future, y: f.future, name: '미래 예측', line: { color: PALETTE[0], width: 2.4 } },
+      ]} layout={{ legend: { orientation: 'h', y: 1.1 }, yaxis: { title: { text: exp.target } }, xaxis: { title: { text: exp.group_col ?? '시점' } }, hovermode: 'x unified' }} />
+      <p className="muted">
+        앞부분 {nt}시점으로 학습해 마지막 {f.y.length - nt}시점을 예측(주황 점선)하고 실제 값(검정)과 비교했습니다.
+        파란 선은 전체 데이터로 다시 학습한 미래 {f.future.length}시점 예측입니다{f.log ? ' (로그 변환 후 맞추고 원래 단위로 되돌림 → 구간이 위로 비대칭)' : ''}.
+      </p>
+    </div>,
+    <div className="card" key="acf">
+      <div className="card-head"><h3>잔차 자기상관 (ACF)</h3></div>
+      <Plot height={280} data={[
+        { type: 'bar', x: acfLags, y: f.resid_acf, marker: { color: f.resid_acf.map((v) => (Math.abs(v) > f.acf_bound ? PALETTE[3] : PALETTE[0])) }, hovertemplate: '시차 %{x}: %{y:.3f}<extra></extra>' },
+        { type: 'scatter', mode: 'lines', x: [0.5, acfLags.length + 0.5], y: [f.acf_bound, f.acf_bound], line: { dash: 'dash', color: '#9aa0b4' }, hoverinfo: 'skip' },
+        { type: 'scatter', mode: 'lines', x: [0.5, acfLags.length + 0.5], y: [-f.acf_bound, -f.acf_bound], line: { dash: 'dash', color: '#9aa0b4' }, hoverinfo: 'skip' },
+      ]} layout={{ showlegend: false, xaxis: { title: { text: '시차' } }, yaxis: { title: { text: '자기상관' } } }} />
+      <p className="muted">점선(±{fmt(f.acf_bound, 3)}) 밖의 빨간 막대 = 잔차에 남은 패턴{f.period > 1 ? ` (시차 ${f.period}의 배수는 계절 패턴)` : ''}. 막대가 대부분 점선 안이면 잘 맞춘 것입니다.</p>
+    </div>,
+  ]
+}
+
+// ---------------------------------------------------------------- 생존분석 그래프
+function survivalCards(exp: Experiment): React.ReactNode[] {
+  const r = exp.result!
+  const sv = r.survival!
+  const cox = !!r.coefficients?.length
+  // 카플란-마이어 곡선: 시점 0에서 1로 시작하는 계단, 신뢰구간은 같은 계단 모양의 띠
+  const traces = sv.groups.flatMap((g, i) => {
+    const color = cox ? ({ '위험 낮음': PALETTE[2], '위험 중간': PALETTE[1], '위험 높음': PALETTE[3] } as Record<string, string>)[g.name] ?? PALETTE[0] : PALETTE[i % PALETTE.length]
+    // 마지막 사건 뒤의 중도절단 구간도 관찰 끝(t_max)까지 평평하게 그림
+    const tail = g.t_max != null && g.t_max > (g.times[g.times.length - 1] ?? 0)
+    const last = <T,>(a: T[], first: T) => (a.length ? a[a.length - 1] : first)
+    const x = [0, ...g.times, ...(tail ? [g.t_max!] : [])]
+    const lo = [1, ...g.lower, ...(tail ? [last(g.lower, 1 as number | null)] : [])], hi = [1, ...g.upper, ...(tail ? [last(g.upper, 1 as number | null)] : [])]
+    const sy = [1, ...g.surv, ...(tail ? [last(g.surv, 1)] : [])]
+    const name = sv.groups.length > 1 ? g.name : '전체'
+    return [
+      { type: 'scatter', mode: 'lines', x, y: hi, line: { width: 0, shape: 'hv', color }, hoverinfo: 'skip', showlegend: false, legendgroup: name, connectgaps: false },
+      { type: 'scatter', mode: 'lines', x, y: lo, line: { width: 0, shape: 'hv', color }, fill: 'tonexty', fillcolor: color + '22', hoverinfo: 'skip', showlegend: false, legendgroup: name, connectgaps: false },
+      { type: 'scatter', mode: 'lines', x, y: sy, name: `${name} (${g.n}명·사건 ${g.events})`, legendgroup: name, line: { shape: 'hv', width: 2.2, color },
+        hovertemplate: `${name}<br>${sv.time_label} %{x}<br>생존 확률 %{y:.3f}<extra></extra>` },
+    ]
+  })
+  const lr = sv.logrank
+  const cl = `${Math.round(Number(exp.hyperparams?.conf_level ?? 0.95) * 100)}%`
+  const cards: React.ReactNode[] = [
+    <div className="card wide" key="km">
+      <div className="card-head"><h3>{cox ? '위험 점수 그룹별 생존곡선 (카플란-마이어)' : `카플란-마이어 생존곡선${sv.group_label ? ` · ${sv.group_label}별` : ''}`}{lr ? ` · 로그순위 p = ${fmt(lr.p_value)}` : ''}</h3></div>
+      <Plot height={340} data={traces} layout={{
+        legend: { orientation: 'h', y: 1.1 }, xaxis: { title: { text: sv.time_label }, rangemode: 'tozero' },
+        yaxis: { title: { text: '생존 확률 (사건이 아직 없을 확률)' }, range: [0, 1.02] },
+        shapes: [{ type: 'line', xref: 'paper', x0: 0, x1: 1, y0: 0.5, y1: 0.5, line: { dash: 'dot', color: '#9aa0b4', width: 1 } }],
+      }} />
+      <p className="muted">
+        {cox ? 'Cox 모형의 위험 점수로 행을 1/3씩 나눠 그린 곡선입니다. 세 곡선이 잘 벌어질수록 모형이 위험을 잘 구분합니다. '
+          : '계단이 내려갈 때마다 사건이 일어난 것입니다. '}
+        띠 = {cl} 신뢰구간, 점선 = 생존 확률 0.5 (곡선이 점선을 지나는 시점이 중앙 생존시간).
+        {sv.groups.map((g) => ` ${sv.groups.length > 1 ? g.name : '전체'} 중앙값 ${g.median == null ? '도달 안 함' : fmt(g.median)}.`).join('')}
+      </p>
+    </div>,
+  ]
+  const cs = (r.coefficients ?? []).filter((c) => c.hazard_ratio != null).slice(0, 25).reverse()
+  if (cs.length) {
+    cards.push(
+      <div className="card" key="hr">
+        <div className="card-head"><h3>위험비와 {cl} 신뢰구간</h3></div>
+        <Plot height={Math.max(200, 60 + cs.length * 26)} data={[{
+          type: 'scatter', mode: 'markers', y: cs.map((c) => c.term), x: cs.map((c) => c.hazard_ratio),
+          error_x: { type: 'data', symmetric: false, array: cs.map((c) => c.hr_high! - c.hazard_ratio!), arrayminus: cs.map((c) => c.hazard_ratio! - c.hr_low!), color: '#9aa0b4' },
+          marker: { size: 9, color: cs.map((c) => (c.p_value != null && c.p_value < 0.05 ? PALETTE[0] : '#b8bccb')) },
+          hovertemplate: '%{y}<br>위험비 %{x:.3f}<extra></extra>',
+        }]} layout={{
+          margin: { l: 130, r: 16, t: 10, b: 40 }, xaxis: { type: 'log', title: { text: '위험비 (로그 축)' } }, showlegend: false,
+          shapes: [{ type: 'line', yref: 'paper', y0: 0, y1: 1, x0: 1, x1: 1, line: { color: PALETTE[3], dash: 'dash', width: 1 } }],
+        }} />
+        <p className="muted">빨간 점선(1)보다 오른쪽 = 사건 위험을 높임, 왼쪽 = 낮춤. 파란 점 = p &lt; 0.05. 수치형은 1단위, 범주형은 기준 범주 대비입니다.</p>
+      </div>,
+    )
+  }
+  return cards
 }
 
 // ---------------------------------------------------------------- 특성 선택 그래프
@@ -528,7 +629,7 @@ function CompareViz({ history, target, task: curTask, algoName, onPick, current 
   if (rows.length === 0) return <Empty text={unsup ? `${TASK_LABEL[curTask]} 실험이 쌓이면 여기서 비교합니다.` : '같은 타겟으로 성공한 실험이 쌓이면 여기서 비교합니다.'} />
   const task = rows[rows.length - 1].task
   const UNSCALED = ['rmse', 'mae', 'calinski_harabasz', 'inertia', 'bic', 'n_clusters', 'n_anomalies', 'kl_divergence', 'components_for_80', 'n_components',
-    'mean_abs_kurtosis', 'rmse_all', 'n_selected', 'n_features'] // 0~1 막대와 함께 그리기 어려운 지표
+    'mean_abs_kurtosis', 'rmse_all', 'n_selected', 'n_features', 'naive_rmse', 'aic', 'n', 'n_events', 'median_survival', 'logrank_chi2', 'lr_chi2'] // 0~1 막대와 함께 그리기 어려운 지표
   const metricKeys = [...new Set(rows.flatMap((h) => Object.keys(h.metrics ?? {})))].filter((k) => task !== 'test' || k === 'p_value')
   const primary = PRIMARY_METRIC[task]
   // 같은 알고리즘을 여러 번 돌려도 구분되도록 번호와 실행 날짜를 함께 표시

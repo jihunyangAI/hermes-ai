@@ -15,7 +15,10 @@ LABEL = {"accuracy": "정확도", "f1_macro": "F1 (macro)", "roc_auc": "ROC AUC"
          "fit_p_value": "요인 수 적합도 p", "kl_divergence": "KL 발산", "trustworthiness": "이웃 보존도",
          "ref_silhouette": "정답 분리도 (실루엣)", "n_components": "차원 수", "mean_abs_kurtosis": "평균 |첨도| (비정규성)",
          "relative_error": "재구성 오차 비율", "sparsity": "희소성", "accuracy_all": "정확도 (전체 피처)", "f1_macro_all": "F1 (전체 피처)",
-         "r2_all": "R² (전체 피처)", "rmse_all": "RMSE (전체 피처)", "n_selected": "고른 피처 수", "n_features": "전체 피처 수"}
+         "r2_all": "R² (전체 피처)", "rmse_all": "RMSE (전체 피처)", "n_selected": "고른 피처 수", "n_features": "전체 피처 수",
+         "mape": "MAPE (평균 백분율 오차)", "naive_rmse": "RMSE (단순 예측)", "skill": "단순 예측 대비 개선", "aic": "AIC",
+         "ljung_box_p": "잔차 자기상관 p (Ljung-Box)", "n": "분석 행 수", "n_events": "사건 수", "median_survival": "중앙 생존시간",
+         "logrank_chi2": "로그순위 카이제곱", "concordance": "일치도 (C-index)", "lr_chi2": "우도비 카이제곱", "lr_p_value": "우도비 검정 p"}
 
 
 def _num(v) -> float | None:
@@ -129,6 +132,21 @@ def selection_agreement(py: dict | None, r: dict | None) -> dict | None:
             "only_python": sorted(ps - rs), "only_r": sorted(rs - ps)}
 
 
+def forecast_agreement(py: dict | None, r: dict | None) -> dict | None:
+    """시계열: 두 언어의 검증 구간·미래 예측값이 얼마나 같은지(최대 상대 차이)와 고른 차수가 같은지."""
+    if not py or not r:
+        return None
+    gap = 0.0
+    for k in ("test_pred", "future"):
+        a, b = py.get(k) or [], r.get(k) or []
+        if len(a) != len(b):
+            return {"forecast_rel_diff": None, "same_order": False}
+        scale = max([abs(v) for v in a] + [1e-12])
+        gap = max([gap] + [abs(x - y) / max(abs(x), abs(y), 1e-3 * scale) for x, y in zip(a, b)])
+    same = py.get("order") == r.get("order") and py.get("seasonal_order") == r.get("seasonal_order")
+    return {"forecast_rel_diff": round(gap, 10), "same_order": same}
+
+
 def compare(algo: dict, py: dict, r: dict, same_split: bool, labels: dict | None = None) -> dict:
     metrics = [_row(k, LABEL.get(k, k), py["metrics"].get(k), r.get("metrics", {}).get(k))
                for k in dict.fromkeys([*py["metrics"], *r.get("metrics", {})])]
@@ -158,6 +176,13 @@ def compare(algo: dict, py: dict, r: dict, same_split: bool, labels: dict | None
         if x["pair"] in r_post:
             extra.append(_row(f"tukey_{x['pair']}", f"Tukey p ({x['pair']})", x["p_adj"], r_post[x["pair"]]["p_adj"]))
 
+    r_grp = {g["name"]: g for g in ((r.get("survival") or {}).get("groups") or [])}
+    if algo["id"] == "kaplan_meier":  # 그룹별 중앙 생존시간과 신뢰구간
+        for g in (py.get("survival") or {}).get("groups") or []:
+            rg = r_grp.get(g["name"]) or {}
+            for k, lab in (("median", "중앙 생존시간"), ("median_lo", "하한"), ("median_hi", "상한")):
+                extra.append(_row(f"{k}_{g['name']}", f"{lab} ({g['name']})", g.get(k), rg.get(k)))
+
     cv = []
     if py.get("cv") and r.get("cv"):
         k = py["cv"]["folds"]
@@ -176,7 +201,8 @@ def compare(algo: dict, py: dict, r: dict, same_split: bool, labels: dict | None
         "coefficients": coefs,
         "n": {"python": [py.get("n_train"), n_py], "r": [r.get("n_train"), n_r]},
         "feature_importance": r.get("feature_importance") or [],
-        "agreement": (agr := selection_agreement(py.get("selection"), r.get("selection")) if algo["template"] == "select" else agreement(labels)),
+        "agreement": (agr := selection_agreement(py.get("selection"), r.get("selection")) if algo["template"] == "select"
+                      else forecast_agreement(py.get("forecast"), r.get("forecast")) if algo["template"] == "timeseries" else agreement(labels)),
         "verdict": _verdict(algo, metrics + extra + cv, coefs, same_split, agr),
     }
 
@@ -191,6 +217,10 @@ def _verdict(algo: dict, metrics: list[dict], coefs: list[dict], same_split: boo
         # 같은 성능이라도 고른 피처나 점수가 다르면 완전 일치가 아님
         exact = exact and agr["selected_jaccard"] == 1 and agr["score_rel_diff"] < 1e-4
         near = near and agr["selected_jaccard"] >= 0.6
+    if algo["template"] == "timeseries" and agr:
+        fd = agr.get("forecast_rel_diff")
+        exact = exact and fd is not None and fd < 1e-6
+        near = (near or (fd is not None and fd < 1e-3)) and fd is not None and fd < 0.02 and agr["same_order"]
     if algo["id"] in ("pca", "factor_analysis", "ica", "nmf") and cc is not None and cc < 0.9999:
         exact = False  # 지표가 같아도 축 방향이 다르면(분산이 0에 가까운 축 등) 완전 일치로 보지 않는다
         near = near and cc >= 0.99
@@ -225,6 +255,16 @@ def _verdict(algo: dict, metrics: list[dict], coefs: list[dict], same_split: boo
                           + (" — 두 언어가 **같은 피처**를 골랐습니다." if j == 1 else
                              f" — Python만: {', '.join(agr['only_python']) or '없음'} / R만: {', '.join(agr['only_r']) or '없음'}.")
                           + (f" 피처 점수의 순위 상관 **{agr['rank_corr']:.3f}**." if agr.get("rank_corr") is not None else ""))
+    elif algo["template"] == "survival":
+        points.append("생존분석은 데이터를 나누지 않고 **두 언어 모두 같은 전체 행**(빈 값이 있는 행 제외)으로 실행했습니다. "
+                      "같은 데이터면 결과가 같아야 정상입니다.")
+    elif algo["template"] == "timeseries":
+        points.append("두 언어 모두 **같은 학습/검증 구간**(마지막 시점들을 검증으로)으로 맞추고, 전체 데이터로 다시 학습해 미래를 예측했습니다.")
+        if agr and agr.get("forecast_rel_diff") is not None:
+            fd = agr["forecast_rel_diff"]
+            points.append(f"예측값의 최대 상대 차이 **{fd:.2e}**"
+                          + (" — 두 언어의 예측이 사실상 같습니다." if fd < 1e-3 else " — 예측이 조금 다릅니다." if fd < 0.02 else " — 예측이 꽤 다릅니다.")
+                          + ("" if agr["same_order"] else " 자동 탐색이 고른 차수가 서로 다릅니다 (AIC가 비슷한 후보가 여럿)."))
     elif algo["input_mode"] == "unsupervised":
         points.append("비지도학습은 데이터를 나누지 않고 **두 언어 모두 같은 전체 행**으로 실행했습니다.")
         if agr and "neighbor_overlap" in agr:
@@ -286,6 +326,12 @@ def _verdict(algo: dict, metrics: list[dict], coefs: list[dict], same_split: boo
                 "lasso_select": "Lasso 선택은 두 언어가 같은 목적식을 풀지만(scikit-learn vs glmnet), 계수가 0 경계에 아주 가까운 피처는 해법의 허용 오차에 따라 포함 여부가 갈릴 수 있습니다.",
                 "permutation_select": "순열 중요도는 랜덤포레스트와 값 섞기의 난수가 언어마다 달라 점수가 다르게 나오는 게 정상입니다. "
                                       "상위 피처가 겹치는지(자카드)와 순위 상관으로 보세요.",
+                "arima": "ARIMA는 두 언어가 같은 최대우도(칼만 필터)를 풀지만 최적화 방법과 차분 구간의 초기값 처리(statsmodels: 확산 초기화, R: 차분한 계열의 우도)가 달라, "
+                         "계수·AIC가 소수 3~4자리에서 다를 수 있습니다. 예측값이 거의 같으면 같은 모형입니다.",
+                "kaplan_meier": "카플란-마이어는 계산식이 정해져 있어 두 언어가 같아야 합니다. 차이가 나면 사건 여부 값이나 그룹 수준의 해석을 확인하세요.",
+                "cox": "Cox 회귀는 두 언어가 같은 Efron 부분우도를 뉴턴법으로 풀어 보통 소수 여러 자리까지 같습니다. 수렴 기준이 달라 마지막 자리가 다를 수 있습니다.",
+                "holt_winters": "홀트-윈터스는 두 언어가 같은 시작값(R HoltWinters 방식)과 같은 목적식(한 시점 앞 오차 제곱합)을 쓰지만, "
+                                "같은 L-BFGS-B라도 수치 미분 간격 등 세부 설정이 달라(Python: scipy, R: optim) 평활 계수의 마지막 자리가 다를 수 있습니다.",
                 "lof": "LOF는 같은 정의라 보통 같지만, 거리가 같은 이웃(동점)이 많으면 k번째 이웃이 달라져 점수가 조금 달라질 수 있습니다.",
                 "knn": "KNN은 R(kknn)이 원-핫 변수까지 표준화하고 거리가 같은 이웃을 다르게 처리해, 범주형 피처가 있으면 이웃이 조금 달라집니다.",
             }.get(algo["id"], "구현 라이브러리가 달라 약간의 차이가 생길 수 있습니다."))

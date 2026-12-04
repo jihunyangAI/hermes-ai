@@ -319,3 +319,98 @@ df = pd.DataFrame({
 df["default"] = np.where(default, "연체", "정상")
 save(df, "credit_default.csv")
 print("4단계 예제 저장 완료")
+
+# ================================================================ 5단계: 시계열 예제
+rng5 = np.random.default_rng(505)
+if rscript:  # R datasets: AirPassengers·co2·Nile·UKgas·nottem·lynx (시간 열은 날짜·연도로 풀어 씀)
+    script = OUT / "_export_r.R"
+    script.write_text("""
+    ym <- function(x) { t <- time(x); sprintf("%d-%02d", as.integer(floor(t + 1e-6)), as.integer(round((t - floor(t + 1e-6)) * frequency(x))) + 1L) }
+    write.csv(data.frame(month = ym(AirPassengers), passengers = as.numeric(AirPassengers)), "air_passengers.csv", row.names = FALSE)
+    write.csv(data.frame(month = ym(co2), co2_ppm = as.numeric(co2)), "mauna_loa_co2.csv", row.names = FALSE)
+    write.csv(data.frame(year = as.integer(time(Nile)), flow = as.numeric(Nile)), "nile.csv", row.names = FALSE)
+    q <- time(UKgas); qs <- sprintf("%d-%02d-01", as.integer(floor(q + 1e-6)), as.integer(round((q - floor(q + 1e-6)) * 4)) * 3L + 1L)
+    write.csv(data.frame(quarter = qs, gas = as.numeric(UKgas)), "uk_gas.csv", row.names = FALSE)
+    write.csv(data.frame(month = ym(nottem), temp_f = as.numeric(nottem)), "nottingham_temp.csv", row.names = FALSE)
+    write.csv(data.frame(year = as.integer(time(lynx)), trapped = as.numeric(lynx)), "lynx.csv", row.names = FALSE)
+    """, encoding="utf-8")
+    try:
+        subprocess.run([rscript, script.name], cwd=OUT, check=True)
+    finally:
+        script.unlink()
+    for f in ("air_passengers.csv", "mauna_loa_co2.csv", "nile.csv", "uk_gas.csv", "nottingham_temp.csv", "lynx.csv"):
+        print(f, pd.read_csv(OUT / f).shape)
+
+# 매장 일별 매출: 2년치, 완만한 증가 + 요일 패턴(주말↑) + 연중 계절 + 잡음, 중간에 빈 날 몇 개
+days = pd.date_range("2023-01-01", "2024-12-31", freq="D")
+t = np.arange(len(days))
+weekday = np.array([0.85, 0.9, 0.92, 0.95, 1.1, 1.35, 1.25])[days.day_of_week]
+yearly = 1 + 0.12 * np.sin(2 * np.pi * (days.day_of_year - 80) / 365.25)
+sales = (520 + 0.25 * t) * weekday * yearly + rng5.normal(0, 25, len(days))
+df = pd.DataFrame({"date": days.strftime("%Y-%m-%d"), "sales": sales.round(0)})
+df.loc[rng5.choice(len(df), 6, replace=False), "sales"] = np.nan  # 기록이 빠진 날
+save(df, "store_sales.csv")
+
+# 건물 시간별 전력 사용량: 6주, 하루 주기(낮↑) + 평일/주말 차이 + 기온 영향
+hours = pd.date_range("2024-07-01", periods=24 * 42, freq="h")
+h = hours.hour.to_numpy()
+daily = 1 + 0.45 * np.exp(-((h - 14) ** 2) / 18) - 0.25 * ((h < 6) | (h > 22))
+weekend = np.where(hours.day_of_week >= 5, 0.8, 1.0)
+temp = 27 + 5 * np.sin(2 * np.pi * (h - 9) / 24) + rng5.normal(0, 1.2, len(hours)).cumsum() * 0.05
+load = 300 * daily * weekend + 6 * (temp - 27) + rng5.normal(0, 12, len(hours))
+save(pd.DataFrame({"hour": hours.strftime("%Y-%m-%d %H:%M"), "load_kw": load.round(1)}), "building_power.csv")
+print("5단계 예제 저장 완료")
+
+# ================================================================ 6단계: 생존분석 예제
+rng6 = np.random.default_rng(606)
+if rscript:  # R survival 패키지: lung(NCCTG 폐암), veteran(재향군인 폐암 임상시험), pbc(원발성 담즙성 간경화) — 사건 열은 0/1로 풀어 씀
+    script = OUT / "_export_r.R"
+    script.write_text("""
+    library(survival)
+    l <- lung; l$event <- as.integer(l$status == 2); l$sex <- ifelse(l$sex == 1, "male", "female")
+    write.csv(l[, c("time", "event", "age", "sex", "ph.ecog", "ph.karno", "pat.karno", "meal.cal", "wt.loss")], "lung.csv", row.names = FALSE, na = "")
+    v <- veteran; v$trt <- ifelse(v$trt == 1, "standard", "test"); v$prior <- ifelse(v$prior == 10, "yes", "no")
+    write.csv(data.frame(time = v$time, event = v$status, trt = v$trt, celltype = as.character(v$celltype), karno = v$karno,
+                         diagtime = v$diagtime, age = v$age, prior = v$prior), "veteran.csv", row.names = FALSE)
+    p <- pbc[!is.na(pbc$trt), ]
+    write.csv(data.frame(days = p$time, died = as.integer(p$status == 2), trt = ifelse(p$trt == 1, "D-penicillamine", "placebo"),
+                         age = round(p$age, 1), sex = ifelse(p$sex == "f", "female", "male"), ascites = p$ascites, edema = p$edema,
+                         bili = p$bili, albumin = p$albumin, protime = p$protime, stage = p$stage), "pbc.csv", row.names = FALSE, na = "")
+    """, encoding="utf-8")
+    try:
+        subprocess.run([rscript, script.name], cwd=OUT, check=True)
+    finally:
+        script.unlink()
+    for f in ("lung.csv", "veteran.csv", "pbc.csv"):
+        print(f, pd.read_csv(OUT / f).shape)
+
+# 구독 서비스 고객 이탈: 가입 후 이탈까지의 개월 수 (관찰 끝까지 유지한 고객 = 중도절단)
+n = 1500
+contract = rng6.choice(["월 단위", "1년 약정", "2년 약정"], n, p=[0.5, 0.3, 0.2])
+fee = rng6.normal(45, 15, n).clip(15, 110).round(1)
+calls = rng6.poisson(1.2, n)
+autopay = rng6.choice(["yes", "no"], n, p=[0.55, 0.45])
+plan = rng6.choice(["basic", "standard", "premium"], n, p=[0.4, 0.4, 0.2])
+age = rng6.integers(19, 75, n)
+lin = (np.select([contract == "월 단위", contract == "1년 약정"], [0.0, -1.1], -2.0) + 0.018 * (fee - 45) + 0.28 * calls
+       - 0.45 * (autopay == "yes") - 0.01 * (age - 40))
+t_churn = rng6.weibull(1.3, n) * 30 * np.exp(-lin / 1.3)  # 와이불 비례위험
+t_obs = rng6.uniform(1, 48, n)  # 가입 시점이 달라 관찰 기간이 다름 (최대 4년)
+tenure = np.minimum(t_churn, t_obs)
+df = pd.DataFrame({"tenure_months": np.ceil(tenure).astype(int), "status": np.where(t_churn <= t_obs, "이탈", "유지"),
+                   "contract": contract, "monthly_fee": fee, "support_calls": calls, "autopay": autopay, "plan": plan, "age": age})
+save(df, "customer_churn.csv")
+
+# 설비 고장: 가동 시간(시간)과 고장 여부(참/거짓), 점검 주기·온도·진동
+n = 800
+mtype = rng6.choice(["A", "B", "C"], n, p=[0.4, 0.35, 0.25])
+temp = rng6.normal(68, 6, n).round(1)
+vib = rng6.gamma(3, 0.6, n).round(2)
+maint = rng6.choice(["monthly", "quarterly"], n, p=[0.6, 0.4])
+lin = np.select([mtype == "B", mtype == "C"], [0.4, -0.3], 0.0) + 0.06 * (temp - 68) + 0.35 * (vib - 1.8) + 0.5 * (maint == "quarterly")
+t_fail = rng6.weibull(1.8, n) * 4000 * np.exp(-lin / 1.8)
+t_end = rng6.uniform(500, 6000, n)
+df = pd.DataFrame({"hours": np.round(np.minimum(t_fail, t_end)), "failed": t_fail <= t_end, "machine_type": mtype,
+                   "avg_temp": temp, "vibration": vib, "maintenance": maint})
+save(df, "machine_failure.csv")
+print("6단계 예제 저장 완료")

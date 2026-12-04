@@ -1,0 +1,45 @@
+id: kaplan_meier
+part: survival
+name: 카플란-마이어 생존곡선
+order: 1
+tasks: [survival]
+input_mode: survival
+description: 사건(사망·이탈·고장)이 일어나기까지의 시간으로 '시점별 아직 사건이 없을 확률'을 그립니다. 관찰이 끝날 때까지 사건이 없던 행(중도절단)도 버리지 않고 씁니다. 그룹을 고르면 그룹별 곡선과 로그순위 검정으로 차이를 봅니다.
+template: survival
+max_rows: 100000
+hyperparameters:
+  - key: conf_level
+    label: 신뢰수준
+    type: enum
+    options: ["0.9", "0.95", "0.99"]
+    default: "0.95"
+    help: 생존곡선과 중앙 생존시간의 신뢰구간 수준입니다.
+    map: { python: "Greenwood 분산 + 로그 변환", r: conf.int }
+references:
+  - { type: paper, title: "Kaplan & Meier (1958), Nonparametric estimation from incomplete observations. JASA" }
+  - { type: doc, title: "R survival 패키지 survfit·survdiff", url: "https://cran.r-project.org/package=survival" }
+  - { type: doc, title: "statsmodels SurvfuncRight", url: "https://www.statsmodels.org/stable/duration.html" }
+  - { type: book, title: "Kleinbaum & Klein, Survival Analysis: A Self-Learning Text (3판) — 2장" }
+guide:
+  how: 사건이 일어난 시점마다 '그 직전까지 남아 있던 수' 중 '사건이 난 수'의 비율만큼 생존확률을 깎아 계단 모양 곡선을 만듭니다. 중도절단된 행은 그 시점까지만 위험 집합에 들어갑니다. 그룹 간 차이는 로그순위 검정(시점마다 기대 사건 수와 실제 사건 수 비교)으로 봅니다.
+  strengths:
+  - 분포 가정 없이 생존확률을 그대로 보여 줍니다
+  - 중도절단(아직 사건이 없는 행)을 버리지 않아 편향이 적습니다
+  - 중앙 생존시간·특정 시점 생존율처럼 설명하기 쉬운 수치를 줍니다
+  good_when:
+  - 이탈·고장·사망까지의 시간을 그룹별로 비교할 때
+  - 회귀 모형 전에 데이터 모양을 먼저 볼 때
+  weaknesses:
+  - issue: 여러 변수의 영향을 동시에 보정하지 못합니다
+    fix: 같은 데이터로 Cox 비례위험 회귀를 실행하세요
+  - issue: 곡선 끝부분은 남은 행이 적어 신뢰구간이 매우 넓습니다
+    fix: 위험 집합이 충분한 구간까지만 해석하세요
+  - issue: 곡선이 서로 교차하면 로그순위 검정의 검정력이 떨어집니다
+    fix: 특정 시점의 생존율을 비교하거나 기간을 나눠 보세요
+  tries:
+  - 같은 데이터로 Cox 비례위험 회귀를 실행해 다른 변수를 보정한 위험비 확인
+  - 그룹 변수를 바꿔 가며 곡선이 가장 크게 갈리는 요인 찾기
+  params:
+    conf_level:
+      meaning: 신뢰구간 수준
+      options: { "0.9": 90% (좁은 구간), "0.95": 95% (표준), "0.99": 99% (넓은 구간) }

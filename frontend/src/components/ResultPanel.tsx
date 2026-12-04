@@ -75,7 +75,7 @@ export function ResultPanel(p: Props) {
         />
         {p.running && p.tab !== 'chat' && <RunProgress label={p.tuning ? '헤르메스가 하이퍼파라미터를 탐색하고 있습니다 (끝나면 최적값으로 실험을 실행합니다)' : '헤르메스가 실험 중입니다'} />}
         {!p.running && p.tab === 'summary' && <Summary exp={exp} onNotify={p.onNotify} onDataset={p.onDataset} onSelectFeatures={p.onSelectFeatures} />}
-        {!p.running && p.tab === 'summary' && exp && !p.stale && !isUnsupervised(exp.task) && !exp.result?.selection && <ModelPredict key={exp.id} exp={exp} running={p.running} onNotify={p.onNotify} />}
+        {!p.running && p.tab === 'summary' && exp && !p.stale && !isUnsupervised(exp.task) && exp.task !== 'forecast' && exp.task !== 'survival' && !exp.result?.selection && <ModelPredict key={exp.id} exp={exp} running={p.running} onNotify={p.onNotify} />}
         {!p.running && (p.tab === 'python' || p.tab === 'r') && (
           <CodeView lang={p.tab} code={code?.[p.tab] ?? null} expId={showPreview || (p.tab === 'r' && pyOnly) ? undefined : exp?.id} error={showPreview ? p.previewError : null} isPreview={showPreview} onNotify={p.onNotify} />
         )}
@@ -118,8 +118,8 @@ function Summary({ exp, onNotify, onDataset, onSelectFeatures }: { exp: Experime
             <div className="m-value">{fmt(v)}</div>
           </div>
         ))}
-        {r.n_train !== undefined && <div className="metric alt"><div className="m-label">학습 / 테스트</div><div className="m-value small">{r.n_train} / {r.n_test}</div></div>}
-        {r.n_rows !== undefined && <div className="metric alt"><div className="m-label">사용한 행 · 열</div><div className="m-value small">{r.n_rows.toLocaleString()} · {r.n_encoded}</div></div>}
+        {r.n_train !== undefined && <div className="metric alt"><div className="m-label">{r.forecast ? '학습 / 검증 (시점)' : '학습 / 테스트'}</div><div className="m-value small">{r.n_train} / {r.n_test}</div></div>}
+        {r.n_rows !== undefined && !r.survival && <div className="metric alt"><div className="m-label">사용한 행 · 열</div><div className="m-value small">{r.n_rows.toLocaleString()} · {r.n_encoded}</div></div>}
       </div>
 
       {isUnsupervised(r.task) && <Unsupervised exp={exp} r={r} onNotify={onNotify} onDataset={onDataset} />}
@@ -132,9 +132,22 @@ function Summary({ exp, onNotify, onDataset, onSelectFeatures }: { exp: Experime
 
       {r.test && <GroupTest t={r.test} />}
 
+      {r.survival && !r.coefficients?.length && (
+        <table className="tbl coef">
+          <thead><tr><th>{r.survival.group_label ?? '그룹'}</th><th>행 수</th><th>사건</th><th>중앙 생존시간</th><th>95% 신뢰구간</th></tr></thead>
+          <tbody>
+            {r.survival.groups.map((g) => (
+              <tr key={g.name}>
+                <td>{g.name}</td><td>{g.n.toLocaleString()}</td><td>{g.events.toLocaleString()}</td>
+                <td>{g.median == null ? '도달 안 함' : fmt(g.median)}</td><td>[{fmt(g.median_lo)}, {fmt(g.median_hi)}]</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
       {r.coefficients && (
         <table className="tbl coef">
-          <thead><tr><th>항</th><th>계수</th><th>표준오차</th><th>p-value</th><th>95% 신뢰구간</th>{r.coefficients[0]?.odds_ratio !== undefined && <th>오즈비</th>}</tr></thead>
+          <thead><tr><th>항</th><th>계수</th><th>표준오차</th><th>p-value</th><th>95% 신뢰구간</th>{r.coefficients[0]?.odds_ratio !== undefined && <th>오즈비</th>}{r.coefficients[0]?.hazard_ratio !== undefined && <th>위험비 [95% 구간]</th>}</tr></thead>
           <tbody>
             {r.coefficients.map((c) => (
               <tr key={c.term} className={c.p_value != null && c.p_value < 0.05 ? 'sig' : ''}>
@@ -142,6 +155,7 @@ function Summary({ exp, onNotify, onDataset, onSelectFeatures }: { exp: Experime
                 <td>{fmt(c.p_value)}{c.p_value == null ? '' : c.p_value < 0.001 ? ' ***' : c.p_value < 0.01 ? ' **' : c.p_value < 0.05 ? ' *' : ''}</td>
                 <td>[{fmt(c.ci_low)}, {fmt(c.ci_high)}]</td>
                 {c.odds_ratio !== undefined && <td>{fmt(c.odds_ratio)}</td>}
+                {c.hazard_ratio !== undefined && <td>{fmt(c.hazard_ratio)} [{fmt(c.hr_low)}, {fmt(c.hr_high)}]</td>}
               </tr>
             ))}
           </tbody>

@@ -303,3 +303,163 @@
   hyperparams: { n_components: 10, scale: false }
   description: 8×8 손글씨 숫자의 픽셀 밝기(0~16)를 부품 10개로 나눕니다. NMF의 대표 시연(Lee & Seung 1999)처럼 부품이 획(stroke) 조각이 되는지, 적재량 히트맵에서 픽셀 위치로 확인합니다.
   source: "UCI Optical Recognition of Handwritten Digits (CC BY 4.0), scikit-learn 내장"
+- id: air_passengers
+  name: 항공 승객 수 예측 (ARIMA)
+  file: air_passengers.csv
+  task: forecast
+  target: passengers
+  group: month
+  algorithm: arima
+  hyperparams: { p: 0, d: 1, q: 1, P: 0, D: 1, Q: 1, log: true, horizon: 24 }
+  description: 1949~1960년 국제선 월별 승객 수(천 명). 추세와 여름 성수기가 뚜렷하고 해마다 변동 폭이 커집니다. Box·Jenkins의 '항공사 모형' ARIMA(0,1,1)(0,1,1)12에 로그 변환을 쓴 고전 예제입니다. 로그를 끄면 예측 구간이 어떻게 바뀌는지, 차수 자동 탐색이 같은 모형을 고르는지 보세요.
+  source: "Box, Jenkins & Reinsel (1976), R datasets AirPassengers"
+- id: air_passengers_hw
+  name: 항공 승객 수 예측 (홀트-윈터스)
+  file: air_passengers.csv
+  task: forecast
+  target: passengers
+  group: month
+  algorithm: holt_winters
+  hyperparams: { log: true, horizon: 24 }
+  description: 같은 항공 승객 데이터를 홀트-윈터스로 예측합니다. ARIMA 예제와 검증 RMSE·예측 구간을 나란히 비교해 보세요.
+  source: "Box, Jenkins & Reinsel (1976), R datasets AirPassengers"
+- id: mauna_loa_co2
+  name: 대기 CO₂ 농도 (마우나로아)
+  file: mauna_loa_co2.csv
+  task: forecast
+  target: co2_ppm
+  group: month
+  algorithm: holt_winters
+  hyperparams: { horizon: 36 }
+  description: 하와이 마우나로아 관측소의 1959~1997년 월평균 이산화탄소 농도(ppm). 꾸준히 오르는 추세 위에 식물 생장에 따른 연간 주기가 겹칩니다. 3년 뒤까지 예측하고, 실제 2000년 무렵 값(약 370ppm)과 비교해 보세요.
+  source: "Keeling & Whorf, Scripps Institution of Oceanography, R datasets co2"
+- id: nile
+  name: 나일강 연간 유량
+  file: nile.csv
+  task: forecast
+  target: flow
+  group: year
+  algorithm: arima
+  hyperparams: { p: 0, d: 1, q: 1, horizon: 10 }
+  description: 1871~1970년 아스완의 나일강 연간 유량(10⁸ m³). 계절성이 없고, 1898년 무렵 수준이 뚝 떨어지는 구조 변화가 있습니다. ARIMA(0,1,1)은 '천천히 움직이는 평균 + 잡음'으로, 단순 지수평활과 같은 모형입니다.
+  source: "Cobb (1978), Durbin & Koopman (2001), R datasets Nile"
+- id: uk_gas
+  name: 영국 분기별 가스 소비
+  file: uk_gas.csv
+  task: forecast
+  target: gas
+  group: quarter
+  algorithm: holt_winters
+  hyperparams: { log: true, horizon: 8 }
+  description: 1960~1986년 영국 분기별 가스 소비량. 겨울 분기가 높고, 소비가 늘수록 계절 폭도 커지는 곱셈형 계절성의 전형입니다. 로그 변환을 끄고 켠 검증 RMSE를 비교해 보세요.
+  source: "Durbin & Koopman (2001), R datasets UKgas"
+- id: nottingham_temp
+  name: 노팅엄 월평균 기온
+  file: nottingham_temp.csv
+  task: forecast
+  target: temp_f
+  group: month
+  algorithm: holt_winters
+  hyperparams: { trend: false, horizon: 24 }
+  description: 1920~1939년 영국 노팅엄 성의 월평균 기온(°F). 추세 없이 1년 주기만 뚜렷해 '추세 포함'을 끄는 게 맞습니다. 단순 예측(작년 같은 달)보다 얼마나 나은지 보세요.
+  source: "Anderson (1976), R datasets nottem"
+- id: lynx
+  name: 캐나다 스라소니 포획 수
+  file: lynx.csv
+  task: forecast
+  target: trapped
+  group: year
+  algorithm: arima
+  hyperparams: { p: 2, d: 0, q: 0, log: true, horizon: 20 }
+  description: 1821~1934년 캐나다 매켄지 강 지역의 연간 스라소니 포획 수. 약 10년 주기로 늘었다 줄기를 반복하지만 달력 계절이 아니라 개체 수 순환입니다. AR(2)는 이런 주기를 계수 두 개로 잡지만, 검증 구간(마지막 23년)이 두 주기를 넘어 먼 예측은 평균으로 수렴해 단순 예측보다 못합니다. 검증 비율을 0.1로 줄이면 어떻게 달라지는지 보세요 — 먼 미래 예측의 한계를 보여 주는 예제입니다.
+  source: "Elton & Nicholson (1942), Campbell & Walker (1977), R datasets lynx"
+- id: store_sales
+  name: 매장 일별 매출
+  file: store_sales.csv
+  task: forecast
+  target: sales
+  group: date
+  algorithm: holt_winters
+  hyperparams: { horizon: 28 }
+  description: 한 매장의 2023~2024년 일별 매출. 매출이 완만히 늘고 금·토요일이 높은 요일 패턴이 있으며, 기록이 빠진 날이 6일 있습니다(직선 보간). 계절 주기는 날짜 간격으로 7(요일)이 자동으로 잡힙니다.
+  source: "헤르메스 합성 데이터 (examples/make_examples.py, 시드 고정)"
+- id: building_power
+  name: 건물 시간별 전력 사용량
+  file: building_power.csv
+  task: forecast
+  target: load_kw
+  group: hour
+  algorithm: arima
+  hyperparams: { p: 1, d: 0, q: 1, P: 0, D: 1, Q: 1, horizon: 48 }
+  description: 한 건물의 6주간 시간별 전력 사용량(kW). 낮 2시 무렵 최고, 새벽 최저인 하루 주기와 주말 감소가 있습니다. 계절 주기 24(시간별 자동)로 다음 이틀을 예측합니다. 하루 주기만으로는 주말 패턴을 못 잡는 한계도 확인해 보세요.
+  source: "헤르메스 합성 데이터 (examples/make_examples.py, 시드 고정)"
+- id: lung_km
+  name: 폐암 환자 생존 (성별 생존곡선)
+  file: lung.csv
+  task: survival
+  target: time
+  group: event
+  features: [sex]
+  algorithm: kaplan_meier
+  description: 미국 NCCTG 진행성 폐암 환자 228명의 생존 일수(time)와 사망 여부(event, 1=사망·0=관찰 종료). 남녀별 카플란-마이어 곡선과 로그순위 검정으로 여성의 중앙 생존시간이 더 긴지 봅니다. 생존분석의 표준 예제입니다.
+  source: "Loprinzi et al. (1994), R survival 패키지 lung"
+- id: lung_cox
+  name: 폐암 환자 생존 (Cox 회귀)
+  file: lung.csv
+  task: survival
+  target: time
+  group: event
+  features: [age, sex, ph.ecog, wt.loss]
+  algorithm: cox
+  description: 같은 폐암 데이터로 나이·성별·전신 상태(ph.ecog, 0=정상~3=거의 누워 지냄)·체중 감소를 함께 넣은 Cox 회귀. 다른 변수를 보정해도 남성과 나쁜 전신 상태가 위험을 몇 배 높이는지(위험비) 봅니다. 빈 값이 있는 행은 빠집니다.
+  source: "Loprinzi et al. (1994), R survival 패키지 lung"
+- id: veteran_km
+  name: 재향군인 폐암 임상시험 (세포 유형별)
+  file: veteran.csv
+  task: survival
+  target: time
+  group: event
+  features: [celltype]
+  algorithm: kaplan_meier
+  description: 미국 재향군인국 폐암 임상시험 137명. 세포 유형(4종)에 따라 생존곡선이 크게 갈립니다 — 그룹이 셋 이상일 때의 로그순위 검정 예제입니다. 치료(trt)로 바꿔 보면 효과가 없다는 원래 결론도 확인할 수 있습니다.
+  source: "Kalbfleisch & Prentice (1980), R survival 패키지 veteran"
+- id: veteran_cox
+  name: 재향군인 폐암 임상시험 (Cox 회귀)
+  file: veteran.csv
+  task: survival
+  target: time
+  group: event
+  features: [trt, celltype, karno, age, prior]
+  algorithm: cox
+  description: 치료·세포 유형·카르노프스키 점수(karno, 높을수록 건강)·나이·이전 치료를 함께 넣은 Cox 회귀. karno는 효과가 시간에 따라 줄어드는 대표적인 비례위험 위반 사례라, R 코드의 cox.zph 결과와 함께 보면 좋습니다.
+  source: "Kalbfleisch & Prentice (1980), R survival 패키지 veteran"
+- id: pbc_cox
+  name: 원발성 담즙성 간경화 (Mayo 임상시험)
+  file: pbc.csv
+  task: survival
+  target: days
+  group: died
+  features: [trt, age, sex, edema, bili, albumin, protime, stage]
+  algorithm: cox
+  description: Mayo 클리닉 간경화 임상시험 312명의 사망까지 일수. 약(D-페니실라민)은 위약과 차이가 없지만 빌리루빈·알부민·부종이 강한 예후 인자라는 유명한 결과를 재현합니다. 빌리루빈은 치우쳐 있어 위험비가 크게 나오지 않는 점도 보세요.
+  source: "Fleming & Harrington (1991), R survival 패키지 pbc"
+- id: customer_churn
+  name: 구독 고객 이탈까지의 기간
+  file: customer_churn.csv
+  task: survival
+  target: tenure_months
+  group: status
+  features: [contract, monthly_fee, support_calls, autopay, plan, age]
+  algorithm: cox
+  description: 구독 서비스 고객 1,500명의 가입 후 개월 수와 상태(이탈/유지). 아직 유지 중인 고객은 언젠가 이탈할 수 있으므로 버리지 않고 중도절단으로 씁니다. 약정 종류·요금·상담 횟수·자동이체가 이탈 위험을 얼마나 바꾸는지 봅니다. 카플란-마이어로 약정별 곡선도 그려 보세요.
+  source: "헤르메스 합성 데이터 (examples/make_examples.py, 시드 고정)"
+- id: machine_failure
+  name: 설비 고장까지의 가동 시간
+  file: machine_failure.csv
+  task: survival
+  target: hours
+  group: failed
+  features: [maintenance]
+  algorithm: kaplan_meier
+  description: 설비 800대의 가동 시간과 고장 여부(참/거짓, 거짓 = 관찰 끝까지 고장 없음). 점검 주기(월간·분기)별 생존곡선으로 '고장 없이 버틸 확률'을 비교합니다. 기종·온도·진동을 넣은 Cox 회귀로도 바꿔 보세요.
+  source: "헤르메스 합성 데이터 (examples/make_examples.py, 시드 고정)"

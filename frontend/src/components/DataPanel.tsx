@@ -13,6 +13,9 @@ interface Props {
   task: Task
   onTask: (t: Task) => void
   groupMode: boolean
+  tsMode: boolean // 시계열: 값 열 + 시간 열(선택)
+  svMode: boolean // 생존분석: 시간 열 + 사건 여부 열 + 그룹(KM)·설명 변수(Cox)
+  kmMode: boolean // 카플란-마이어: 피처 대신 그룹 열 하나(선택)
   group: string | null
   onGroup: (g: string) => void
   features: string[]
@@ -45,7 +48,8 @@ export function DataPanel(p: Props) {
   const n = p.payload?.profile.n_rows ?? 0
   const unsup = !!p.unsupTask
   const excluded = unsup ? p.reference : p.target // 피처 목록에서 빠지는 열
-  const exampleGroups = (['classification', 'regression', 'test', 'clustering', 'anomaly', 'reduction'] as Task[])
+  const isFeat = (c: Column) => c.name !== excluded && !(p.svMode && c.name === p.group) // 생존분석은 사건 여부 열도 뺌
+  const exampleGroups = (['classification', 'regression', 'test', 'clustering', 'anomaly', 'reduction', 'forecast', 'survival'] as Task[])
     .map((t) => [t, p.examples.filter((ex) => ex.task === t)] as const).filter(([, xs]) => xs.length > 0)
 
   const onDrop = (e: React.DragEvent) => {
@@ -141,7 +145,7 @@ export function DataPanel(p: Props) {
             </>
           ) : (
             <label className="field">
-              <span>{p.groupMode ? '비교할 값 (수치형)' : '타겟 (예측할 변수)'}</span>
+              <span>{p.groupMode ? '비교할 값 (수치형)' : p.tsMode ? '예측할 값 (수치형 시계열)' : p.svMode ? '생존시간 (사건까지 또는 관찰 끝까지)' : '타겟 (예측할 변수)'}</span>
               <select value={p.target} onChange={(e) => p.onTarget(e.target.value)}>
                 {cols.map((c) => (
                   <option key={c.name} value={c.name}>{c.name} · {KIND_BADGE[c.kind]}</option>
@@ -150,7 +154,42 @@ export function DataPanel(p: Props) {
             </label>
           )}
 
-          {unsup ? null : p.groupMode ? (
+          {unsup ? null : p.svMode ? (
+            <>
+              <label className="field">
+                <span>사건 여부 열 <em className="muted">(값 두 가지: 1/0 · 참/거짓 · 이탈/유지 등)</em></span>
+                <select value={p.group ?? ''} onChange={(e) => p.onGroup(e.target.value)}>
+                  <option value="">— 선택 —</option>
+                  {cols.filter((c) => c.name !== p.target && c.unique === 2).map((c) => (
+                    <option key={c.name} value={c.name}>{c.name} · {KIND_BADGE[c.kind]}</option>
+                  ))}
+                </select>
+                <em className="muted small">사건이 일어난 행(1·참·사망·이탈·고장 등)과, 관찰이 끝날 때까지 사건이 없던 행(중도절단)을 구분하는 열입니다. 중도절단 행도 버리지 않고 씁니다.</em>
+              </label>
+              {p.kmMode && (
+                <label className="field">
+                  <span>그룹 열 <em className="muted">(선택 · 값 10종류 이하)</em></span>
+                  <select value={p.features[0] ?? ''} onChange={(e) => p.onFeatures(e.target.value ? [e.target.value] : [])}>
+                    <option value="">— 없음 (전체 곡선 하나) —</option>
+                    {cols.filter((c) => isFeat(c) && c.unique >= 2 && c.unique <= 10).map((c) => (
+                      <option key={c.name} value={c.name}>{c.name} · {c.unique}개 그룹</option>
+                    ))}
+                  </select>
+                </label>
+              )}
+            </>
+          ) : p.tsMode ? (
+            <label className="field">
+              <span>시간 열 <em className="muted">(선택 · 순서 확인·그래프 축·계절 주기 추정)</em></span>
+              <select value={p.group ?? ''} onChange={(e) => p.onGroup(e.target.value)}>
+                <option value="">— 없음 (행 순서 그대로) —</option>
+                {cols.filter((c) => c.name !== p.target).map((c) => (
+                  <option key={c.name} value={c.name}>{c.name} · {KIND_BADGE[c.kind]}</option>
+                ))}
+              </select>
+              <em className="muted small">행이 오래된 시점부터 한 시점에 한 행씩 있어야 합니다. 시간 간격(월·일·시간)으로 계절 주기를 자동으로 잡습니다.</em>
+            </label>
+          ) : p.groupMode ? (
             <label className="field">
               <span>그룹 변수 ({p.groupLevels[0] === p.groupLevels[1] ? `수준 ${p.groupLevels[0]}개` : `수준 ${p.groupLevels[0]}~${p.groupLevels[1]}개`})</span>
               <select value={p.group ?? ''} onChange={(e) => p.onGroup(e.target.value)}>
@@ -176,15 +215,15 @@ export function DataPanel(p: Props) {
             </label>
           )}
 
-          {!p.groupMode && (
+          {!p.groupMode && !p.tsMode && !p.kmMode && (
             <div className="field">
               <span>
-                피처 ({p.features.length}/{cols.filter((c) => c.name !== excluded).length})
-                <button className="link" onClick={() => p.onFeatures(cols.filter((c) => c.name !== excluded && !c.id_like).map((c) => c.name))}>전체</button>
+                {p.svMode ? '설명 변수' : '피처'} ({p.features.filter((f) => f !== p.group || !p.svMode).length}/{cols.filter(isFeat).length})
+                <button className="link" onClick={() => p.onFeatures(cols.filter((c) => isFeat(c) && !c.id_like).map((c) => c.name))}>전체</button>
                 <button className="link" onClick={() => p.onFeatures([])}>해제</button>
               </span>
               <ul className="col-list">
-                {cols.filter((c) => c.name !== excluded).map((c) => (
+                {cols.filter(isFeat).map((c) => (
                   <li key={c.name} className={c.id_like ? 'idlike' : ''}>
                     <label>
                       <input type="checkbox" checked={p.features.includes(c.name)} onChange={() => toggle(c.name)} />
@@ -211,7 +250,24 @@ export function DataPanel(p: Props) {
             </details>
           )}
 
-          {!p.groupMode && !unsup && (
+          {p.tsMode && (
+            <details className="field split">
+              <summary>검증 구간 설정 <span className="muted">— 마지막 {Math.round(p.testSize * 100)}%로 검증</span></summary>
+              <label>
+                검증 비율 (마지막 구간) <b>{Math.round(p.testSize * 100)}%</b>
+                <input type="range" min={0.1} max={0.5} step={0.05} value={p.testSize} onChange={(e) => p.onTestSize(+e.target.value)} />
+              </label>
+              <p className="muted">시계열은 섞어 나누면 미래 정보가 학습에 새므로, 앞부분으로 학습하고 <b>마지막 구간</b>을 예측해 검증합니다.
+                그다음 전체 데이터로 다시 학습해 미래를 예측합니다. 중간의 빈 값은 앞뒤 값을 직선으로 이어 채웁니다.</p>
+            </details>
+          )}
+
+          {p.svMode && (
+            <p className="muted small field">생존분석은 데이터를 나누지 않고 전체 행을 씁니다 (사용하는 열에 빈 값이 있는 행은 제외).
+              {p.kmMode ? ' 그룹별 생존곡선을 로그순위 검정으로 비교합니다.' : ' 범주형 변수는 첫 수준(가나다·알파벳 순)을 기준으로 위험비를 구합니다.'}</p>
+          )}
+
+          {!p.groupMode && !unsup && !p.tsMode && !p.svMode && (
             <details className="field split">
               <summary>전처리 · 분할 설정 <span className="muted">— 테스트 {Math.round(p.testSize * 100)}% · {p.cvFolds ? `${p.cvFolds}겹 교차검증` : '교차검증 끔'}</span></summary>
               <label>

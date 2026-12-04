@@ -1,0 +1,45 @@
+id: cox
+part: survival
+name: Cox 비례위험 회귀
+order: 2
+tasks: [survival]
+input_mode: survival
+description: 여러 변수가 사건 위험을 몇 배로 높이는지(위험비)를 한 번에 추정합니다. 기본 위험의 모양은 가정하지 않고, 변수의 효과가 시간에 따라 일정하다(비례위험)고 가정합니다. 생존분석의 표준 회귀 모형입니다.
+template: survival
+max_rows: 20000
+hyperparameters:
+  - key: conf_level
+    label: 신뢰수준
+    type: enum
+    options: ["0.9", "0.95", "0.99"]
+    default: "0.95"
+    help: 계수와 위험비의 신뢰구간 수준입니다.
+    map: { python: conf_int, r: conf.int }
+references:
+  - { type: paper, title: "Cox (1972), Regression models and life-tables. JRSS B" }
+  - { type: doc, title: "R survival 패키지 coxph", url: "https://cran.r-project.org/package=survival" }
+  - { type: doc, title: "statsmodels PHReg", url: "https://www.statsmodels.org/stable/generated/statsmodels.duration.hazard_regression.PHReg.html" }
+  - { type: paper, title: "Harrell et al. (1996), Multivariable prognostic models — 일치도(C-index)" }
+guide:
+  how: 위험(순간 사건 발생률) = 기본 위험(t) × exp(Σ 계수 × 변수) 꼴로 두고, 사건이 날 때마다 '위험 집합 중 바로 그 행이 사건을 겪을 확률'을 곱한 부분우도를 최대화해 계수를 구합니다. 같은 시점의 동점 사건은 Efron 방식으로 처리합니다.
+  strengths:
+  - 위험비(exp(계수))로 '이 변수가 1 늘면 위험이 몇 배'를 바로 말할 수 있습니다
+  - 기본 위험 모양을 가정하지 않아 여러 분야에 두루 맞습니다
+  - 중도절단을 자연스럽게 다룹니다
+  good_when:
+  - 여러 요인의 효과를 서로 보정해 비교할 때
+  - 이탈·고장·재발 위험 요인을 설명·보고할 때
+  weaknesses:
+  - issue: 변수의 효과가 시간에 따라 변하면(비례위험 위반) 위험비가 평균적인 값으로 뭉개집니다
+    fix: R 코드의 cox.zph 결과(p < 0.05인 변수)를 확인하고, 그 변수로 층을 나누거나 기간을 나눠 보세요
+  - issue: 사건 수에 비해 변수가 많으면 계수가 불안정합니다
+    fix: 변수 하나당 사건 10건 이상이 되도록 변수를 줄이세요
+  - issue: 생존시간 자체를 예측하지는 않습니다
+    fix: 위험 순위(일치도)와 위험 그룹별 생존곡선으로 해석하세요
+  tries:
+  - 카플란-마이어로 주요 범주형 변수의 그룹별 곡선을 먼저 확인
+  - 유의하지 않은 변수를 빼고 AIC·일치도 비교
+  params:
+    conf_level:
+      meaning: 신뢰구간 수준
+      options: { "0.9": 90% (좁은 구간), "0.95": 95% (표준), "0.99": 99% (넓은 구간) }

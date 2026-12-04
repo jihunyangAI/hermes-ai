@@ -50,6 +50,17 @@ local({
                                features = lapply(seq_along(ord), function(i) list(name = ord[i], score = round(scores[[ord[i]]], 6),
                                                                                   rank = i, selected = ord[i] %in% SELECTED)),
                                selected = as.list(SELECTED)))
+{% elif algo.template == "timeseries" %}
+  res <- list(metrics = result_metrics, n_train = n_train, n_test = N_TEST,
+              coefficients = lapply(seq_len(nrow(coef_table)), function(i) as.list(coef_table[i, ])),
+              forecast = list(test_pred = pred, test_lo = lo, test_hi = hi, future = future, future_lo = future_lo, future_hi = future_hi{% if algo.id == "arima" %},
+                              order = ORDER, seasonal_order = SEASONAL_ORDER{% endif %}))
+{% elif algo.template == "survival" %}
+{% if algo.id == "cox" %}
+  res <- list(metrics = result_metrics, n_rows = nrow(d), coefficients = lapply(seq_len(nrow(coef_table)), function(i) as.list(coef_table[i, ])))
+{% else %}
+  res <- list(metrics = result_metrics, n_rows = nrow(d), survival = list(groups = group_rows))
+{% endif %}
 {% elif algo.id == "ols" %}
   if (exists("coef_table")) {
     ct <- coef_table

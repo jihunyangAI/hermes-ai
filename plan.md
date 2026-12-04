@@ -171,9 +171,9 @@
 - 비지도 학습: K-means, 계층적 군집, DBSCAN, GMM, 이상치 탐지(Isolation Forest·LOF) — **구현 완료 (모델 확장 2단계)**
 - 차원축소: PCA, 요인분석(최대우도·varimax), t-SNE — **구현 완료 (모델 확장 3단계)**
 - 특성 선택(상호정보량·RFE·Lasso·순열 중요도)·추출(ICA·NMF) — **구현 완료 (모델 확장 4단계)**
-- 시계열: ARIMA, Prophet, ETS
+- 시계열: ARIMA(계절 ARIMA·AIC 차수 탐색), 홀트-윈터스 지수평활 — **구현 완료 (모델 확장 5단계)**. Prophet은 미정
 - 딥러닝: 표 데이터용 MLP/TabNet
-- 생존분석: Kaplan-Meier, Cox 회귀
+- 생존분석: Kaplan-Meier(로그순위 검정), Cox 비례위험 회귀 — **구현 완료 (모델 확장 6단계)**
 
 ---
 

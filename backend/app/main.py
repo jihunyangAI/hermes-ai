@@ -232,7 +232,7 @@ def run_r_compare(exp_id: int):
         "result": run.result,
         # 가설검정은 데이터를 나누지 않으므로 항상 같은 데이터로 비교
         "comparison": rcompare.compare(algo, exp["result"], run.result,
-                                       test_rows.exists() or algo["input_mode"] in ("group", "unsupervised"),
+                                       test_rows.exists() or algo["input_mode"] in ("group", "unsupervised", "timeseries", "survival"),
                                        rcompare.read_labels(exp_dir / (f := "embedding.txt" if exp["task"] == "reduction" else "labels.txt"),
                                                             exp_dir / "r" / f, exp["task"]))
         if run.ok else None,

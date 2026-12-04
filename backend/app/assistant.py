@@ -78,6 +78,13 @@ SYSTEM_PROMPT = """너는 '헤르메스'다. 사용자의 PC에서 동작하는 
      '섞인 신호 분리(센서·뇌파)'는 ICA, '음수가 없는 데이터(구매액·단어 수)를 성향·토픽으로 나누기'는 NMF(둘 다 task=reduction).
      '피처가 너무 많다·어떤 피처가 중요한가·피처를 줄여도 성능이 유지되나'는 특성 선택(mutual_info·rfe·lasso_select·
      permutation_select: 지도학습처럼 target과 features를 쓰고, 피처를 고른 뒤 같은 기준 모델로 전체 피처와 비교)을 쓴다.
+     '앞으로의 값 예측·다음 달 매출·수요 예측'처럼 시간 순서로 쌓인 수치 하나를 예측하면 시계열(arima·holt_winters,
+     input_mode=timeseries)을 쓴다: target에 예측할 수치 열, group에 시간 열(날짜·연도·월), features는 비운다.
+     계절성이 뚜렷하면 holt_winters, 해석 가능한 계수·차수 탐색이 필요하면 arima(auto: true)를 쓴다.
+     '사건(사망·이탈·고장·해지)까지 걸린 시간'을 다루면 생존분석(kaplan_meier·cox, input_mode=survival)을 쓴다:
+     target에 시간 열(일·개월·가동 시간), group에 사건 여부 열(1/0·참/거짓·'이탈/유지'처럼 두 값), features는
+     kaplan_meier면 그룹을 나눌 범주형 열 0~1개, cox면 위험 요인 후보 열들. 아직 사건이 없는 행(중도절단)을 버리지 않으므로
+     이런 데이터에 분류·회귀를 쓰지 않는다.
    - hyperparams는 기본값에서 바꿀 것만 적는다. 행이 적으면(수천 행 이하) cv_folds 5를 권한다.
    - model_advice: 이 데이터·목표에 **쓸 수는 있지만 의미가 적은** 알고리즘마다 not_recommended를, 시나리오에 쓴 알고리즘에 recommended를 단다.
      이유는 목표와 연결해 한 문장으로. 데이터 형식상 아예 못 쓰는 알고리즘은 앱이 이미 막으므로 적지 않아도 된다.
@@ -179,13 +186,28 @@ def _result_summary(result: dict | None) -> dict | None:
     if sel:  # 특성 선택: 원래 열 이름 단위의 점수 (원-핫 열이 아니라 범주 값은 들어 있지 않음)
         keep["selection"] = {"method": sel.get("method"), "score_label": sel.get("score_label"), "selected": sel.get("selected"),
                              "scores": {f["name"]: f["score"] for f in (sel.get("features") or [])[:30]}}
+    fc = result.get("forecast")
+    if fc:  # 시계열: 실제 값·예측값은 보내지 않음 (단순한 모형의 예측은 마지막 실제 값과 같을 수 있음) → 설정과 상대적인 요약만
+        fut = fc.get("future") or []
+        rmse = (result.get("metrics") or {}).get("rmse")
+        keep["forecast"] = {"period": fc.get("period"), "log": fc.get("log"), "order": fc.get("order"), "seasonal_order": fc.get("seasonal_order"),
+                            "horizon": len(fut),
+                            "future_change_pct": round(100 * (fut[-1] / fut[0] - 1), 1) if len(fut) > 1 and fut[0] else None,
+                            "last_interval_width_over_rmse": round((fc["future_hi"][-1] - fc["future_lo"][-1]) / rmse, 2) if fut and rmse else None,
+                            "resid_acf_outside_bound": sum(abs(v) > fc.get("acf_bound", 1) for v in fc.get("resid_acf") or [])}
+    sv = result.get("survival")
+    if sv:  # 생존분석: 그룹별 요약 수치만 (곡선 점은 보내지 않음). 5행 미만 그룹은 이름(범주 값)과 함께 뺌
+        big = [g for g in sv.get("groups") or [] if g.get("n", 0) >= 5]
+        keep["survival"] = {"group_label": sv.get("group_label"), "logrank": sv.get("logrank"),
+                            "groups": [{k: g.get(k) for k in ("name", "n", "events", "median", "median_lo", "median_hi")} for g in big],
+                            "omitted_small_groups": len(sv.get("groups") or []) - len(big)}
     scan = (result.get("plots") or {}).get("k_scan")
     if scan:
         keep["k_scan"] = scan
     if result.get("feature_importance"):
         keep["feature_importance_top15"] = result["feature_importance"][:15]
-    if result.get("coefficients"):
-        keep["coefficients"] = result["coefficients"][:40]
+    if result.get("coefficients"):  # 범주 더미 항은 이름에 범주 값이 들어 있어, 5행 미만 범주는 뺌
+        keep["coefficients"] = [c for c in result["coefficients"] if (c.get("n_level") is None or c["n_level"] >= 5)][:40]
     cm = (result.get("plots") or {}).get("confusion_matrix")
     if cm and len(cm["labels"]) <= 10:
         keep["confusion_matrix_test"] = cm
@@ -226,7 +248,7 @@ def build_context(dataset_id: str, current: dict | None, experiment_id: int | No
         "dataset": {"name": ds["name"], "n_rows": prof["n_rows"], "n_cols": prof["n_cols"],
                     "columns_truncated": len(prof["columns"]) > 80},
         "columns": cols,
-        "current_settings": current or {},
+        "current_settings": {**(current or {}), "hyperparams": _public_hp((current or {}).get("hyperparams"))} if (current or {}).get("hyperparams") else current or {},
         "algorithms": _algorithms_brief(),
     }
     if experiment_id:
@@ -234,7 +256,7 @@ def build_context(dataset_id: str, current: dict | None, experiment_id: int | No
         if exp and exp["dataset_id"] == dataset_id:
             ctx["shown_experiment"] = {
                 "id": exp["id"], "algorithm_id": exp["algorithm_id"], "task": exp["task"], "target": exp["target"],
-                "features": exp["features"], "group": exp["group_col"], "hyperparams": exp["hyperparams"],
+                "features": exp["features"], "group": exp["group_col"], "hyperparams": _public_hp(exp["hyperparams"]),
                 "test_size": exp["test_size"], "seed": exp["seed"], "cv_folds": exp.get("cv_folds") or 0, "status": exp["status"], "error": exp["error"],
                 "result": _result_summary(exp["result"]),
             }
@@ -245,8 +267,15 @@ def build_context(dataset_id: str, current: dict | None, experiment_id: int | No
     hist = store.list_experiments(dataset_id)[:15]
     if hist:
         ctx["experiment_history"] = [_round({k: h.get(k) for k in ("id", "algorithm_id", "target", "task", "status",
-                                                                    "metrics", "hyperparams")}) for h in hist]
+                                                                    "metrics")} | {"hyperparams": _public_hp(h.get("hyperparams"))}) for h in hist]
     return ctx
+
+
+ENGINE_HP = {"event_value", "period", "n_test"}  # 엔진이 데이터로 정한 값 (사건 여부 값은 범주 값이라 보내지 않음)
+
+
+def _public_hp(hp: dict | None) -> dict | None:
+    return None if hp is None else {k: v for k, v in hp.items() if k not in ENGINE_HP}
 
 
 def build_prompt(message: str, ctx: dict) -> str:
@@ -278,10 +307,12 @@ def _scenario(a: dict, dataset_id: str | None, columns: list[str], current: dict
     hp_in = a.get("hyperparams") or {}
     if not isinstance(hp_in, dict) or set(hp_in) - {h["key"] for h in algo["hyperparameters"]}:
         return None
-    group_mode = algo.get("input_mode") == "group"
+    group_mode = algo.get("input_mode") in ("group", "timeseries", "survival")  # 두 번째 열(그룹·시간·사건 여부)을 group으로 받음
+    if algo.get("input_mode") == "timeseries" and not a.get("group"):  # 시간 열을 빠뜨리면 이름으로 찾아 채움 (계절 주기 추정에 필요)
+        a = {**a, "group": next((c for c in columns if re.fullmatch(r"(?i)(date|time|datetime|timestamp|day|week|month|quarter|year|hour|ds|날짜|일자|시간|연도|월)", c)), None)}
     unsupervised = algo.get("input_mode") == "unsupervised"
     raw_feats = a.get("features") if isinstance(a.get("features"), list) else []
-    feats = [] if group_mode else [f for f in raw_feats if isinstance(f, str) and f in columns]
+    feats = [] if algo.get("input_mode") in ("group", "timeseries") else [f for f in raw_feats if isinstance(f, str) and f in columns]
     payload = {"dataset_id": dataset_id, "algorithm_id": algo["id"], "target": a.get("target") or ("" if unsupervised else None),
                "features": list(dict.fromkeys(feats)), "group": a.get("group") if group_mode else None,
                "hyperparams": hp_in, "cv_folds": a.get("cv_folds") or 0,
@@ -337,7 +368,7 @@ def validate_actions(raw: list, current: dict | None, columns: list[str], datase
                 if unknown:
                     continue
                 algo_task = ("test" if algo.get("input_mode") == "group"
-                             else algo["tasks"][0] if algo.get("input_mode") == "unsupervised" else task)
+                             else algo["tasks"][0] if algo.get("input_mode") in ("unsupervised", "timeseries", "survival") else task)
                 if algo_task not in algo["tasks"]:
                     continue
                 base = dict(current.get("hyperparams") or {}) if kind == "set_hyperparams" else {}

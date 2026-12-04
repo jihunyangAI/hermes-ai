@@ -87,8 +87,8 @@ def _load(example: str) -> str:
 def test_health_and_registry():
     assert client.get("/api/health").json()["status"] == "ok"
     parts = client.get("/api/registry").json()["parts"]
-    assert {p["id"] for p in parts} == {"statistics", "machine_learning", "neural_network", "unsupervised", "reduction", "feature"}
-    assert sum(len(p["algorithms"]) for p in parts) == 33
+    assert {p["id"] for p in parts} == {"statistics", "machine_learning", "neural_network", "unsupervised", "reduction", "feature", "timeseries", "survival"}
+    assert sum(len(p["algorithms"]) for p in parts) == 37
 
 
 def test_profile_titanic():
@@ -1575,3 +1575,170 @@ def test_feature_selection_review_edge_cases():
     r = client.post("/api/experiments/preview", json={"dataset_id": rare, "algorithm_id": "lasso_select", "target": "y",
                                                        "features": ["a", "b"], "hyperparams": {}})
     assert r.status_code == 400 and "rare" in r.json()["detail"]
+
+
+FORECAST = ["air_passengers", "air_passengers_hw", "mauna_loa_co2", "nile", "uk_gas", "nottingham_temp", "lynx", "store_sales", "building_power"]
+
+
+@pytest.mark.parametrize("example", FORECAST)
+def test_forecast_examples(example):
+    """시계열 예제: 검증 구간·미래 예측·잔차 진단이 나오고, R(arima·HoltWinters)과 예측값이 같아야 한다."""
+    body = client.post(f"/api/examples/{example}").json()
+    ex = body["example"]
+    exp = client.post("/api/experiments", json={"dataset_id": body["profile"]["dataset"]["id"], "algorithm_id": ex["algorithm"],
+                                                "target": ex["target"], "features": [], "group": ex["group"],
+                                                "hyperparams": ex.get("hyperparams") or {}}).json()
+    assert exp["status"] == "success", exp.get("error", "") + "\n" + exp.get("log", "")[-3000:]
+    r, m = exp["result"], exp["result"]["metrics"]
+    f = r["forecast"]
+    assert r["task"] == "forecast" and {"rmse", "mae", "naive_rmse", "skill"} <= set(m)
+    n = len(f["y"])
+    assert len(f["x"]) == n and f["n_train"] + r["n_test"] == n and len(f["test_pred"]) == r["n_test"]
+    h = (ex.get("hyperparams") or {}).get("horizon", 12)
+    assert len(f["future"]) == len(f["x_future"]) == h and all(lo <= v <= hi for lo, v, hi in zip(f["future_lo"], f["future"], f["future_hi"]))
+    assert f["resid_acf"] and exp["hermes"]["headline"]
+    if not RSCRIPT:
+        return
+    rr = client.post(f"/api/experiments/{exp['id']}/r").json()
+    assert rr["status"] == "success", f"{rr['error']}\n{rr['log'][-3000:]}"
+    cmp_ = rr["comparison"]
+    assert cmp_["same_split"] and cmp_["agreement"]["same_order"]
+    assert cmp_["agreement"]["forecast_rel_diff"] < 2e-3, cmp_["agreement"]
+    assert cmp_["verdict"]["level"] in ("match", "close")
+
+
+def test_forecast_auto_order_and_spec_errors():
+    """ARIMA 차수 자동 탐색, 시간 열 검사(정렬·중복), 계절 주기에 비해 짧은 데이터, 로그 변환 조건."""
+    import numpy as np
+    import pandas as pd
+
+    body = client.post("/api/examples/air_passengers").json()
+    ds = body["profile"]["dataset"]["id"]
+    exp = client.post("/api/experiments", json={"dataset_id": ds, "algorithm_id": "arima", "target": "passengers", "features": [],
+                                                "group": "month", "hyperparams": {"auto": True, "log": True, "d": 1, "D": 1}}).json()
+    assert exp["status"] == "success", exp.get("error")
+    f = exp["result"]["forecast"]
+    assert len(f["order"]) == 3 and f["order"][1] == 1 and f["seasonal_order"][1] == 1
+    if RSCRIPT:
+        rr = client.post(f"/api/experiments/{exp['id']}/r").json()
+        assert rr["status"] == "success" and rr["comparison"]["agreement"]["same_order"], rr["comparison"]["agreement"]
+
+    def preview(df, algo="holt_winters", hp=None, group="t"):
+        ds = _upload_df(df, "ts.csv")
+        return client.post("/api/experiments/preview", json={"dataset_id": ds, "algorithm_id": algo, "target": "y", "features": [],
+                                                             "group": group, "hyperparams": hp or {}})
+
+    t = pd.date_range("2020-01-01", periods=40, freq="MS").strftime("%Y-%m-%d")
+    y = np.arange(40.0) + 10
+    r = preview(pd.DataFrame({"t": t[::-1], "y": y}))
+    assert r.status_code == 400 and "정렬" in r.json()["detail"]
+    r = preview(pd.DataFrame({"t": list(t[:20]) * 2, "y": y}))
+    assert r.status_code == 400 and "여러 번" in r.json()["detail"]
+    r = preview(pd.DataFrame({"t": t[:20], "y": y[:20]}), hp={"season": "12"})  # 직접 고른 주기 12, 학습 16시점 < 26 → 오류
+    assert r.status_code == 400 and "두 주기" in r.json()["detail"]
+    r = preview(pd.DataFrame({"t": t[:20], "y": y[:20]}))  # 자동이면 계절성 없이 맞추고 경고
+    assert r.status_code == 200 and any("계절성 없이" in w for w in r.json()["warnings"])
+    r = preview(pd.DataFrame({"t": t, "y": np.full(40, 3.0)}))
+    assert r.status_code == 400 and "모두 같아" in r.json()["detail"]
+    bd = pd.bdate_range("2024-01-01", periods=60).strftime("%Y-%m-%d")  # 평일만 → 주기 5
+    r = preview(pd.DataFrame({"t": bd, "y": np.sin(np.arange(60)) + 5}))
+    assert r.status_code == 200 and any("5시점 주기" in w for w in r.json()["warnings"])
+    r = preview(pd.DataFrame({"t": t, "y": y - 20}), hp={"log": True})
+    assert r.status_code == 400 and "로그" in r.json()["detail"]
+    r = preview(pd.DataFrame({"t": t, "y": [str(v) + "개" for v in y]}))
+    assert r.status_code == 400 and "수치형" in r.json()["detail"]
+    r = preview(pd.DataFrame({"t": t, "y": y}), hp={"season": "none"})  # 계절성 없이는 짧아도 됨
+    assert r.status_code == 200
+
+
+SURVIVAL = ["lung_km", "lung_cox", "veteran_km", "veteran_cox", "pbc_cox", "customer_churn", "machine_failure"]
+
+
+@pytest.mark.parametrize("example", SURVIVAL)
+def test_survival_examples(example):
+    """생존분석 예제: 생존곡선(그룹별)·Cox 계수가 나오고, R survival 패키지와 같은 값이어야 한다."""
+    body = client.post(f"/api/examples/{example}").json()
+    ex = body["example"]
+    exp = client.post("/api/experiments", json={"dataset_id": body["profile"]["dataset"]["id"], "algorithm_id": ex["algorithm"],
+                                                "target": ex["target"], "features": ex.get("features") or [], "group": ex["group"],
+                                                "hyperparams": ex.get("hyperparams") or {}}).json()
+    assert exp["status"] == "success", exp.get("error", "") + "\n" + exp.get("log", "")[-3000:]
+    r, m = exp["result"], exp["result"]["metrics"]
+    assert r["task"] == "survival" and m["n_events"] > 0
+    groups = r["survival"]["groups"]
+    assert groups and all(len(g["times"]) == len(g["surv"]) == len(g["lower"]) == len(g["upper"]) for g in groups)
+    assert all(lo <= s <= hi + 1e-12 for g in groups for lo, s, hi in zip(g["lower"], g["surv"], g["upper"]) if lo is not None)
+    if ex["algorithm"] == "cox":
+        assert 0.5 < m["concordance"] <= 1 and all("hazard_ratio" in c for c in r["coefficients"])
+    else:
+        assert len(groups) >= 2 and 0 <= m["p_value"] <= 1
+    assert exp["hermes"]["headline"]
+    if not RSCRIPT:
+        return
+    rr = client.post(f"/api/experiments/{exp['id']}/r").json()
+    assert rr["status"] == "success", f"{rr['error']}\n{rr['log'][-3000:]}"
+    cmp_ = rr["comparison"]
+    bad = [x for x in cmp_["metrics"] + cmp_["coefficients"] if x["python"] is not None and (x["r"] is None or abs(x["r"] - x["python"]) > 1e-4 * max(1, abs(x["python"])))]
+    assert not bad, bad
+    assert cmp_["verdict"]["level"] in ("match", "close")
+
+
+def test_survival_spec_errors():
+    """사건 열 해석(0/1·이름으로 사건 값 찾기), 음수 시간, KM 그룹 수, Cox 사건 수 대비 계수."""
+    import numpy as np
+    import pandas as pd
+
+    rng = np.random.default_rng(1)
+    base = pd.DataFrame({"t": rng.exponential(10, 60).round(1), "e": rng.integers(0, 2, 60), "g": rng.choice(["a", "b"], 60), "x": rng.normal(size=60)})
+
+    def preview(df, algo="kaplan_meier", features=("g",), group="e"):
+        ds = _upload_df(df, "sv.csv")
+        return client.post("/api/experiments/preview", json={"dataset_id": ds, "algorithm_id": algo, "target": "t", "features": list(features),
+                                                             "group": group, "hyperparams": {}})
+
+    assert preview(base).status_code == 200
+    r = preview(base.assign(e=base.e + 1))
+    assert r.status_code == 400 and "0(중도절단)" in r.json()["detail"]
+    r = preview(base.assign(e=np.where(base.e == 1, "사망", "생존")))
+    assert r.status_code == 200 and any("'사망'" in w for w in r.json()["warnings"])
+    r = preview(base.assign(e=np.where(base.e == 1, "A", "B")))
+    assert r.status_code == 400 and "사건을 알 수 없" in r.json()["detail"]
+    r = preview(base.assign(t=base.t - 20))
+    assert r.status_code == 400 and "음수" in r.json()["detail"]
+    r = preview(base, features=("x",))
+    assert r.status_code == 400 and "10종류 이하" in r.json()["detail"]
+    r = preview(base, algo="cox", features=())
+    assert r.status_code == 400 and "설명 변수" in r.json()["detail"]
+    r = preview(base.assign(c=[f"k{i % 25}" for i in range(60)]), algo="cox", features=("c",))
+    assert r.status_code == 400 and "2배" in r.json()["detail"]
+
+
+def test_survival_edge_cases_match_r():
+    """검토에서 나온 경계 사례: 기대 사건 0인 그룹(로그순위), 빈 값이 섞인 참/거짓 사건 열, 참/거짓 그룹 열, 점수 동점이 많은 Cox."""
+    import numpy as np
+    import pandas as pd
+
+    rng = np.random.default_rng(7)
+    n = 80
+    df = pd.DataFrame({"t": np.r_[rng.exponential(10, n - 2) + 2, [1.0, 1.5]], "e": np.r_[rng.random(n - 2) < 0.7, [False, False]],
+                       "g": np.r_[rng.choice(["a", "b"], n - 2), ["c", "c"]], "flag": rng.random(n) < 0.3})
+    df["e"] = df["e"].astype(object)
+    df.loc[5, "e"] = None  # 빈 값 → pandas는 object(True/False), R은 logical
+    ds = _upload_df(df, "edge.csv")
+    for algo, feats in (("kaplan_meier", ["g"]), ("kaplan_meier", ["flag"]), ("cox", ["flag"])):
+        exp = client.post("/api/experiments", json={"dataset_id": ds, "algorithm_id": algo, "target": "t", "features": feats,
+                                                    "group": "e", "hyperparams": {}}).json()
+        assert exp["status"] == "success", exp.get("error", "") + exp.get("log", "")[-2000:]
+        r = exp["result"]
+        if feats == ["g"]:
+            assert r["survival"]["logrank"]["df"] == 1  # 그룹 c는 기대 사건 0 → 자유도에서 빠짐
+        if algo == "cox":
+            assert [g["name"] for g in r["survival"]["groups"]] == ["위험 낮음", "위험 높음"]  # 점수 두 가지 → 두 그룹
+        if not RSCRIPT:
+            continue
+        rr = client.post(f"/api/experiments/{exp['id']}/r").json()
+        assert rr["status"] == "success", rr["error"]
+        cmp_ = rr["comparison"]
+        bad = [x for x in cmp_["metrics"] + cmp_["coefficients"] if (x["python"] is None) != (x["r"] is None)
+               or (x["python"] is not None and abs(x["r"] - x["python"]) > 1e-6 * max(1, abs(x["python"])))]
+        assert not bad, (algo, feats, bad)
