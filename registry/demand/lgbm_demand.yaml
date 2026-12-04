@@ -5,7 +5,6 @@ order: 2
 tasks: [forecast]
 input_mode: timeseries
 exog: true  # 피처 = 영향 변수 (선택)
-r_support: false  # 1차는 Python만
 description: "'어제·지난주 같은 요일의 수요, 최근 평균, 요일·월, 날씨·휴일' 같은 피처를 자동으로 만들어 LightGBM으로 학습하고, 한 시점씩 이어서 미래를 예측합니다. 실무 수요예측에서 가장 많이 쓰는 방식입니다."
 template: demand
 max_rows: 20000

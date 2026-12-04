@@ -225,6 +225,8 @@ def run_r_compare(exp_id: int):
         raise HTTPException(400, "Python 실행이 실패한 실험은 R과 비교할 수 없습니다.")
     if not get_algorithm(exp["algorithm_id"]).get("r_support", True):
         raise HTTPException(400, "이 모델은 Python 전용이라 R 코드가 없습니다.")
+    if "Python 전용 모델이라" in (exp["code_r"] or "")[:200]:
+        raise HTTPException(400, "이 실험은 이 모델의 R 버전이 생기기 전에 만들어져 R 코드가 없습니다. 같은 설정으로 다시 실행한 뒤 비교하세요.")
     ds = _dataset_or_404(exp["dataset_id"])
     algo = get_algorithm(exp["algorithm_id"])
     exp_dir = EXPERIMENTS_DIR / f"exp_{exp_id:05d}"

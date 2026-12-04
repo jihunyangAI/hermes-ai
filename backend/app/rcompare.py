@@ -206,7 +206,7 @@ def compare(algo: dict, py: dict, r: dict, same_split: bool, labels: dict | None
         "n": {"python": [py.get("n_train"), n_py], "r": [r.get("n_train"), n_r]},
         "feature_importance": r.get("feature_importance") or [],
         "agreement": (agr := selection_agreement(py.get("selection"), r.get("selection")) if algo["template"] == "select"
-                      else forecast_agreement(py.get("forecast"), r.get("forecast")) if algo["template"] == "timeseries" else agreement(labels)),
+                      else forecast_agreement(py.get("forecast"), r.get("forecast")) if algo["template"] in ("timeseries", "demand") else agreement(labels)),
         "verdict": _verdict(algo, metrics + extra + cv, coefs, same_split, agr),
     }
 
@@ -221,7 +221,7 @@ def _verdict(algo: dict, metrics: list[dict], coefs: list[dict], same_split: boo
         # 같은 성능이라도 고른 피처나 점수가 다르면 완전 일치가 아님
         exact = exact and agr["selected_jaccard"] == 1 and agr["score_rel_diff"] < 1e-4
         near = near and agr["selected_jaccard"] >= 0.6
-    if algo["template"] == "timeseries" and agr:
+    if algo["template"] in ("timeseries", "demand") and agr:
         fd = agr.get("forecast_rel_diff")
         exact = exact and fd is not None and fd < 1e-6
         near = (near or (fd is not None and fd < 1e-3)) and fd is not None and fd < 0.02 and agr["same_order"]
@@ -262,7 +262,7 @@ def _verdict(algo: dict, metrics: list[dict], coefs: list[dict], same_split: boo
     elif algo["template"] == "survival":
         points.append("생존분석은 데이터를 나누지 않고 **두 언어 모두 같은 전체 행**(빈 값이 있는 행 제외)으로 실행했습니다. "
                       "같은 데이터면 결과가 같아야 정상입니다.")
-    elif algo["template"] == "timeseries":
+    elif algo["template"] in ("timeseries", "demand"):
         points.append("두 언어 모두 **같은 학습/검증 구간**(마지막 시점들을 검증으로)으로 맞추고, 전체 데이터로 다시 학습해 미래를 예측했습니다.")
         if agr and agr.get("forecast_rel_diff") is not None:
             fd = agr["forecast_rel_diff"]
@@ -344,6 +344,12 @@ def _verdict(algo: dict, metrics: list[dict], coefs: list[dict], same_split: boo
                 "als": "추천 모델은 두 언어가 같은 숨긴 기록·같은 계산식·같은 동점 처리(인기 순 → 상품 이름 순)를 써서 보통 소수 여러 자리까지 같습니다. 행렬 분해의 시작값을 난수 대신 정해진 수열로 두어 두 언어가 같은 해에 도달합니다.",
                 "bias_baseline": "평점 예측은 두 언어가 같은 숨긴 평점으로 같은 계산을 번갈아 반복해 보통 소수 여러 자리까지 같습니다.",
                 "svd_rating": "평점 행렬 분해는 시작값을 난수 대신 정해진 수열로 두고 같은 규제 최소제곱을 번갈아 풀어, 두 언어가 같은 해에 도달합니다.",
+                "sarimax": "SARIMAX는 두 언어가 같은 영향 변수 행렬(Python이 만든 원-핫·미래 가정값)로 같은 '회귀 + 계절 ARIMA 오차' 모형을 최대우도로 풀지만, "
+                           "차분(d·D)이 있으면 우도의 정의가 다르고(statsmodels: 차분 전 계열에 확산 초기화, R arima: 차분한 계열의 정확 우도), "
+                           "AR·MA가 서로 거의 상쇄되는(예: sar1 ≈ 0.99, sma1 ≈ −0.97) 평평한 우도에서는 두 최적화가 다른 지점에 멈추기도 해 예측이 몇 % 다를 수 있습니다. "
+                           "계수의 부호·크기가 비슷하면 같은 모형으로 보고, 크게 다르면 차수를 줄여 보세요. "
+                           "상수항은 R의 '평균'을 statsmodels 기준(ARMA 식 안의 상수)으로 바꿔 비교합니다.",
+                "lgbm_demand": "LightGBM 수요예측은 두 언어가 같은 LightGBM 4 엔진을 결정적 설정(deterministic·한 스레드)으로 돌리고, Python이 만든 영향 변수 행렬·달력과 같은 피처 순서를 써서 보통 소수 여러 자리까지 같습니다.",
                 "croston": "Croston·SBA·TSB는 계산식이 정해진 지수평활이라, 두 언어가 같은 (시계열, 시점) 행렬과 같은 백테스트 구간을 쓰면 소수 여러 자리까지 같습니다.",
                 "lgbm_global": "전역 LightGBM은 두 언어가 같은 LightGBM 4 엔진을 결정적 설정(deterministic·한 스레드)으로 돌리고, 같은 행렬·달력·피처 순서(이동평균도 같은 순서로 더함)를 써서 보통 소수 여러 자리까지 같습니다. LightGBM 버전이 다르면 나무가 달라질 수 있습니다.",
                 "knn": "KNN은 R(kknn)이 원-핫 변수까지 표준화하고 거리가 같은 이웃을 다르게 처리해, 범주형 피처가 있으면 이웃이 조금 달라집니다.",

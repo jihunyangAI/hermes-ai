@@ -2042,6 +2042,10 @@ def test_demand_future_categories_and_privacy(tmp_path):
         assert 85 < fut.mean() < 130, fut  # 미래는 'B:흐림'(효과 0) 가정 → 약 100~130. 기준 범주(+80)로 잘못 바뀌면 180 근처
         summary = json.dumps(assistant._result_summary(exp["result"]), ensure_ascii=False)
         assert "맑음" not in summary and "흐림" not in summary and "weather" in summary
+        if RSCRIPT and algo == "lgbm_demand":  # 쉼표·콜론이 든 원-핫 열 이름도 R이 그대로 읽어 같은 결과
+            rr = client.post(f"/api/experiments/{exp['id']}/r").json()
+            assert rr["status"] == "success", rr["error"] + rr["log"][-3000:]
+            assert rr["comparison"]["verdict"]["level"] == "match", rr["comparison"]["metrics"]
 
 
 
@@ -2275,3 +2279,54 @@ def test_panel_time_grid():
     assert len(exp["result"]["panel"]["x"]) == 48 and exp["result"]["panel"]["period"] == 12
     rr = client.post(f"/api/experiments/{exp['id']}/r").json()
     assert rr["status"] == "success" and rr["comparison"]["verdict"]["level"] == "match", rr["comparison"]["metrics"]
+
+
+@pytest.mark.skipif(RSCRIPT is None, reason="R 없음")
+@pytest.mark.parametrize("algo,feats", [("lgbm_demand", BIKE_EXOG), ("lgbm_demand", []), ("sarimax", BIKE_EXOG)])
+def test_demand_r_parity(algo, feats):
+    """수요예측 R 버전: LightGBM은 Python이 만든 영향 변수 행렬·달력으로 소수 6자리까지 같고,
+    SARIMAX는 우도 정의(차분 초기화)가 달라 완전히 같지는 않지만 같은 모형(계수 부호·크기)이어야 한다."""
+    ds = _load("bike_demand")
+    exp = client.post("/api/experiments", json={"dataset_id": ds, "algorithm_id": algo, "target": "rentals", "group": "date",
+                                                "features": feats, "hyperparams": {}, "test_size": 0.1, "seed": 42}).json()
+    assert exp["status"] == "success", exp.get("error", "") + exp.get("log", "")[-2000:]
+    rr = client.post(f"/api/experiments/{exp['id']}/r").json()
+    assert rr["status"] == "success", rr["error"] + rr["log"][-3000:]
+    cmp = rr["comparison"]
+    assert cmp["same_split"]
+    if algo == "lgbm_demand":
+        assert cmp["verdict"]["level"] == "match" and cmp["agreement"]["forecast_rel_diff"] < 1e-6, cmp["metrics"]
+        return
+    assert cmp["agreement"]["forecast_rel_diff"] < 0.2 and cmp["agreement"]["same_order"]
+    coefs = {c["label"]: (c["python"], c["r"]) for c in cmp["coefficients"]}
+    for term in ("temp_c", "humidity", "windspeed_kmh", "weather_약한 비·눈", "ar1", "ma1"):
+        py, r = coefs[term]
+        assert py * r > 0 and abs(py - r) <= 0.15 * abs(py), (term, py, r)
+
+
+@pytest.mark.skipif(RSCRIPT is None, reason="R 없음")
+def test_demand_r_edge_cases():
+    """리뷰에서 R이 멈추던 경우: 'YYYY-MM' 월별 + 기본 SARIMAX, 검증 구간에만 값이 있는 행사 열, 이름이 ar로 시작하는 영향 변수."""
+    import numpy as np
+    import pandas as pd
+    rng = np.random.default_rng(6)
+    dm = pd.date_range("2008-01-01", periods=150, freq="MS")
+    monthly = pd.DataFrame({"m": dm.strftime("%Y-%m"), "y": 100 + 10 * np.sin(np.arange(150) / 12 * 2 * np.pi) + rng.normal(0, 2, 150)})
+    d = pd.date_range("2022-01-01", periods=200, freq="D")
+    x = rng.normal(0, 1, 200)
+    promo = np.zeros(200)
+    promo[-10:] = 1
+    daily = pd.DataFrame({"date": d.strftime("%Y-%m-%d"), "y": (100 + 3 * x + 10 * (d.dayofweek >= 5) + rng.normal(0, 2, 200)).round(3),
+                          "arrivals": x.round(3), "promo": promo})
+    cases = [(monthly, "ym.csv", "m", [], {}), (daily, "promo.csv", "date", ["arrivals", "promo"], {}),
+             (daily, "promo.csv", "date", ["arrivals"], {"d": 0, "season": "none", "yearly": False})]
+    for frame, name, time_col, feats, hp in cases:
+        exp = client.post("/api/experiments", json={"dataset_id": _upload_df(frame, name), "algorithm_id": "sarimax", "target": "y", "group": time_col,
+                                                    "features": feats, "hyperparams": hp, "test_size": 0.1, "seed": 42}).json()
+        assert exp["status"] == "success", exp.get("error", "") + exp.get("log", "")[-2000:]
+        rr = client.post(f"/api/experiments/{exp['id']}/r").json()
+        assert rr["status"] == "success", rr["error"] + rr["log"][-3000:]
+        assert rr["comparison"]["agreement"]["forecast_rel_diff"] < 0.05, (name, hp, rr["comparison"]["agreement"])
+        if hp.get("d") == 0:  # 상수항은 R의 평균을 statsmodels 기준으로 바꿔 비교 ('arrivals'가 AR 계수로 잘못 섞이지 않아야 함)
+            py, r = next((c["python"], c["r"]) for c in rr["comparison"]["coefficients"] if c["label"] == "intercept")
+            assert abs(py - r) < 0.02 * abs(py), (py, r)

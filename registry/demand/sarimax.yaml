@@ -5,7 +5,6 @@ order: 1
 tasks: [forecast]
 input_mode: timeseries
 exog: true  # 피처 = 영향 변수 (선택)
-r_support: false  # 1차는 Python만 (R forecast 패키지 대응은 2차)
 description: 계절 ARIMA에 날씨·휴일·가격 같은 영향 변수의 선형 효과와 연간 주기(사인·코사인 항)를 더해 수요를 예측합니다. 영향 변수마다 '수요를 얼마나 바꾸는지' 계수와 신뢰구간을 줍니다.
 template: demand
 max_rows: 3000

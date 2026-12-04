@@ -1,0 +1,284 @@
+{% set m = algo.id %}
+{% set seasonal = hp.period > 1 %}
+{% include "r/_header.j2" %}
+{% if m == "lgbm_demand" %}
+library(lightgbm)
+{% endif %}
+PERIOD <- {{ hp.period }}  # 계절 주기 ({{ "계절성 없음" if not seasonal else "한 주기 = " ~ hp.period ~ "시점" }})
+N_TEST <- {{ hp.n_test }}  # 검증 구간: 마지막 {{ hp.n_test }}시점
+HORIZON <- {{ hp.horizon }}  # 미래 예측 시점 수
+LOG <- {{ hp.log|r }}  # log(1 + 값) 변환 (0이 있어도 됨)
+{% if m == "sarimax" %}
+ORDER <- c({{ hp.p }}, {{ hp.d }}, {{ hp.q }})  # (p, d, q)
+SEASONAL_ORDER <- c({{ hp.P if seasonal else 0 }}, {{ hp.D if seasonal else 0 }}, {{ hp.Q if seasonal else 0 }})  # (P, D, Q)
+YEARLY <- {{ hp.yearly|r }}  # 연간 주기를 사인·코사인 항(푸리에 {{ hp.fourier }}쌍)으로 추가
+FOURIER <- {{ hp.fourier }}
+{% else %}
+PARAMS <- list(objective = "regression", learning_rate = {{ hp.learning_rate }}, num_leaves = {{ hp.num_leaves }},
+               min_data_in_leaf = {{ hp.min_child_samples }}, seed = {{ seed }}, verbose = -1,
+               deterministic = TRUE, force_row_wise = TRUE, num_threads = 1)  # Python과 같은 설정
+NROUNDS <- {{ hp.n_estimators }}
+LAGS <- {{ hp.lags|r }}  # 몇 시점 전 값을 피처로 쓸지
+ROLLS <- {{ hp.rolls|r }}  # 최근 몇 시점 평균을 피처로 쓸지
+{% endif %}
+
+{% include "r/_load.j2" %}
+TIME <- {{ group|r if group else "NULL" }}  # 시간 열 (없으면 행 순서)
+EXOG <- FEATURES  # 영향 변수 (날씨·가격·휴일 등) -- 비워도 됨
+
+# 2. 시계열 준비: 앞뒤의 빈 값은 자르고, 중간의 빈 값은 앞뒤 값을 직선으로 이어 채움
+y <- as.numeric(df[[TARGET]])
+ok <- which(!is.na(y))
+df <- df[min(ok):max(ok), , drop = FALSE]
+y <- y[min(ok):max(ok)]
+if (anyNA(y)) {
+  cat("중간의 빈 값", sum(is.na(y)), "개를 직선 보간으로 채웠습니다\n")
+  y <- approx(seq_along(y), y, xout = seq_along(y))$y
+}
+z <- if (LOG) log1p(y) else y  # 모형은 z에 맞추고, 예측은 원래 단위로 되돌림
+back <- if (LOG) expm1 else identity
+n <- length(z)
+n_train <- n - N_TEST
+cat("시계열", n, "시점 → 학습", n_train, "/ 검증(마지막)", N_TEST, "\n")
+
+# 3. 날짜와 미래 날짜: 날짜로 읽히면 요일·월 같은 달력 정보를 쓸 수 있음
+dates <- NULL
+if (!is.null(TIME) && !is.numeric(df[[TIME]])) {
+  tx <- trimws(as.character(df[[TIME]]))
+  if (all(grepl("^[0-9]{4}-[0-9]{1,2}$", tx))) tx <- paste0(tx, "-01")  # 'YYYY-MM' 월 형식 → 그 달 1일
+  p <- as.POSIXct(tx, tz = "UTC", tryFormats = c("%Y-%m-%dT%H:%M:%OS", "%Y-%m-%dT%H:%M", "%Y-%m-%d %H:%M:%OS", "%Y/%m/%d %H:%M:%OS",
+                                                 "%Y-%m-%d %H:%M", "%Y/%m/%d %H:%M", "%Y-%m-%d", "%Y/%m/%d"), optional = TRUE)
+  if (!anyNA(p)) dates <- p
+}
+if (!is.null(dates)) {
+  step <- median(diff(as.numeric(dates)))
+  add_months <- function(d, k) {  # 달을 더하되 날짜는 그 달의 마지막 날을 넘지 않게 (1월 31일 + 1달 = 2월 28·29일)
+    month_start <- function(mm) as.POSIXct(sprintf("%04d-%02d-01", mm %/% 12 + 1900, mm %% 12 + 1), tz = "UTC")
+    days_in <- function(mm) as.POSIXlt(month_start(mm + 1) - 86400)$mday
+    lt <- as.POSIXlt(d); m0 <- lt$year * 12 + lt$mon; mm <- m0 + k
+    first <- month_start(mm)
+    day <- if (lt$mday == days_in(m0)) days_in(mm) else min(lt$mday, days_in(mm))  # 월말 데이터는 계속 월말로 (pandas 월말 빈도와 같게)
+    first + (day - 1) * 86400 + (lt$hour * 3600 + lt$min * 60 + lt$sec)
+  }
+  future_dates <- if (step >= 28 * 86400) do.call(c, lapply(seq_len(HORIZON) * max(1, round(step / (30.44 * 86400))), function(k) add_months(dates[n], k)))
+                  else dates[n] + step * seq_len(HORIZON)
+  daily <- step <= 86400; hourly <- step < 86400
+} else {
+  future_dates <- NULL; daily <- FALSE; hourly <- FALSE
+  cat("시간 열이 날짜가 아니라 달력 정보(요일·월) 없이 예측합니다\n")
+}
+
+# 4. 영향 변수: 빈 값을 채우고 범주형은 원-핫(첫 범주 기준). 미래 값은 '과거 같은 시기(월·요일)'의 평균·최빈값으로 가정
+EXOG <- EXOG[vapply(EXOG, function(c) any(!is.na(df[[c]])), TRUE)]
+mode_of <- function(v) { v <- v[!is.na(v)]; tb <- table(v); sort(names(tb)[tb == max(tb)], method = "radix")[1] }  # 동점이면 작은 값
+KINDS <- list(); LEVELS <- list()
+raw <- data.frame(row.names = seq_len(n))
+for (c in EXOG) {
+  s <- df[[c]]
+  if (is.numeric(s) && length(unique(na.omit(s))) > 2) {
+    raw[[c]] <- approx(seq_len(n), s, xout = seq_len(n), rule = 2)$y; KINDS[[c]] <- "num"
+  } else if (is.numeric(s) && all(na.omit(s) %in% c(0, 1))) {
+    s[is.na(s)] <- as.numeric(mode_of(s)); raw[[c]] <- as.numeric(s); KINDS[[c]] <- "bin"
+  } else {
+    s <- as.character(s); s[is.na(s)] <- mode_of(s)
+    raw[[c]] <- s; KINDS[[c]] <- "cat"; LEVELS[[c]] <- sort(unique(s), method = "radix")
+  }
+}
+season_key <- function(dd, pos) {
+  if (!is.null(dd)) {
+    lt <- as.POSIXlt(dd)
+    if (hourly) return(paste(lt$mon, lt$wday, lt$hour))
+    return(if (daily) paste(lt$mon, lt$wday) else as.character(lt$mon))
+  }
+  as.character(if (PERIOD > 1) pos %% PERIOD else rep(0, length(pos)))
+}
+future_raw <- data.frame(row.names = seq_len(HORIZON))
+if (length(EXOG)) {
+  hk <- season_key(dates, 0:(n - 1)); fk <- season_key(future_dates, n:(n + HORIZON - 1))
+  for (c in EXOG) {
+    if (KINDS[[c]] == "num") {
+      g <- tapply(raw[[c]], hk, mean); v <- unname(g[fk]); v[is.na(v)] <- mean(raw[[c]])
+    } else {
+      g <- tapply(raw[[c]], hk, mode_of); v <- unname(g[fk]); v[is.na(v)] <- mode_of(raw[[c]])
+      if (KINDS[[c]] == "bin") v <- as.numeric(v)
+    }
+    future_raw[[c]] <- v
+  }
+}
+encode <- function(frame) {  # 수치·0/1 열은 그대로, 범주형은 뒤에 원-핫 (첫 범주 기준, pandas get_dummies와 같은 열 순서)
+  X <- frame[, vapply(EXOG, function(c) KINDS[[c]] != "cat", TRUE), drop = FALSE]
+  for (c in EXOG[vapply(EXOG, function(c) KINDS[[c]] == "cat", TRUE)]) for (lv in LEVELS[[c]][-1]) X[[paste0(c, "_", lv)]] <- as.numeric(frame[[c]] == lv)
+  X
+}
+X_all <- if (length(EXOG)) encode(raw) else data.frame(row.names = seq_len(n))
+X_future <- if (length(EXOG)) encode(future_raw) else data.frame(row.names = seq_len(HORIZON))
+keep <- vapply(X_all, function(v) isTRUE(sd(v) > 0), TRUE)
+X_all <- X_all[, keep, drop = FALSE]; X_future <- X_future[, keep, drop = FALSE]
+{% if m == "sarimax" %}
+# 5. 연간 주기(푸리에 항): 날짜만으로 계산되므로 미래 값도 정확히 앎
+if (YEARLY && !is.null(dates)) {
+  fourier <- function(dd) {
+    doy <- (as.POSIXlt(dd)$yday) / 365.25
+    out <- data.frame(row.names = seq_along(dd))
+    for (k in seq_len(FOURIER)) { out[[paste0("연간sin_", k)]] <- sin(2 * pi * k * doy); out[[paste0("연간cos_", k)]] <- cos(2 * pi * k * doy) }
+    out
+  }
+  X_all <- cbind(X_all, fourier(dates)); X_future <- cbind(X_future, fourier(future_dates))
+}
+{% endif %}
+# 헤르메스 앱의 [R로 실행해 비교]에서는 Python이 만든 영향 변수 행렬·달력을 그대로 씀 (직접 실행 시 무시됨)
+hdir <- dirname(Sys.getenv("HERMES_TEST_ROWS"))
+parity <- nzchar(Sys.getenv("HERMES_TEST_ROWS"))
+if (parity) {
+  rd <- function(f) read.csv(file.path(hdir, f), check.names = FALSE, encoding = "UTF-8")
+  if (file.exists(file.path(hdir, "demand_x.csv"))) { X_all <- rd("demand_x.csv"); X_future <- rd("demand_xf.csv") }
+  else { X_all <- data.frame(row.names = seq_len(n)); X_future <- data.frame(row.names = seq_len(HORIZON)) }
+  names(X_all) <- enc2utf8(names(X_all)); names(X_future) <- enc2utf8(names(X_future))
+  stopifnot(nrow(X_all) == n, nrow(X_future) == HORIZON)  # Python과 같은 시점 수여야 함
+}
+EXOG_COLS <- names(X_all)
+cat("영향 변수", length(EXOG), "개 → 모형 입력", ncol(X_all), "열:", if (ncol(X_all)) paste(EXOG_COLS, collapse = ", ") else "(없음)", "\n")
+{% if m == "sarimax" %}
+
+# 6. SARIMAX 적합: 회귀 + 계절 ARIMA 오차 (최대우도, 칼만 필터)
+XA <- if (ncol(X_all)) as.matrix(X_all) else NULL
+XF <- if (ncol(X_future)) as.matrix(X_future) else NULL
+fit <- function(series, X) {
+  if (!is.null(X)) {  # 이 구간에서 값이 하나뿐인 영향 변수(예: 검증 구간에만 있는 행사)는 추정할 수 없어 빼고 적합
+    X <- X[, apply(X, 2, function(v) isTRUE(sd(v) > 0)), drop = FALSE]
+    if (!ncol(X)) X <- NULL
+  }
+  one <- function(method) arima(ts(series, frequency = PERIOD), order = ORDER, seasonal = list(order = SEASONAL_ORDER, period = PERIOD), xreg = X,
+                                include.mean = ORDER[2] + SEASONAL_ORDER[2] == 0, method = method, SSinit = "Rossignol2011",
+                                optim.control = list(maxit = 1000))
+  m <- tryCatch(one("ML"), error = function(e) { cat("최대우도 적합이 수치 오류로 멈춰 CSS-ML로 다시 적합합니다:", conditionMessage(e), "\n"); one("CSS-ML") })
+  m$call$xreg <- X  # predict()가 적합 때의 영향 변수를 다시 찾을 수 있게 값으로 넣어 둠
+  m$xcols <- colnames(X)
+  m
+}
+newx <- function(m, X) if (is.null(m$xcols)) NULL else X[, m$xcols, drop = FALSE]  # 적합에 쓴 열만
+cat("[진행 20%] 모형 적합\n"); flush.console()
+model <- fit(z[seq_len(n_train)], if (is.null(XA)) NULL else XA[seq_len(n_train), , drop = FALSE])
+print(model)
+fc <- predict(model, n.ahead = N_TEST, newxreg = if (is.null(XA)) NULL else newx(model, XA[(n_train + 1):n, , drop = FALSE]))
+pred_z <- as.numeric(fc$pred); se_z <- as.numeric(fc$se)
+skip <- ORDER[2] + SEASONAL_ORDER[2] * PERIOD  # 차분 때문에 첫 시점들의 잔차는 의미가 없어 뺌
+resid <- as.numeric(residuals(model))[(skip + 1):n_train]
+fitdf <- ORDER[1] + ORDER[3] + SEASONAL_ORDER[1] + SEASONAL_ORDER[3]
+{% else %}
+
+# 5. 피처 만들기: 몇 시점 전 값(시차) · 최근 평균 · 달력 · 영향 변수
+calendar_of <- function(dd) {
+  if (is.null(dd)) return(NULL)
+  lt <- as.POSIXlt(dd); dow <- (lt$wday + 6) %% 7
+  cal <- if (daily) data.frame(dow = dow, month = lt$mon + 1, doy = lt$yday + 1, weekend = as.integer(dow >= 5)) else data.frame(month = lt$mon + 1, doy = lt$yday + 1)
+  if (hourly) cal$hour <- lt$hour
+  cal
+}
+CAL <- if (!is.null(dates)) calendar_of(c(dates, future_dates)) else NULL
+if (parity) CAL <- if (file.exists(file.path(hdir, "demand_cal.csv"))) read.csv(file.path(hdir, "demand_cal.csv")) else NULL  # Python이 날짜로 못 읽었으면 달력 없이
+if (!is.null(CAL)) stopifnot(nrow(CAL) == n + HORIZON)
+XK <- if (ncol(X_all)) paste0("x", seq_len(ncol(X_all)) - 1) else character(0)  # 영향 변수는 내부 이름(x0, x1…)으로
+COLS <- c(paste0("lag", LAGS), paste0("mean", ROLLS), names(CAL), XK)
+XM <- as.matrix(rbind(as.matrix(X_all), as.matrix(X_future)))  # 시점 1..n = 실제, n+1.. = 미래 가정값
+row_of <- function(hist, t, xrow) {  # t시점(1부터)의 피처: t 이전 값만 씀
+  c(vapply(LAGS, function(k) hist[t - k], 0),
+    vapply(ROLLS, function(w) { acc <- 0; for (v in hist[(t - w):(t - 1)]) acc <- acc + v; acc / w }, 0),
+    if (!is.null(CAL)) unlist(CAL[xrow, ]) else NULL, if (length(XK)) XM[xrow, ] else NULL)
+}
+START <- max(c(LAGS, ROLLS))
+fit <- function(series, upto) {
+  X <- do.call(rbind, lapply((START + 1):upto, function(t) row_of(series, t, t)))
+  colnames(X) <- COLS
+  lgb.train(params = PARAMS, data = lgb.Dataset(X, label = series[(START + 1):upto]), nrounds = NROUNDS, verbose = -1)
+}
+recursive <- function(model, series, start, steps) {  # 한 시점씩 예측하고, 그 예측값을 다음 시점의 시차 피처로 다시 씀
+  hist <- series[seq_len(start)]
+  for (i in seq_len(steps)) {
+    x <- matrix(row_of(hist, start + i, start + i), nrow = 1, dimnames = list(NULL, COLS))
+    hist <- c(hist, predict(model, x))
+  }
+  hist[start + seq_len(steps)]
+}
+if (n_train - START < 30) stop("시차 피처를 만들고 나면 학습 시점이 ", n_train - START, "개뿐입니다. 데이터를 늘리거나 검증 비율을 줄이세요.")
+cat("[진행 20%] 모형 적합\n"); flush.console()
+# 예측 구간의 폭: 학습 구간 끝부분을 한 번 더 떼어 같은 방식으로 예측해 본 오차로 정함 (경험적 95% 구간)
+n_in <- max(5, min(N_TEST, (n_train - START) %/% 4))
+inner <- fit(z, n_train - n_in)
+inner_err <- z[(n_train - n_in + 1):n_train] - recursive(inner, z, n_train - n_in, n_in)
+Q95 <- unname(quantile(abs(inner_err), 0.95))
+model <- fit(z, n_train)
+pred_z <- recursive(model, z, n_train, N_TEST)
+se_z <- rep(Q95 / qnorm(0.975), N_TEST)
+fitdf <- 0
+{% endif %}
+
+# 7. 검증: 마지막 {{ hp.n_test }}시점을 예측해 실제 값과 비교 (원래 단위). 영향 변수는 검증 구간의 실제 값을 씀
+cat("[진행 60%] 검증 구간 예측\n"); flush.console()
+Z <- qnorm(0.975)  # 95% 예측 구간
+pred <- back(pred_z); lo <- back(pred_z - Z * se_z); hi <- back(pred_z + Z * se_z)
+if (LOG || all(y >= 0)) { pred <- pmax(pred, 0); lo <- pmax(lo, 0); hi <- pmax(hi, 0) }  # 수요는 음수가 될 수 없음
+truth <- y[(n_train + 1):n]
+err <- truth - pred
+{% if m == "lgbm_demand" %}
+# 잔차 자기상관은 '한 시점 앞' 오차로 봄 (실제 직전 값을 넣고 검증 구간을 예측)
+one <- do.call(rbind, lapply((n_train + 1):n, function(t) row_of(z, t, t))); colnames(one) <- COLS
+resid <- z[(n_train + 1):n] - predict(model, one)
+{% endif %}
+# 비교 기준: 단순 예측 ({{ "한 주기 전 같은 시점 값" if seasonal else "마지막 값" }}을 그대로 씀)
+naive <- if (PERIOD > 1) y[n_train - PERIOD + ((seq_len(N_TEST) - 1) %% PERIOD) + 1] else rep(y[n_train], N_TEST)
+result_metrics <- list(rmse = sqrt(mean(err^2)), mae = mean(abs(err)))
+if (all(truth > 0)) result_metrics$mape <- mean(abs(err) / truth)
+if (sum(abs(truth)) > 0) result_metrics$wape <- sum(abs(err)) / sum(abs(truth))  # WAPE: 전체 수요 대비 오차 합
+result_metrics$naive_rmse <- sqrt(mean((truth - naive)^2))
+if (result_metrics$naive_rmse > 0) result_metrics$skill <- 1 - result_metrics$rmse / result_metrics$naive_rmse
+{% if m == "sarimax" %}
+result_metrics$aic <- model$aic
+{% endif %}
+LAG <- max(1, min(if (PERIOD > 1) 2 * PERIOD else 10, length(resid) %/% 5))
+if (LAG > fitdf && var(resid) > 0) result_metrics$ljung_box_p <- Box.test(resid, lag = LAG, type = "Ljung-Box", fitdf = fitdf)$p.value
+print(round(unlist(result_metrics), 4))
+
+# 8. 전체 데이터로 다시 학습해 미래 {{ hp.horizon }}시점 예측 (미래의 영향 변수는 가정값)
+cat("[진행 80%] 전체 데이터로 미래 예측\n"); flush.console()
+{% if m == "sarimax" %}
+final <- fit(z, XA)
+ffc <- predict(final, n.ahead = HORIZON, newxreg = if (is.null(XF)) NULL else newx(final, XF))
+fz <- as.numeric(ffc$pred); fse <- as.numeric(ffc$se)
+est <- coef(final); se <- sqrt(diag(final$var.coef))[names(est)]
+if ("intercept" %in% names(est)) {  # R은 '평균', Python(statsmodels)은 ARMA 식 안의 상수 c = 평균 × (1 − Σar)(1 − Σsar) → 같은 기준으로 맞춤
+  ar <- grepl("^ar[0-9]+$", names(est)); sar <- grepl("^sar[0-9]+$", names(est))
+  a1 <- 1 - sum(est[ar]); s1 <- 1 - sum(est[sar]); mu <- unname(est["intercept"])
+  g <- setNames(numeric(length(est)), names(est))  # c를 각 계수로 미분한 값 (델타 방법)
+  g["intercept"] <- a1 * s1; g[ar] <- -mu * s1; g[sar] <- -mu * a1
+  V <- final$var.coef[names(est), names(est)]
+  est["intercept"] <- mu * a1 * s1; se["intercept"] <- sqrt(drop(t(g) %*% V %*% g))
+}
+zval <- est / se
+coef_table <- data.frame(term = names(est), coef = unname(est), std_err = unname(se), p_value = 2 * pnorm(-abs(zval)),
+                         ci_low = unname(est - Z * se), ci_high = unname(est + Z * se), row.names = NULL)
+print(coef_table, digits = 4)
+feature_importance <- list()
+{% else %}
+final <- fit(z, n)
+fz <- recursive(final, z, n, HORIZON)
+fq <- if (N_TEST >= 5) unname(quantile(abs(z[(n_train + 1):n] - pred_z), 0.95)) else Q95  # 미래 구간 폭: 검증 구간의 실제 오차
+fse <- rep(fq / Z, HORIZON)
+coef_table <- data.frame(term = character(0), coef = numeric(0), std_err = numeric(0), p_value = numeric(0), ci_low = numeric(0), ci_high = numeric(0))
+LABELS <- c(setNames(paste0(LAGS, "시점 전 값"), paste0("lag", LAGS)), setNames(paste0("최근 ", ROLLS, "시점 평균"), paste0("mean", ROLLS)),
+            dow = "요일", month = "월", doy = "연중 일자", weekend = "주말", hour = "시각", setNames(EXOG_COLS, XK))
+imp <- lgb.importance(final)
+feature_importance <- lapply(seq_len(min(20, nrow(imp))), function(i) list(feature = unname(LABELS[imp$Feature[i]]), value = imp$Gain[i]))
+print(imp)
+{% endif %}
+future <- back(fz); future_lo <- back(fz - Z * fse); future_hi <- back(fz + Z * fse)
+if (LOG || all(y >= 0)) { future <- pmax(future, 0); future_lo <- pmax(future_lo, 0); future_hi <- pmax(future_hi, 0) }
+print(head(data.frame(예측 = future, 하한 = future_lo, 상한 = future_hi), 24), digits = 6)
+
+# 9. 그림: 실제 값 + 검증 구간 예측 + 미래 예측 (95% 구간)
+plot(seq_len(n), y, type = "l", xlim = c(1, n + HORIZON), ylim = range(c(y, lo, hi, future_lo, future_hi)),
+     xlab = if (is.null(TIME)) "시점" else TIME, ylab = TARGET, main = "{{ algo.name }} 예측")
+lines((n_train + 1):n, pred, col = "orange", lwd = 2)
+lines((n + 1):(n + HORIZON), future, col = "blue", lwd = 2)
+lines((n + 1):(n + HORIZON), future_lo, col = "blue", lty = 2); lines((n + 1):(n + HORIZON), future_hi, col = "blue", lty = 2)
+abline(v = n_train + 0.5, lty = 3)

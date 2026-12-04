@@ -858,7 +858,7 @@ def _packages(spec: Spec) -> tuple[str, list[str]]:
     if spec.algo["template"] == "timeseries":
         return "pandas numpy scipy statsmodels", []
     if spec.algo["template"] == "demand":
-        return "pandas numpy scipy statsmodels" + (" lightgbm" if a == "lgbm_demand" else ""), []
+        return "pandas numpy scipy statsmodels" + (" lightgbm" if a == "lgbm_demand" else ""), ["lightgbm"] if a == "lgbm_demand" else []
     if spec.algo["template"] == "survival":
         return "pandas numpy scipy statsmodels", ["survival"]
     if spec.algo["template"] == "panel":
