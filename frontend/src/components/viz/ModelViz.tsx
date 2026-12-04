@@ -9,6 +9,7 @@ import { C, Empty, mean, normInv, pdpPick, sd } from './common'
 import { diagnosticCards } from './diagCards'
 import { explainCards } from './explainCards'
 import { ReportBar } from './ReportBar'
+import { recommendCards } from './recommendCards'
 import { exogEffectCard, forecastCards, reductionCards, selectionCards, survivalCards, unsupervisedCards } from './taskCards'
 
 // ---------------------------------------------------------------- 모델 결과 탭: 카드를 만들고 묶음(한눈에 / 진단 / 영향)으로 나눠 놓는다
@@ -23,6 +24,7 @@ export function ModelViz({ exp, onNotify }: { exp: Experiment; onNotify: (m: str
   const exogCard = r.forecast ? exogEffectCard(exp) : null
   if (exogCard) cards.push(exogCard)
   if (r.survival) cards.push(...survivalCards(exp))
+  if (r.recommend) cards.push(...recommendCards(exp))
   if (pl.confusion_matrix) cards.push(<ConfusionCard key="cm" section="summary" exp={exp} />)
   if (pl.roc_curve) {
     const roc = pl.roc_curve

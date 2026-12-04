@@ -16,6 +16,7 @@ interface Props {
   tsMode: boolean // 시계열: 값 열 + 시간 열(선택)
   exogMode: boolean // 수요예측: 시계열 + 영향 변수(선택)
   svMode: boolean // 생존분석: 시간 열 + 사건 여부 열 + 그룹(KM)·설명 변수(Cox)
+  recMode: boolean // 추천: 상품 열 + 사용자 열 + 시간 열(선택)
   kmMode: boolean // 카플란-마이어: 피처 대신 그룹 열 하나(선택)
   group: string | null
   onGroup: (g: string) => void
@@ -53,7 +54,7 @@ export function DataPanel(p: Props) {
   const unsup = !!p.unsupTask
   const excluded = unsup ? p.reference : p.target // 피처 목록에서 빠지는 열
   const isFeat = (c: Column) => c.name !== excluded && !((p.svMode || p.exogMode) && c.name === p.group) // 생존분석은 사건 여부 열, 수요예측은 시간 열도 뺌
-  const exampleGroups = (['classification', 'regression', 'test', 'clustering', 'anomaly', 'reduction', 'forecast', 'survival'] as Task[])
+  const exampleGroups = (['classification', 'regression', 'test', 'clustering', 'anomaly', 'reduction', 'forecast', 'survival', 'recommend'] as Task[])
     .map((t) => [t, p.examples.filter((ex) => ex.task === t)] as const).filter(([, xs]) => xs.length > 0)
 
   const onDrop = (e: React.DragEvent) => {
@@ -149,7 +150,7 @@ export function DataPanel(p: Props) {
             </>
           ) : (
             <label className="field">
-              <span>{p.groupMode ? '비교할 값 (수치형)' : p.tsMode ? '예측할 값 (수치형 시계열)' : p.svMode ? '생존시간 (사건까지 또는 관찰 끝까지)' : '타겟 (예측할 변수)'}</span>
+              <span>{p.groupMode ? '비교할 값 (수치형)' : p.tsMode ? '예측할 값 (수치형 시계열)' : p.svMode ? '생존시간 (사건까지 또는 관찰 끝까지)' : p.recMode ? '상품 열 (무엇을 추천할지 — 상품명·상품 ID)' : '타겟 (예측할 변수)'}</span>
               <select value={p.target} onChange={(e) => p.onTarget(e.target.value)}>
                 {cols.map((c) => (
                   <option key={c.name} value={c.name}>{c.name} · {KIND_BADGE[c.kind]}</option>
@@ -158,7 +159,29 @@ export function DataPanel(p: Props) {
             </label>
           )}
 
-          {unsup ? null : p.svMode ? (
+          {unsup ? null : p.recMode ? (
+            <>
+              <label className="field">
+                <span>사용자 열 <em className="muted">(누가 샀는지 — 고객 ID 등)</em></span>
+                <select value={p.group ?? ''} onChange={(e) => p.onGroup(e.target.value)}>
+                  <option value="">— 선택 —</option>
+                  {cols.filter((c) => c.name !== p.target).map((c) => (
+                    <option key={c.name} value={c.name}>{c.name} · {c.unique.toLocaleString()}명</option>
+                  ))}
+                </select>
+              </label>
+              <label className="field">
+                <span>시간 열 <em className="muted">(선택 · 구매 일시)</em></span>
+                <select value={p.features[0] ?? ''} onChange={(e) => p.onFeatures(e.target.value ? [e.target.value] : [])}>
+                  <option value="">— 없음 (무작위로 일부 상품을 숨겨 검증) —</option>
+                  {cols.filter((c) => c.name !== p.target && c.name !== p.group).map((c) => (
+                    <option key={c.name} value={c.name}>{c.name} · {KIND_BADGE[c.kind]}</option>
+                  ))}
+                </select>
+                <em className="muted small">시간 열이 있으면 사용자마다 마지막 구매를 숨기고 그 전 기록으로 맞히는지 봅니다 (실제 추천과 같은 조건). 같은 사용자·같은 시점의 구매를 장바구니 하나로 봅니다.</em>
+              </label>
+            </>
+          ) : p.svMode ? (
             <>
               <label className="field">
                 <span>사건 여부 열 <em className="muted">(값 두 가지: 1/0 · 참/거짓 · 이탈/유지 등)</em></span>
@@ -219,7 +242,7 @@ export function DataPanel(p: Props) {
             </label>
           )}
 
-          {!p.groupMode && (!p.tsMode || p.exogMode) && !p.kmMode && (
+          {!p.groupMode && (!p.tsMode || p.exogMode) && !p.kmMode && !p.recMode && (
             <div className="field">
               <span>
                 {p.svMode ? '설명 변수' : p.exogMode ? '영향 변수 (선택 — 날씨·휴일·가격 등)' : '피처'} ({p.features.filter((f) => f !== p.group || !(p.svMode || p.exogMode)).length}/{cols.filter(isFeat).length})
@@ -266,12 +289,32 @@ export function DataPanel(p: Props) {
             </details>
           )}
 
+          {p.recMode && (
+            <details className="field split">
+              <summary>검증 설정 <span className="muted">— {p.features[0] ? '사용자마다 마지막 구매를 숨김' : `사용자마다 상품 ${Math.round(p.testSize * 100)}%를 무작위로 숨김`}</span></summary>
+              {!p.features[0] && (
+                <>
+                  <label>
+                    숨길 비율 <b>{Math.round(p.testSize * 100)}%</b>
+                    <input type="range" min={0.1} max={0.5} step={0.05} value={p.testSize} onChange={(e) => p.onTestSize(+e.target.value)} />
+                  </label>
+                  <label>
+                    랜덤 시드
+                    <input type="number" value={p.seed} onChange={(e) => p.onSeed(Math.trunc(+e.target.value))} />
+                  </label>
+                </>
+              )}
+              <p className="muted">추천은 행을 무작위로 섞어 나누지 않고, 사용자마다 <b>나중 구매</b>를 숨긴 뒤 그 전 기록으로 상위 K개를 추천해 맞히는지 봅니다.
+                정답은 숨긴 구매 중 그 사용자가 처음 산 상품이고, 이미 산 상품은 추천에서 뺍니다. 모든 모델을 '인기 상품 추천'과 같은 조건으로 비교합니다.</p>
+            </details>
+          )}
+
           {p.svMode && (
             <p className="muted small field">생존분석은 데이터를 나누지 않고 전체 행을 씁니다 (사용하는 열에 빈 값이 있는 행은 제외).
               {p.kmMode ? ' 그룹별 생존곡선을 로그순위 검정으로 비교합니다.' : ' 범주형 변수는 첫 수준(가나다·알파벳 순)을 기준으로 위험비를 구합니다.'}</p>
           )}
 
-          {!p.groupMode && !unsup && !p.tsMode && !p.svMode && (
+          {!p.groupMode && !unsup && !p.tsMode && !p.svMode && !p.recMode && (
             <details className="field split">
               <summary>전처리 · 분할 설정 <span className="muted">— 테스트 {Math.round(p.testSize * 100)}% · {p.cvFolds ? `${p.cvFolds}겹 교차검증` : '교차검증 끔'}{p.deepAvailable && p.deep ? ' · 심화 진단' : ''}</span></summary>
               <label>

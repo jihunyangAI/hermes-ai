@@ -1,0 +1,43 @@
+id: popularity
+part: recommend
+name: 인기 기반 추천 (기준선)
+order: 1
+tasks: [recommend]
+input_mode: recommend
+r_support: false  # 1차는 Python만
+description: 모든 사용자에게 '가장 많은 사람이 산 상품'을 같은 순서로 추천합니다. 개인화는 없지만 의외로 강해서, 다른 추천 모델이 이것보다 나은지 보는 기준선입니다.
+template: recommend
+max_rows: 1000000
+hyperparameters:
+  - key: k
+    label: 추천 개수 (K)
+    type: int
+    widget: slider
+    default: 10
+    min: 1
+    max: 50
+    step: 1
+    help: 사용자마다 몇 개를 추천할지입니다. 지표(정밀도·재현율·NDCG@K)도 상위 K개로 계산합니다.
+    map: { python: K }
+references:
+  - { type: paper, title: "Cremonesi, Koren & Turrin (2010), Performance of recommender algorithms on top-N recommendation tasks", url: "https://doi.org/10.1145/1864708.1864721" }
+  - { type: book, title: "Aggarwal (2016), Recommender Systems: The Textbook — 7장 평가", url: "https://doi.org/10.1007/978-3-319-29659-3" }
+  - { type: doc, title: "UCI Online Retail (Chen, 2015) — 예제 데이터, CC BY 4.0", url: "https://archive.ics.uci.edu/dataset/352/online+retail" }
+guide:
+  how: 학습 기간에 상품마다 산 사용자 수를 세고, 많은 순서대로 추천합니다 (사용자가 이미 산 상품은 뺌).
+  strengths:
+  - 계산이 즉시 끝나고, 처음 온 사용자(기록 없음)에게도 쓸 수 있습니다
+  - 다른 모델이 '그냥 인기 상품'보다 나은지 판단하는 기준이 됩니다
+  good_when:
+  - 새 추천 모델을 평가하기 전 기준 점수를 잡을 때
+  - 사용자 기록이 거의 없을 때
+  weaknesses:
+  - issue: 모두에게 같은 상품을 추천해 개인 취향을 반영하지 못합니다
+    fix: 아이템 협업 필터링이나 행렬 분해(ALS)와 비교하세요
+  - issue: 인기 상품만 계속 추천돼 커버리지(추천된 상품 비율)가 매우 낮습니다
+    fix: 커버리지 지표를 함께 보세요
+  tries:
+  - 같은 데이터로 아이템 협업 필터링을 실행해 NDCG@K 비교
+  - K를 5·20으로 바꿔 지표가 어떻게 변하는지 보기
+  params:
+    k: { meaning: 사용자마다 추천하는 상품 수, up: 더 많이 맞히지만(재현율↑) 정밀도는 떨어짐, down: 맨 위 몇 개의 정확도에 집중 }

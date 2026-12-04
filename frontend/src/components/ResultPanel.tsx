@@ -76,7 +76,7 @@ export function ResultPanel(p: Props) {
         />
         {p.running && p.tab !== 'chat' && <RunProgress label={p.tuning ? '헤르메스가 하이퍼파라미터를 탐색하고 있습니다 (끝나면 최적값으로 실험을 실행합니다)' : '헤르메스가 실험 중입니다'} />}
         {!p.running && p.tab === 'summary' && <Summary exp={exp} onNotify={p.onNotify} onDataset={p.onDataset} onSelectFeatures={p.onSelectFeatures} />}
-        {!p.running && p.tab === 'summary' && exp && !p.stale && !isUnsupervised(exp.task) && exp.task !== 'forecast' && exp.task !== 'survival' && !exp.result?.selection && <ModelPredict key={exp.id} exp={exp} running={p.running} onNotify={p.onNotify} />}
+        {!p.running && p.tab === 'summary' && exp && !p.stale && !isUnsupervised(exp.task) && exp.task !== 'forecast' && exp.task !== 'survival' && exp.task !== 'recommend' && !exp.result?.selection && <ModelPredict key={exp.id} exp={exp} running={p.running} onNotify={p.onNotify} />}
         {!p.running && (p.tab === 'python' || p.tab === 'r') && (
           <CodeView lang={p.tab} code={code?.[p.tab] ?? null} expId={showPreview || (p.tab === 'r' && pyOnly) ? undefined : exp?.id} error={showPreview ? p.previewError : null} isPreview={showPreview} onNotify={p.onNotify} />
         )}
@@ -119,8 +119,8 @@ function Summary({ exp, onNotify, onDataset, onSelectFeatures }: { exp: Experime
             <div className="m-value">{fmt(v)}</div>
           </div>
         ))}
-        {r.n_train !== undefined && <div className="metric alt"><div className="m-label">{r.forecast ? '학습 / 검증 (시점)' : '학습 / 테스트'}</div><div className="m-value small">{r.n_train} / {r.n_test}</div></div>}
-        {r.n_rows !== undefined && !r.survival && <div className="metric alt"><div className="m-label">사용한 행 · 열</div><div className="m-value small">{r.n_rows.toLocaleString()} · {r.n_encoded}</div></div>}
+        {r.n_train !== undefined && <div className="metric alt"><div className="m-label">{r.forecast ? '학습 / 검증 (시점)' : r.recommend ? '학습 / 숨긴 기록' : '학습 / 테스트'}</div><div className="m-value small">{r.n_train} / {r.n_test}</div></div>}
+        {r.n_rows !== undefined && !r.survival && !r.recommend && <div className="metric alt"><div className="m-label">사용한 행 · 열</div><div className="m-value small">{r.n_rows.toLocaleString()} · {r.n_encoded}</div></div>}
       </div>
 
       {isUnsupervised(r.task) && <Unsupervised exp={exp} r={r} onNotify={onNotify} onDataset={onDataset} />}

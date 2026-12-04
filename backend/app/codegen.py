@@ -12,9 +12,9 @@ from jinja2 import Environment, FileSystemLoader, StrictUndefined
 
 from . import components, datasets, store
 from .config import TEMPLATES_DIR
-from .registry import SpecError, get_algorithm, resolve_hyperparams
+from .registry import SpecError, get_algorithm, load_registry, resolve_hyperparams
 
-TASK_LABEL = {"regression": "회귀", "classification": "분류", "test": "가설검정", "clustering": "군집", "anomaly": "이상치 탐지", "reduction": "차원축소", "forecast": "시계열 예측", "survival": "생존분석"}
+TASK_LABEL = {"regression": "회귀", "classification": "분류", "test": "가설검정", "clustering": "군집", "anomaly": "이상치 탐지", "reduction": "차원축소", "forecast": "시계열 예측", "survival": "생존분석", "recommend": "추천"}
 R_ENCODING = {"utf-8-sig": "UTF-8-BOM", "utf-8": "UTF-8", "cp949": "CP949", "latin-1": "latin1"}
 
 
@@ -87,6 +87,8 @@ def build_spec(payload: dict) -> Spec:
         return _timeseries_spec(ds, algo, df, cols, payload)
     if algo["input_mode"] == "survival":
         return _survival_spec(ds, algo, df, cols, payload)
+    if algo["input_mode"] == "recommend":
+        return _recommend_spec(ds, algo, df, cols, payload)
 
     target = payload.get("target")
     if target not in cols:
@@ -519,6 +521,71 @@ def _survival_spec(ds: dict, algo: dict, df: pd.DataFrame, cols: list[str], payl
     return Spec(ds, algo, "survival", target, features, event_col, hp, 0.2, 42, warnings, 0, num_features)
 
 
+MAX_REC_ITEMS = 5000  # 상품×상품 표를 메모리에 만드는 모델(아이템 협업 필터링·연관 규칙)의 상품 수 상한
+
+
+def _recommend_spec(ds: dict, algo: dict, df: pd.DataFrame, cols: list[str], payload: dict) -> Spec:
+    """추천: target = 상품 열, group = 사용자 열, features = 시간 열(선택, 0~1개 -- 마지막 구매를 검증에 씀)."""
+    item, user = payload.get("target"), payload.get("group") or None
+    if item not in cols:
+        raise SpecError("추천할 상품(아이템) 열을 선택해 주세요.")
+    if not user or user not in cols or user == item:
+        raise SpecError("사용자 열을 선택해 주세요 (고객 ID처럼 누가 샀는지 나타내는 열, 상품 열과 달라야 합니다).")
+    features = list(dict.fromkeys(f for f in payload.get("features") or [] if f not in (item, user)))
+    if missing := [f for f in features if f not in cols]:
+        raise SpecError(f"없는 열이 있습니다: {', '.join(missing)}")
+    if len(features) > 1:
+        raise SpecError("시간 열은 하나만 고를 수 있습니다 (구매 일시처럼 순서를 나타내는 열).")
+    try:
+        test_size = float(payload.get("test_size", 0.2))
+        seed = int(payload.get("seed", 42))
+    except (TypeError, ValueError):
+        raise SpecError("검증 비율과 랜덤 시드는 숫자여야 합니다.") from None
+    if not features and not 0.1 <= test_size <= 0.5:  # 숨길 비율은 시간 열이 없을 때만 씀
+        raise SpecError("숨길 비율은 0.1 ~ 0.5 사이여야 합니다.")
+    if not 0 <= seed < 2**31:
+        raise SpecError("랜덤 시드는 0 이상 2147483647 이하의 정수여야 합니다.")
+    warnings: list[str] = []
+    d = df[[user, item] + features].dropna()
+    if len(d) < len(df):
+        warnings.append(f"사용하는 열 중 빈 값이 있는 {len(df) - len(d):,}행을 빼고 {len(d):,}건으로 분석합니다.")
+    if algo.get("max_rows") and len(d) > algo["max_rows"]:
+        raise SpecError(f"{algo['name']}은(는) {algo['max_rows']:,}건 이하에만 쓸 수 있습니다 (현재 {len(d):,}건).")
+    if features:
+        t = d[features[0]]
+        if pd.api.types.is_numeric_dtype(t):
+            if not re.search(r"(?i)(date|time|day|week|month|year|order|seq|step|session|일|시간|시각|주|월|연도|순서|회차)", features[0]):
+                warnings.append(f"숫자 열 '{features[0]}'을(를) 시간 순서로 씁니다 (값이 가장 큰 행을 마지막 구매로 봄). 시간·순서 열이 아니면 비워 두세요.")
+        else:
+            parsed = pd.to_datetime(t.astype(str), errors="coerce", format="mixed")
+            if parsed.isna().mean() > 0.1:
+                raise SpecError(f"시간 열 '{features[0]}'을(를) 날짜로 읽을 수 없습니다 (예: 2011-09-01 09:15). 구매 일시 열을 고르거나 비워 두세요.")
+            t = parsed
+        per_user = pd.Series(t.to_numpy()).groupby(d[user].astype(str).to_numpy()).nunique()
+        n_eval = int((per_user >= 2).sum())
+        if n_eval < 10:
+            raise SpecError(f"구매 시점이 두 번 이상인 사용자가 {n_eval}명뿐이라 '마지막 구매 맞히기'로 검증할 수 없습니다 (10명 이상 필요). "
+                            "시간 열을 비우면 무작위로 일부 상품을 숨겨 검증합니다.")
+    else:
+        per_user = d.groupby(d[user].astype(str))[item].nunique()
+        n_eval = int((per_user >= 5).sum())
+        if n_eval < 10:
+            raise SpecError(f"상품을 5개 이상 산 사용자가 {n_eval}명뿐이라 검증할 수 없습니다 (10명 이상 필요).")
+        warnings.append("시간 열이 없어 사용자마다 산 상품의 일부를 무작위로 숨겨 검증합니다. 같은 시기의 구매를 맞히는 셈이라 점수가 실제보다 높게 나오기 쉽습니다 — 구매 일시 열이 있으면 고르세요.")
+    n_users, n_items = d[user].nunique(), d[item].nunique()
+    hp = resolve_hyperparams(algo, "recommend", payload.get("hyperparams"))
+    if n_items <= hp["k"]:
+        raise SpecError(f"상품이 {n_items}개뿐이라 {hp['k']}개를 추천할 수 없습니다. 추천 개수(K)를 줄이세요.")
+    if algo["id"] in ("item_cf", "assoc_rules") and n_items > MAX_REC_ITEMS:
+        raise SpecError(f"{algo['name']}은(는) 상품 {MAX_REC_ITEMS:,}개 이하에서만 쓸 수 있습니다 (현재 {n_items:,}개). "
+                        "구매가 적은 상품을 빼거나 행렬 분해(ALS)를 쓰세요.")
+    if n_items > 0.5 * len(d):
+        warnings.append(f"상품 열 '{item}'의 값이 {n_items:,}종류로 기록 {len(d):,}건에 비해 너무 다양합니다. 상품 ID·이름 열이 맞는지 확인하세요.")
+    if n_users > 0.8 * len(d):
+        warnings.append(f"사용자 열 '{user}'의 값이 거의 행마다 달라 사용자별 기록이 거의 없습니다. 고객 ID 열이 맞는지 확인하세요.")
+    return Spec(ds, algo, "recommend", item, features, user, hp, test_size, seed, warnings, 0, [])
+
+
 def _season_fits(algo: dict, hp: dict, n_train: int, s: int) -> bool:
     """계절 주기 s로 맞출 만큼 학습 구간이 충분한지 (두 주기 이상, ARIMA는 차분 후 남는 시점이 차수보다 충분히 많은지)."""
     if n_train < 2 * s + 2:
@@ -623,6 +690,8 @@ def _packages(spec: Spec) -> tuple[str, list[str]]:
         return "pandas numpy scipy statsmodels" + (" lightgbm" if a == "lgbm_demand" else ""), []
     if spec.algo["template"] == "survival":
         return "pandas numpy scipy statsmodels", ["survival"]
+    if spec.algo["template"] == "recommend":
+        return "pandas numpy scipy", []
     py = "pandas numpy scikit-learn matplotlib" + {"xgboost": " xgboost", "lightgbm": " lightgbm", "torch_mlp": " torch"}.get(a, "")
     r = {"decision_tree": ["rpart"], "random_forest": ["ranger"], "xgboost": ["xgboost"], "lightgbm": ["lightgbm"],
          "svm": ["e1071"], "knn": ["kknn"], "linear_model": ["glmnet"], "extra_trees": ["ranger"], "gradient_boosting": ["gbm"],
@@ -669,8 +738,10 @@ def generate(spec: Spec, exp_no: int) -> dict[str, str]:
 
 
 def r_unsupported(algo: dict) -> str:
-    return (f"# {algo['name']}은(는) Python 전용 모델이라 대응하는 R 코드가 없습니다.\n"
-            "# R과 나란히 비교하려면 같은 파트의 다른 모델(예: 다층 퍼셉트론 MLP → R nnet)을 쓰세요.\n")
+    part_r = [x for x in load_registry()["algorithms"].values() if x.get("part") == algo.get("part") and x.get("r_support", True)]
+    hint = (f"# R과 나란히 비교하려면 같은 파트의 다른 모델(예: {part_r[0]['name']})을 쓰세요.\n" if part_r
+            else "# 이 파트의 R 코드는 다음 단계에서 추가할 예정입니다.\n")
+    return f"# {algo['name']}은(는) Python 전용 모델이라 대응하는 R 코드가 없습니다.\n" + hint
 
 
 TUNE_ITERS = (10, 20, 40)

@@ -1,6 +1,6 @@
 // 헤르메스 엔진 API 클라이언트와 타입
 
-export type Task = 'regression' | 'classification' | 'test' | 'clustering' | 'anomaly' | 'reduction' | 'forecast' | 'survival'
+export type Task = 'regression' | 'classification' | 'test' | 'clustering' | 'anomaly' | 'reduction' | 'forecast' | 'survival' | 'recommend'
 export const isUnsupervised = (t: Task | undefined | null) => t === 'clustering' || t === 'anomaly' || t === 'reduction'
 
 export interface HyperParam {
@@ -35,7 +35,7 @@ export interface Algorithm {
   r_support?: boolean // false = Python 전용 (R 코드 없음)
   name: string
   tasks: Task[]
-  input_mode: 'features' | 'group' | 'unsupervised' | 'timeseries' | 'survival'
+  input_mode: 'features' | 'group' | 'unsupervised' | 'timeseries' | 'survival' | 'recommend'
   max_rows?: number // 이 행 수를 넘으면 쓸 수 없음 (메모리·시간)
   group_levels?: [number, number]
   binary_only: boolean
@@ -231,6 +231,17 @@ export interface ExperimentResult {
       times: number[]; surv: number[]; lower: (number | null)[]; upper: (number | null)[]; t_max?: number
       at_risk?: { t: number[]; n: number[] } }[]
     logrank: { chi2: number; df: number; p_value: number } | null
+  }
+  // 추천: 상위 K개 지표 곡선(모델·인기 기반), 사용자별 예시, 인기 분포, (연관 규칙) 규칙 표, (아이템 CF) 비슷한 상품
+  recommend?: {
+    k: number; split: string; time_col: string | null
+    curve: { k: number[]; precision: number[]; recall: number[]; ndcg: number[]; hit_rate: number[]; baseline_recall?: number[]; baseline_ndcg?: number[] }
+    examples: { user: string; history: string[]; truth: string[]; recs: { item: string; hit: boolean }[] }[]
+    popularity: number[]; rec_counts: number[]; top20_share: number
+    n_interactions: number; n_train: number; n_test: number; cold_items: number
+    rules?: { antecedent: string; consequent: string; support: number; confidence: number; lift: number; count: number }[]
+    n_rules?: number; n_baskets?: number; rule_users?: number
+    similar?: { item: string; neighbors: { item: string; sim: number }[] }[]
   }
   selection?: { method: string; score_label: string; features: { name: string; score: number; rank: number; selected: boolean }[]; selected: string[] }
   top_anomalies?: { row: number; score: number; values: Record<string, string | number | boolean | null> }[]
@@ -637,6 +648,17 @@ export const METRIC_LABEL: Record<string, string> = {
   concordance: '일치도 (C-index)',
   lr_chi2: '우도비 카이제곱',
   lr_p_value: '우도비 검정 p',
+  precision_at_k: '정밀도@K (추천 중 맞힌 비율)',
+  recall_at_k: '재현율@K (정답 중 맞힌 비율)',
+  ndcg_at_k: 'NDCG@K (순위까지 반영한 적중)',
+  hit_rate: '적중률 (하나 이상 맞힌 사용자)',
+  coverage: '커버리지 (추천된 상품 비율)',
+  ndcg_vs_popularity: '인기 기반 대비 NDCG',
+  n_users: '사용자 수',
+  n_items: '상품 수',
+  n_eval_users: '검증 사용자 수',
+  density: '채워진 칸 비율',
+  n_rules: '규칙 수',
 }
 
 export const PRIMARY_METRIC: Record<Task, string> = {
@@ -648,6 +670,7 @@ export const PRIMARY_METRIC: Record<Task, string> = {
   reduction: 'trustworthiness',
   forecast: 'rmse',
   survival: 'concordance',
+  recommend: 'ndcg_at_k',
 }
 
 export const TASK_LABEL: Record<Task, string> = {
@@ -659,6 +682,7 @@ export const TASK_LABEL: Record<Task, string> = {
   reduction: '차원축소',
   forecast: '시계열 예측',
   survival: '생존분석',
+  recommend: '추천',
 }
 
 export function fmt(v: number | null | undefined, digits = 4): string {

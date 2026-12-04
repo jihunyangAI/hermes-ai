@@ -727,6 +727,57 @@ def _tuning_points(t: dict, algo: dict):
 
 
 # ---------------------------------------------------------------- 한눈에 보기 (결론 한 줄 + 핵심 지표)
+def _recommend_points(algo_id: str, r: dict, hp: dict):
+    """추천: 지표는 '숨긴 새 구매를 상위 K개 안에 맞혔나'. 상품 이름·사용자 ID는 넣지 않음 (숫자만)."""
+    m, rc, base = r["metrics"], r.get("recommend") or {}, r.get("baseline") or {}
+    k = int(rc.get("k", hp.get("k", 10)))
+    points, issues, tries = [], [], []
+    n_eval = int(m.get("n_eval_users", 0))
+    points.append(f"사용자 {int(m['n_users']):,}명 × 상품 {int(m['n_items']):,}개 (표의 {_pct(m['density'])}만 채워짐) — "
+                  f"{rc.get('split', '')}. 검증한 사용자 {n_eval:,}명.")
+    prec, rec, ndcg, hr = m["precision_at_k"], m["recall_at_k"], m["ndcg_at_k"], m["hit_rate"]
+    points.append(f"상위 {k}개 추천 중 평균 {prec * k:.2f}개가 실제로 산 새 상품입니다 (정밀도 {_pct(prec)}, 재현율 {_pct(rec)}). "
+                  f"사용자 {_pct(hr)}는 추천 {k}개 중 하나 이상을 실제로 샀습니다.")
+    vs = m.get("ndcg_vs_popularity")
+    if algo_id == "popularity":
+        points.append(f"NDCG@{k} {ndcg:.3f}: 모두에게 같은 인기 상품을 추천한 기준 점수입니다. 다른 추천 모델이 이 점수를 넘는지 보세요.")
+    elif vs is not None and base:
+        points.append(f"NDCG@{k} {ndcg:.3f} — 인기 기반 추천({base['ndcg_at_k']:.3f})보다 "
+                      + (f"{vs:.0%} 높습니다." if vs > 0.05 else f"{-vs:.0%} 낮습니다." if vs < -0.05 else "비슷합니다."))
+        if vs <= 0.05:
+            issues.append({"issue": f"인기 상품만 추천해도 이 모델과 {'비슷한' if vs > -0.05 else '더 좋은'} 성능입니다 → 개인화의 이득이 아직 없습니다.",
+                           "fix": {"item_cf": "이웃 상품 수를 바꾸거나 행렬 분해(ALS)와 비교하세요",
+                                   "als": "숨은 취향 축을 줄이거나(16) 규제를 키워(1) 보세요",
+                                   "assoc_rules": "최소 지지도를 낮춰 규칙을 늘리세요"}.get(algo_id, "다른 추천 모델과 비교하세요")})
+    cov, bcov = m["coverage"], base.get("coverage")
+    points.append(f"커버리지 {_pct(cov)}: 전체 상품 중 한 번이라도 추천된 상품의 비율입니다"
+                  + (f" (인기 기반 {_pct(bcov)})." if bcov is not None else " — 모두에게 같은 목록이라 매우 낮습니다." if algo_id == "popularity" else "."))
+    if algo_id != "popularity" and cov < 0.05:
+        issues.append({"issue": f"추천이 상품 {_pct(cov)}에만 몰려 있습니다 → 인기 상품 위주로 추천하고 있습니다.",
+                       "fix": "아이템 협업 필터링·ALS처럼 개인화가 강한 모델과 비교하세요"})
+    if rc.get("top20_share") is not None:
+        points.append(f"상위 20% 상품이 전체 구매 기록(사용자·상품 쌍)의 {_pct(rc['top20_share'])}를 차지합니다 (롱테일 — 이 비율이 클수록 인기 기반이 강함).")
+    if rc.get("cold_items"):
+        points.append(f"검증 기간에 처음 나온 상품 {rc['cold_items']:,}개는 학습 기록이 없어 어떤 모델도 추천할 수 없습니다.")
+    if algo_id == "assoc_rules":
+        nr, ru = int(rc.get("n_rules", 0)), int(rc.get("rule_users", 0))
+        top = (rc.get("rules") or [{}])[0]
+        points.append(f"장바구니 {int(rc.get('n_baskets', 0)):,}개" + ("" if rc.get("time_col") else "(시간 열이 없어 사용자 한 명의 전체 구매를 장바구니 하나로 봄)")
+                      + f"에서 규칙 {nr:,}개를 찾았습니다"
+                      + (f" — 가장 강한 규칙은 평소보다 {top['lift']:.1f}배 자주 함께 담깁니다 (향상도)." if top.get("lift") else "."))
+        if n_eval and ru / n_eval < 0.5:
+            issues.append({"issue": f"검증 사용자 {n_eval:,}명 중 {ru:,}명만 규칙으로 추천받았습니다 → 나머지는 인기 순 추천입니다.",
+                           "fix": f"최소 지지도를 {hp.get('min_support', 0.01) / 2:g}처럼 낮추세요"})
+    if n_eval < 50:
+        issues.append({"issue": f"검증한 사용자가 {n_eval}명뿐이라 지표가 우연에 크게 흔들립니다.",
+                       "fix": "기간을 늘리거나 사용자가 더 많은 데이터를 쓰세요"})
+    if algo_id != "als" and m["density"] < 0.002:
+        tries.append("표가 매우 희소합니다 — 행렬 분해(ALS)와 비교")
+    if algo_id == "popularity":
+        tries.append("아이템 협업 필터링을 실행해 인기 기반보다 나은지 보기")
+    return points, issues, tries
+
+
 def _headline(spec, r: dict, issues: list) -> tuple[str, list[dict]]:
     name, m, task = spec.algo["name"], r.get("metrics", {}), spec.task
     badges: list[dict] = []
@@ -829,6 +880,17 @@ def _headline(spec, r: dict, issues: list) -> tuple[str, list[dict]]:
             if lr:
                 badge("로그순위 p", f"{lr['p_value']:.3g}", "good" if lr["p_value"] < 0.05 else "ok")
         badge("사건 / 전체", f"{ev:,} / {n:,}")
+    elif task == "recommend":
+        k = int((r.get("recommend") or {}).get("k", spec.hyperparams.get("k", 10)))
+        vs = m.get("ndcg_vs_popularity")
+        head = f"{name}: 사용자마다 상품 {k}개를 추천 — NDCG@{k} {m['ndcg_at_k']:.3f}" + (
+            "." if vs is None else f", 인기 기반보다 {vs:+.0%}.")
+        badge(f"NDCG@{k}", f"{m['ndcg_at_k']:.3f}")
+        badge(f"정밀도@{k}", _pct(m["precision_at_k"]))
+        badge("적중률", _pct(m["hit_rate"]), "good" if m["hit_rate"] >= 0.5 else "ok" if m["hit_rate"] >= 0.2 else "bad")
+        if vs is not None:
+            badge("인기 기반 대비", f"{vs:+.0%}", tone(vs, (0.1, 0.0)))
+        badge("커버리지", _pct(m["coverage"]))
     elif spec.algo.get("template") == "select":
         key, lab = ("accuracy", "정확도") if task == "classification" else ("r2", "R²")
         k, p, a, s = int(m["n_selected"]), int(m["n_features"]), m[f"{key}_all"], m[key]
@@ -929,6 +991,10 @@ def _why(spec, r: dict) -> dict:
         p = (r.get("forecast") or {}).get("period", 1)
         ctx.append(f"이번 데이터: {n:,}시점 (학습 {r.get('n_train', 0):,} / 검증 마지막 {r.get('n_test', 0):,})"
                    + (f", 계절 주기 {p}" if p > 1 else ", 계절성 없음"))
+    elif spec.task == "recommend":
+        m, rc = r.get("metrics") or {}, r.get("recommend") or {}
+        ctx.append(f"이번 데이터: 기록 {rc.get('n_interactions', 0):,}건, 사용자 {int(m.get('n_users', 0)):,}명 × 상품 {int(m.get('n_items', 0)):,}개 — "
+                   + rc.get("split", ""))
     elif spec.task != "test":
         ctx.append(f"이번 데이터: {n:,}행, 피처 {len(spec.features)}개, {TASK_LABEL[spec.task]} 문제")
     return {"how": g.get("how", spec.algo.get("description", "")), "strengths": g.get("strengths", []),
@@ -957,6 +1023,8 @@ def explain(spec, result: dict, tuning: dict | None = None) -> dict:
         points, issues, tries = _forecast_points(a, result, spec.hyperparams)
     elif spec.task == "survival":
         points, issues, tries = _survival_points(a, result, spec.hyperparams)
+    elif spec.task == "recommend":
+        points, issues, tries = _recommend_points(a, result, spec.hyperparams)
     else:
         points, issues, tries = _ml_points(a, spec.task, result, spec.hyperparams)
     cp, ci, _ = _cv_points(spec.task, result)

@@ -88,6 +88,10 @@ SYSTEM_PROMPT = """너는 '헤르메스'다. 사용자의 PC에서 동작하는 
      target에 시간 열(일·개월·가동 시간), group에 사건 여부 열(1/0·참/거짓·'이탈/유지'처럼 두 값), features는
      kaplan_meier면 그룹을 나눌 범주형 열 0~1개, cox면 위험 요인 후보 열들. 아직 사건이 없는 행(중도절단)을 버리지 않으므로
      이런 데이터에 분류·회귀를 쓰지 않는다.
+     '누가 무엇을 샀나(봤나)' 기록으로 '고객에게 무엇을 추천할까·함께 팔리는 상품'을 다루면 추천(popularity·item_cf·als·assoc_rules,
+     input_mode=recommend)을 쓴다: target에 상품 열(상품명·상품 ID), group에 사용자 열(고객 ID), features에는 구매 일시 열
+     0~1개(있으면 꼭 넣는다 — 마지막 구매로 검증). 기준선 popularity를 항상 함께 넣고, 설명이 필요하면 item_cf·assoc_rules,
+     표가 매우 희소하면 als. '함께 담기는 상품·묶음 판매'가 목표면 assoc_rules.
    - hyperparams는 기본값에서 바꿀 것만 적는다. 행이 적으면(수천 행 이하) cv_folds 5를 권한다.
    - model_advice: 이 데이터·목표에 **쓸 수는 있지만 의미가 적은** 알고리즘마다 not_recommended를, 시나리오에 쓴 알고리즘에 recommended를 단다.
      이유는 목표와 연결해 한 문장으로. 데이터 형식상 아예 못 쓰는 알고리즘은 앱이 이미 막으므로 적지 않아도 된다.
@@ -203,6 +207,11 @@ def _result_summary(result: dict | None) -> dict | None:
             keep["forecast"]["exog_features"] = ex["features"]
             keep["forecast"]["exog_effects"] = {e["term"]: {"coef": e["coef"], "p_value": e["p_value"], "pct": e.get("pct")}
                                                 for e in ex.get("effects") or [] if e["term"] in ex["features"]}
+    rc = result.get("recommend")
+    if rc:  # 추천: 집계 수치만 (사용자 ID·상품 이름이 든 예시·규칙·비슷한 상품 목록은 보내지 않음)
+        keep["recommend"] = {k: rc.get(k) for k in ("k", "split", "time_col", "top20_share", "n_interactions", "cold_items",
+                                                     "n_rules", "n_baskets", "rule_users") if rc.get(k) is not None}
+        keep["recommend"]["curve"] = {k: v for k, v in (rc.get("curve") or {}).items()}
     # 수요예측의 원-핫 항(weather_비 등)은 이름에 범주 값이 들어 있어 계수·중요도에서도 뺌
     fx = (fc or {}).get("exog") or {}
     onehot = set(fx.get("columns") or []) - set(fx.get("features") or [])
@@ -318,7 +327,7 @@ def _scenario(a: dict, dataset_id: str | None, columns: list[str], current: dict
     hp_in = a.get("hyperparams") or {}
     if not isinstance(hp_in, dict) or set(hp_in) - {h["key"] for h in algo["hyperparameters"]}:
         return None
-    group_mode = algo.get("input_mode") in ("group", "timeseries", "survival")  # 두 번째 열(그룹·시간·사건 여부)을 group으로 받음
+    group_mode = algo.get("input_mode") in ("group", "timeseries", "survival", "recommend")  # 두 번째 열(그룹·시간·사건 여부·사용자)을 group으로 받음
     if algo.get("input_mode") == "timeseries" and not a.get("group"):  # 시간 열을 빠뜨리면 이름으로 찾아 채움 (계절 주기 추정에 필요)
         a = {**a, "group": next((c for c in columns if re.fullmatch(r"(?i)(date|time|datetime|timestamp|day|week|month|quarter|year|hour|ds|날짜|일자|시간|연도|월)", c)), None)}
     unsupervised = algo.get("input_mode") == "unsupervised"
@@ -380,7 +389,7 @@ def validate_actions(raw: list, current: dict | None, columns: list[str], datase
                 if unknown:
                     continue
                 algo_task = ("test" if algo.get("input_mode") == "group"
-                             else algo["tasks"][0] if algo.get("input_mode") in ("unsupervised", "timeseries", "survival") else task)
+                             else algo["tasks"][0] if algo.get("input_mode") in ("unsupervised", "timeseries", "survival", "recommend") else task)
                 if algo_task not in algo["tasks"]:
                     continue
                 base = dict(current.get("hyperparams") or {}) if kind == "set_hyperparams" else {}

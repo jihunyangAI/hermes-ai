@@ -87,8 +87,8 @@ def _load(example: str) -> str:
 def test_health_and_registry():
     assert client.get("/api/health").json()["status"] == "ok"
     parts = client.get("/api/registry").json()["parts"]
-    assert {p["id"] for p in parts} == {"statistics", "machine_learning", "neural_network", "unsupervised", "reduction", "feature", "timeseries", "demand", "survival"}
-    assert sum(len(p["algorithms"]) for p in parts) == 39
+    assert {p["id"] for p in parts} == {"statistics", "machine_learning", "neural_network", "unsupervised", "reduction", "feature", "timeseries", "demand", "recommend", "survival"}
+    assert sum(len(p["algorithms"]) for p in parts) == 43
 
 
 def test_profile_titanic():
@@ -2042,3 +2042,51 @@ def test_demand_future_categories_and_privacy(tmp_path):
         assert 85 < fut.mean() < 130, fut  # 미래는 'B:흐림'(효과 0) 가정 → 약 100~130. 기준 범주(+80)로 잘못 바뀌면 180 근처
         summary = json.dumps(assistant._result_summary(exp["result"]), ensure_ascii=False)
         assert "맑음" not in summary and "흐림" not in summary and "weather" in summary
+
+
+
+@pytest.mark.parametrize("algo", ["popularity", "item_cf", "als", "assoc_rules"])
+def test_recommend(algo):
+    """온라인 쇼핑몰 예제: 마지막 구매를 숨기고 맞히기. 개인화 모델은 인기 기반보다 나아야 하고, 상품명·고객 ID는 LLM 요약에 없어야 한다."""
+    from app import assistant
+    ds = _load("online_retail")
+    exp = client.post("/api/experiments", json={"dataset_id": ds, "algorithm_id": algo, "target": "item", "group": "customer_id",
+                                                "features": ["invoice_date"], "hyperparams": {}, "test_size": 0.2, "seed": 42}).json()
+    assert exp["status"] == "success", exp.get("error", "") + exp.get("log", "")[-2000:]
+    r, m = exp["result"], exp["result"]["metrics"]
+    assert r["task"] == "recommend" and m["n_users"] == 340 and m["n_eval_users"] > 200
+    assert 0 < m["precision_at_k"] < 1 and 0 < m["ndcg_at_k"] < 1 and 0 < m["coverage"] <= 1
+    rc = r["recommend"]
+    assert rc["k"] == 10 and rc["curve"]["k"][0] == 1 and len(rc["examples"]) == 30
+    ex = rc["examples"][0]
+    assert len(ex["recs"]) == 10 and ex["history"] and ex["truth"]
+    assert not set(x["item"] for x in ex["recs"]) & set(ex["history"])  # 이미 산 상품은 추천하지 않음
+    if algo == "popularity":
+        assert r["baseline"] is None and m["coverage"] < 0.1
+    else:
+        assert m["ndcg_vs_popularity"] > (0.0 if algo == "als" else 0.1), m
+        assert rc["curve"]["baseline_ndcg"]
+    if algo == "assoc_rules":
+        assert rc["rules"] and all(x["lift"] > 1 and x["confidence"] >= 0.1 for x in rc["rules"]) and rc["rule_users"] > 0
+    if algo == "item_cf":
+        assert rc["similar"] and rc["similar"][0]["neighbors"]
+    assert "NDCG" in exp["hermes"]["headline"] and exp["hermes"]["results"]
+    summary = json.dumps(assistant._result_summary(r), ensure_ascii=False)
+    names = {ex["user"]} | set(ex["history"]) | {x["item"] for x in ex["recs"]}
+    assert not [n for n in names if n in summary], "상품명·고객 ID가 LLM 요약에 들어감"
+    assert "ndcg_at_k" in summary and "top20_share" in summary
+
+
+def test_recommend_validation():
+    ds = _load("online_retail")
+    base = {"dataset_id": ds, "algorithm_id": "item_cf", "target": "item", "group": "customer_id", "features": ["invoice_date"]}
+    r = client.post("/api/experiments/preview", json=base).json()
+    assert "TIME = FEATURES[0]" in r["code"]["python"] and "다음 단계" in r["code"]["r"]
+    r = client.post("/api/experiments/preview", json={**base, "features": []}).json()
+    assert any("무작위" in w for w in r["warnings"])
+    for bad, msg in (({"group": "item"}, "사용자 열"), ({"features": ["invoice_date", "quantity"]}, "하나만")):
+        r = client.post("/api/experiments/preview", json={**base, **bad})
+        assert r.status_code == 400 and msg in r.json()["detail"], r.text
+    # 시간 열이 날짜가 아니면 거부
+    r = client.post("/api/experiments/preview", json={**base, "features": ["item"], "target": "quantity"})
+    assert r.status_code == 400

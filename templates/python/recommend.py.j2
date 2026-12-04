@@ -1,0 +1,273 @@
+{% set m = algo.id %}
+{% include "python/_header.j2" %}
+import json
+import os
+import sys
+
+import numpy as np
+import pandas as pd
+import scipy
+from scipy import sparse
+
+K = {{ hp.k }}  # 추천 목록 길이 (사용자마다 상위 K개 추천)
+SEED = {{ seed }}
+TEST_SIZE = {{ test_size }}  # 시간 열이 없을 때 사용자마다 검증용으로 숨길 상품 비율
+{% if m == "item_cf" %}
+NEIGHBORS = {{ hp.neighbors }}  # 상품마다 남길 가장 비슷한 상품 수
+{% elif m == "als" %}
+FACTORS = {{ hp.factors }}  # 숨은 취향 축의 개수
+REG = {{ hp.reg }}  # 규제 (클수록 단순한 모형)
+ALPHA = {{ hp.alpha }}  # 구매 횟수를 확신도로 바꾸는 가중치 (확신도 = 1 + ALPHA × 횟수)
+ITERS = {{ hp.iterations }}  # 사용자·상품 축을 번갈아 푸는 횟수
+{% elif m == "assoc_rules" %}
+MIN_SUPPORT = {{ hp.min_support }}  # 규칙에 든 두 상품이 함께 담긴 장바구니 비율의 최솟값
+MIN_CONF = {{ hp.min_confidence }}  # 신뢰도 최솟값: A를 담은 장바구니 중 B도 담은 비율
+{% endif %}
+
+{% include "python/_load.j2" %}
+USER = {{ group|py }}  # 사용자 열
+ITEM = TARGET  # 상품(아이템) 열
+TIME = FEATURES[0] if FEATURES else None  # 시간 열 (있으면 사용자마다 마지막 구매를 숨겨 맞히는지 봄)
+
+# 2. 상호작용 기록: '누가 무엇을 샀나(봤나)'만 씀 -- 평점·수량 대신 '한 적 있음'을 쓰는 암묵적 피드백
+d = df[[USER, ITEM] + ([TIME] if TIME else [])].dropna().copy()
+for c in (USER, ITEM):  # 정수 ID가 빈 값 때문에 실수로 읽혀도 '13178.0'이 아니라 '13178'로
+    whole = pd.api.types.is_float_dtype(d[c]) and (d[c] % 1 == 0).all()
+    d[c] = (d[c].astype("Int64") if whole else d[c]).astype(str)
+if TIME:
+    d["_t"] = d[TIME] if pd.api.types.is_numeric_dtype(d[TIME]) else pd.to_datetime(d[TIME], errors="coerce", format="mixed")
+    d = d.dropna(subset=["_t"])
+    d["_basket"] = d[USER] + "\x1f" + d["_t"].astype(str)  # 장바구니 = 같은 사용자 · 같은 시점
+else:
+    d["_basket"] = d[USER]  # 시간이 없으면 사용자의 전체 기록을 장바구니 하나로 봄
+print(f"상호작용 {len(d):,}건 (빈 값 {len(df) - len(d):,}행 제외) · 사용자 {d[USER].nunique():,}명 · 상품 {d[ITEM].nunique():,}개")
+
+# 3. 검증 나누기: 행을 무작위로 나누지 않고 '사용자마다 나중 구매를 숨김' -- 실제 추천처럼 과거로 미래를 맞힘
+if TIME:
+    last = d.groupby(USER)["_t"].transform("max")
+    n_times = d.groupby(USER)["_t"].transform("nunique")
+    test_mask = (d["_t"] == last) & (n_times >= 2)  # 구매 시점이 두 번 이상인 사용자의 마지막 장바구니
+    SPLIT = "사용자마다 마지막 구매(장바구니)를 숨기고, 그 전 기록으로 맞히는지 봄"
+else:
+    rng = np.random.default_rng(SEED)
+    pairs = d[[USER, ITEM]].drop_duplicates().reset_index(drop=True)
+    pairs["_r"] = rng.random(len(pairs))
+    size = pairs.groupby(USER)[ITEM].transform("size")
+    k_hide = (TEST_SIZE * size).round().clip(lower=1)
+    hide = pairs[(size >= 5) & (pairs.groupby(USER)["_r"].rank(method="first") <= k_hide)]  # 상품 5개 이상인 사용자만: 일부를 숨김
+    test_mask = pd.Series(pd.MultiIndex.from_frame(d[[USER, ITEM]]).isin(pd.MultiIndex.from_frame(hide[[USER, ITEM]])), index=d.index)
+    SPLIT = f"사용자마다 산 상품의 {TEST_SIZE:.0%}를 무작위로 숨기고 나머지로 맞히는지 봄"
+train, test = d[~test_mask], d[test_mask]
+print(f"[진행 20%] 검증 방식: {SPLIT}", flush=True)
+
+users = np.sort(train[USER].unique())
+items = np.sort(train[ITEM].unique())
+uidx = {u: i for i, u in enumerate(users)}
+iidx = {it: i for i, it in enumerate(items)}
+n_users, n_items = len(users), len(items)
+counts = train.groupby([USER, ITEM]).size()  # 사용자가 그 상품을 산 횟수(행 수)
+R = sparse.csr_matrix((counts.to_numpy().astype(np.float32),
+                       (counts.index.get_level_values(0).map(uidx), counts.index.get_level_values(1).map(iidx))),
+                      shape=(n_users, n_items))
+B = (R > 0).astype(np.float32).tocsr()  # 산 적 있음(0/1)
+popularity = np.asarray(B.sum(axis=0)).ravel()  # 상품마다 산 사용자 수
+
+# 정답: 숨긴 상품 중 '학습 기간에 그 사용자가 사 본 적 없는 새 상품'만 (이미 산 상품은 추천에서도 뺌)
+truth = {}
+seen = {u: set(g) for u, g in train.groupby(USER)[ITEM]}
+for u, g in test.groupby(USER)[ITEM]:
+    new = set(g) - seen.get(u, set())
+    if u in uidx and new:
+        truth[uidx[u]] = new
+eval_users = np.array(sorted(truth), dtype=int)
+if len(eval_users) < 10:
+    raise SystemExit(f"검증할 사용자가 {len(eval_users)}명뿐입니다 (새 상품을 산 기록이 숨겨진 사용자). 10명 이상 필요합니다.")
+cold_items = len(set(test[ITEM]) - set(items))
+if n_items <= K:
+    raise SystemExit(f"학습 기간의 상품이 {n_items}개뿐이라 {K}개를 추천할 수 없습니다. 추천 개수(K)를 줄이세요.")
+density = B.nnz / (n_users * n_items)
+print(f"학습: 사용자 {n_users:,}명 × 상품 {n_items:,}개, 채워진 칸 {density:.2%} · 검증 사용자 {len(eval_users):,}명")
+print(f"[진행 30%] 모형 학습", flush=True)
+
+pop_score = popularity / max(popularity.max(), 1)
+{% if m == "popularity" %}
+
+# 4. 인기 기반: 모두에게 '가장 많은 사람이 산 상품'을 같은 순서로 추천 (개인화 없음 -- 다른 모델의 기준선)
+def score(rows):
+    return np.tile(pop_score, (len(rows), 1))
+{% elif m == "item_cf" %}
+
+# 4. 아이템 기반 협업 필터링: 같은 사람들이 함께 산 상품일수록 비슷함 (코사인 유사도)
+#    사용자 점수 = 그 사용자가 산 상품들과의 유사도 합
+norm = np.sqrt(popularity).astype(np.float32)
+norm[norm == 0] = 1
+S = (B.T @ B).toarray().astype(np.float32) / np.outer(norm, norm)
+np.fill_diagonal(S, 0)
+if NEIGHBORS < n_items:  # 상품마다 가장 비슷한 NEIGHBORS개만 남김 (잡음 줄이기)
+    cut = -np.partition(-S, NEIGHBORS - 1, axis=0)[NEIGHBORS - 1]
+    S[S < cut[None, :]] = 0
+
+
+def score(rows):
+    return np.asarray(B[rows] @ S)
+{% elif m == "als" %}
+
+# 4. 행렬 분해 (암묵적 피드백 ALS, Hu·Koren·Volinsky 2008): 사용자·상품을 FACTORS개의 숨은 취향 축으로 표현
+#    산 상품은 '좋아함(1)'을 확신도 1 + ALPHA × 횟수로, 안 산 상품은 '모름(0)'을 확신도 1로 맞추도록 번갈아 풂
+rng = np.random.default_rng(SEED)
+X = rng.normal(0, 0.01, (n_users, FACTORS))
+Y = rng.normal(0, 0.01, (n_items, FACTORS))
+Cu, Ci = R.tocsr(), R.T.tocsr()
+
+
+def solve(M, fixed):
+    out = np.zeros((M.shape[0], FACTORS))
+    G = fixed.T @ fixed + REG * np.eye(FACTORS)
+    for r in range(M.shape[0]):
+        lo, hi = M.indptr[r], M.indptr[r + 1]
+        if lo == hi:
+            continue
+        idx, c = M.indices[lo:hi], 1 + ALPHA * M.data[lo:hi]
+        F = fixed[idx]
+        out[r] = np.linalg.solve(G + (F.T * (c - 1)) @ F, F.T @ c)
+    return out
+
+
+for it in range(ITERS):
+    X = solve(Cu, Y)
+    Y = solve(Ci, X)
+    print(f"[진행 {30 + int(40 * (it + 1) / ITERS)}%] ALS {it + 1}/{ITERS}회", flush=True)
+
+
+def score(rows):
+    return X[rows] @ Y.T
+{% elif m == "assoc_rules" %}
+
+# 4. 연관 규칙 (장바구니 분석): 'A를 담으면 B도 담는다' 규칙을 지지도·신뢰도·향상도로 찾음 (상품 하나 → 상품 하나)
+#    지지도 = A·B를 함께 담은 장바구니 비율, 신뢰도 = A를 담은 장바구니 중 B도 담은 비율, 향상도 = 신뢰도 ÷ B의 평소 비율
+bk = train.drop_duplicates(["_basket", ITEM])
+bidx = {b: i for i, b in enumerate(bk["_basket"].unique())}
+n_baskets = len(bidx)
+BI = sparse.csr_matrix((np.ones(len(bk), np.float32), (bk["_basket"].map(bidx), bk[ITEM].map(iidx))), shape=(n_baskets, n_items))
+item_n = np.asarray(BI.sum(axis=0)).ravel()
+pair = (BI.T @ BI).tocoo()
+keep = (pair.row != pair.col) & (pair.data >= MIN_SUPPORT * n_baskets)
+a, b, n_ab = pair.row[keep], pair.col[keep], pair.data[keep]
+conf = n_ab / item_n[a]
+ok = conf >= MIN_CONF
+a, b, n_ab, conf = a[ok], b[ok], n_ab[ok], conf[ok]
+lift = conf / (item_n[b] / n_baskets)
+print(f"장바구니 {n_baskets:,}개에서 규칙 {len(a):,}개 (지지도 ≥ {MIN_SUPPORT:g}, 신뢰도 ≥ {MIN_CONF:g})")
+C = sparse.csr_matrix((conf.astype(np.float32), (a, b)), shape=(n_items, n_items)).toarray()  # C[A, B] = 신뢰도(A → B)
+
+
+def score(rows):
+    """사용자가 산 상품에서 출발하는 규칙 중 가장 높은 신뢰도 (규칙이 없으면 0 → 인기 순으로 채움)."""
+    out = np.zeros((len(rows), n_items))
+    for k, r in enumerate(rows):
+        have = B[r].indices
+        if len(have):
+            out[k] = C[have].max(axis=0)
+    return out
+{% endif %}
+
+
+def rank(rows, scorer, top):
+    """사용자마다 상위 top개 상품 번호 (이미 산 상품 제외, 동점은 인기 순)."""
+    s = scorer(rows).astype(float) + 1e-6 * pop_score  # 동점·점수 0일 때는 인기 순
+    s[B[rows].nonzero()] = -np.inf
+    top_idx = np.argpartition(-s, top - 1, axis=1)[:, :top]
+    order = np.take_along_axis(-s, top_idx, axis=1).argsort(axis=1, kind="stable")
+    return np.take_along_axis(top_idx, order, axis=1), s
+
+
+TOP = min(max(K, 20), n_items)
+CHUNK = max(1, int(2e7 // n_items))  # 한 번에 점수를 계산할 사용자 수 (점수 표가 수백 MB를 넘지 않게)
+KS = [k for k in (1, 2, 3, 5, 10, 15, 20, 30, 50) if k <= TOP]
+
+
+def at_k(hit, n_true, k):
+    """상위 k개 기준 지표: 정밀도(추천 중 맞힌 비율)·재현율(정답 중 맞힌 비율)·NDCG(맞힌 순위까지 반영)·적중률(하나라도 맞힌 사용자 비율)."""
+    h = hit[:, :k]
+    disc = 1 / np.log2(np.arange(2, k + 2))
+    idcg = np.array([disc[:min(t, k)].sum() for t in n_true])
+    return {"precision": float(h.sum(1).mean() / k), "recall": float((h.sum(1) / n_true).mean()),
+            "ndcg": float(((h * disc).sum(1) / idcg).mean()), "hit_rate": float((h.sum(1) > 0).mean())}
+
+
+def evaluate(scorer):
+    top = np.vstack([rank(eval_users[lo:lo + CHUNK], scorer, TOP)[0] for lo in range(0, len(eval_users), CHUNK)])  # 메모리 때문에 나눠서
+    hit = np.array([[items[j] in truth[u] for j in row] for u, row in zip(eval_users, top)])
+    n_true = np.array([len(truth[u]) for u in eval_users])
+    per_k = [at_k(hit, n_true, k) for k in KS]
+    curve = {"k": KS, **{name: [x[name] for x in per_k] for name in ("precision", "recall", "ndcg", "hit_rate")}}
+    m = at_k(hit, n_true, K)
+    metrics = {"precision_at_k": m["precision"], "recall_at_k": m["recall"], "ndcg_at_k": m["ndcg"], "hit_rate": m["hit_rate"],
+               "coverage": float(len(np.unique(top[:, :K])) / n_items)}  # 커버리지: 추천에 한 번이라도 나온 상품 비율
+    return metrics, curve, top, hit
+
+
+metrics, curve, top, hit = evaluate(score)
+{% if m != "popularity" %}
+print("[진행 80%] 기준선(인기 기반)과 비교", flush=True)
+base_metrics, base_curve, _, _ = evaluate(lambda rows: np.tile(pop_score, (len(rows), 1)))
+curve["baseline_recall"], curve["baseline_ndcg"] = base_curve["recall"], base_curve["ndcg"]
+metrics["ndcg_vs_popularity"] = metrics["ndcg_at_k"] / base_metrics["ndcg_at_k"] - 1 if base_metrics["ndcg_at_k"] > 0 else None
+{% else %}
+base_metrics = None
+{% endif %}
+result_metrics = {**metrics, "n_users": n_users, "n_items": n_items, "n_eval_users": int(len(eval_users)), "density": float(density)}
+print(pd.Series({k: v for k, v in result_metrics.items() if v is not None}).round(4).to_string())
+
+# 5. 화면용 예시: 검증 사용자 몇 명의 과거 구매 → 추천 목록 (맞힌 상품 표시)
+rng_show = np.random.default_rng(SEED)
+show = sorted(rng_show.choice(len(eval_users), size=min(30, len(eval_users)), replace=False))
+examples = []
+for p in show:
+    u = eval_users[p]
+    hist_items = train[train[USER] == users[u]]
+    hist_items = (hist_items.sort_values("_t") if TIME else hist_items)[ITEM].drop_duplicates(keep="last").tolist()[::-1][:10]
+    examples.append({"user": str(users[u]), "history": hist_items, "truth": sorted(truth[u])[:20],
+                     "recs": [{"item": str(items[j]), "hit": bool(h)} for j, h in zip(top[p, :K], hit[p, :K])]})
+
+# 상품 인기 분포 (롱테일): 상위 20% 상품이 전체 구매의 몇 %를 차지하나
+pop_sorted = np.sort(popularity)[::-1]
+top20_share = float(pop_sorted[:max(1, int(0.2 * n_items))].sum() / pop_sorted.sum())
+recommend = {"k": K, "split": SPLIT, "time_col": TIME, "curve": curve, "examples": examples,
+             "popularity": pop_sorted.astype(int).tolist()[:2000], "top20_share": top20_share,
+             "n_interactions": int(len(d)), "n_train": int(len(train)), "n_test": int(len(test)), "cold_items": int(cold_items),
+             "rec_counts": np.sort(np.bincount(top[:, :K].ravel(), minlength=n_items))[::-1].astype(int).tolist()[:2000]}
+{% if m == "assoc_rules" %}
+order = np.argsort(-lift, kind="stable")[:100]
+recommend["rules"] = [{"antecedent": str(items[a[i]]), "consequent": str(items[b[i]]), "support": float(n_ab[i] / n_baskets),
+                       "confidence": float(conf[i]), "lift": float(lift[i]), "count": int(n_ab[i])} for i in order]
+recommend["n_rules"] = int(len(a))
+recommend["n_baskets"] = n_baskets
+users_with_rules = int(sum(bool(((C[B[r].indices].max(axis=0) if B[r].nnz else np.zeros(n_items)) > 0)[~B[r].toarray().ravel().astype(bool)].any())
+                           for r in eval_users))  # 이미 산 상품을 빼고도 규칙으로 고를 상품이 남은 사용자
+recommend["rule_users"] = users_with_rules  # 규칙으로 추천받은 검증 사용자 (나머지는 인기 순)
+result_metrics["n_rules"] = int(len(a))
+{% elif m == "item_cf" %}
+# 많이 팔린 상품 10개의 '비슷한 상품' (유사도 상위 5개)
+recommend["similar"] = [{"item": str(items[j]), "neighbors": [{"item": str(items[n]), "sim": float(S[j, n])}
+                                                              for n in np.argsort(-S[j])[:5] if S[j, n] > 0]}
+                        for j in np.argsort(-popularity)[:10]]
+{% endif %}
+
+result = {
+    "task": "recommend",
+    "metrics": result_metrics,
+    "baseline": base_metrics,
+    "n_rows": int(len(d)),
+    "n_train": int(len(train)),
+    "n_test": int(len(test)),
+    "plots": {},
+    "recommend": recommend,
+    "versions": {"python": sys.version.split()[0], "numpy": np.__version__, "scipy": scipy.__version__, "pandas": pd.__version__},
+}
+print("[진행 95%] 결과 정리", flush=True)
+
+# 헤르메스 결과 저장 -- 헤르메스 앱에서 실행할 때만 동작합니다 (직접 실행 시 무시됨)
+if os.environ.get("HERMES_RESULT"):
+    with open(os.environ["HERMES_RESULT"], "w", encoding="utf-8") as f:
+        json.dump(result, f, ensure_ascii=False, default=float)

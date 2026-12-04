@@ -1,0 +1,67 @@
+id: assoc_rules
+part: recommend
+name: 연관 규칙 (장바구니 분석)
+order: 4
+tasks: [recommend]
+input_mode: recommend
+r_support: false  # 1차는 Python만
+description: "'빵을 담으면 우유도 담는다'처럼 함께 담기는 상품 규칙을 지지도·신뢰도·향상도로 찾고, 사용자가 산 상품에서 출발하는 규칙으로 추천합니다. 결과를 설명하기 가장 쉬운 방법입니다."
+template: recommend
+max_rows: 1000000
+hyperparameters:
+  - key: k
+    label: 추천 개수 (K)
+    type: int
+    widget: slider
+    default: 10
+    min: 1
+    max: 50
+    step: 1
+    help: 사용자마다 몇 개를 추천할지입니다. 지표(정밀도·재현율·NDCG@K)도 상위 K개로 계산합니다.
+    map: { python: K }
+  - key: min_support
+    label: 최소 지지도
+    type: float
+    widget: slider
+    default: 0.01
+    min: 0.001
+    max: 0.2
+    step: 0.001
+    help: 두 상품이 함께 담긴 장바구니가 전체의 몇 % 이상이어야 규칙으로 볼지입니다. 낮추면 드문 규칙까지 찾습니다.
+    map: { python: MIN_SUPPORT }
+  - key: min_confidence
+    label: 최소 신뢰도
+    type: float
+    widget: slider
+    default: 0.1
+    min: 0.01
+    max: 0.9
+    step: 0.01
+    help: A를 담은 장바구니 중 B도 담은 비율의 최솟값입니다.
+    map: { python: MIN_CONF }
+references:
+  - { type: paper, title: "Agrawal, Imieliński & Swami (1993), Mining association rules between sets of items in large databases", url: "https://doi.org/10.1145/170035.170072" }
+  - { type: book, title: "Tan, Steinbach & Kumar, Introduction to Data Mining — 5장 연관 분석", url: "https://www-users.cse.umn.edu/~kumar001/dmbook/index.php" }
+  - { type: doc, title: "UCI Online Retail (Chen, 2015) — 예제 데이터, CC BY 4.0", url: "https://archive.ics.uci.edu/dataset/352/online+retail" }
+guide:
+  how: "장바구니(같은 사용자·같은 시점)마다 담긴 상품을 모아, 상품 두 개 A → B 규칙의 지지도(함께 담긴 비율)·신뢰도(A를 담은 장바구니 중 B도 담은 비율)·향상도(신뢰도 ÷ B의 평소 비율)를 셉니다. 사용자가 산 상품에서 출발하는 규칙 중 신뢰도가 높은 B를 추천하고, 규칙이 없으면 인기 순으로 채웁니다."
+  strengths:
+  - "'A를 산 고객의 40%가 B도 샀다'처럼 바로 설명할 수 있습니다"
+  - 진열·묶음 판매·쿠폰 기획에 규칙 표를 그대로 씁니다
+  good_when:
+  - 장바구니(주문) 단위 기록이 있을 때
+  - 추천보다 '무엇이 함께 팔리나'를 알고 싶을 때
+  weaknesses:
+  - issue: 상품 하나 → 상품 하나 규칙만 찾습니다 (여러 상품 조합 규칙은 2차)
+    fix: 규칙 표에서 향상도가 높은 쌍을 중심으로 보세요
+  - issue: 지지도를 너무 높이면 규칙이 거의 없어 대부분 인기 순 추천이 됩니다
+    fix: 결과의 '규칙으로 추천받은 사용자' 수를 보고 지지도를 낮추세요
+  - issue: 향상도가 높아도 함께 담긴 횟수가 몇 번뿐이면 우연일 수 있습니다
+    fix: 규칙 표의 '함께 담긴 장바구니 수'를 함께 보세요
+  tries:
+  - 최소 지지도를 0.005·0.02로 바꿔 규칙 수와 NDCG@K 비교
+  - 아이템 협업 필터링과 비교
+  params:
+    k: { meaning: 사용자마다 추천하는 상품 수, up: 더 많이 맞히지만(재현율↑) 정밀도는 떨어짐, down: 맨 위 몇 개의 정확도에 집중 }
+    min_support: { meaning: 규칙의 최소 지지도, up: 자주 함께 담기는 확실한 규칙만, down: 드문 규칙까지 (우연 위험) }
+    min_confidence: { meaning: 규칙의 최소 신뢰도, up: 확실한 규칙만, down: 약한 규칙까지 }

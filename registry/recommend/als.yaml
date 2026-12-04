@@ -1,0 +1,89 @@
+id: als
+part: recommend
+name: 행렬 분해 (암묵적 ALS)
+order: 3
+tasks: [recommend]
+input_mode: recommend
+r_support: false  # 1차는 Python만
+description: 사용자와 상품을 몇십 개의 '숨은 취향 축'으로 표현해, 사용자 축과 상품 축이 잘 맞는 상품을 추천합니다. 넷플릭스 대회 이후 널리 쓰인 행렬 분해를 구매 기록(암묵적 피드백)에 맞춘 방식입니다.
+template: recommend
+max_rows: 300000  # 사용자마다 작은 연립방정식을 푸므로 큰 데이터는 느림
+hyperparameters:
+  - key: k
+    label: 추천 개수 (K)
+    type: int
+    widget: slider
+    default: 10
+    min: 1
+    max: 50
+    step: 1
+    help: 사용자마다 몇 개를 추천할지입니다. 지표(정밀도·재현율·NDCG@K)도 상위 K개로 계산합니다.
+    map: { python: K }
+  - key: factors
+    label: 숨은 취향 축 개수
+    type: int
+    widget: slider
+    default: 16
+    min: 4
+    max: 128
+    step: 4
+    help: 사용자·상품을 표현하는 축의 개수입니다. 많을수록 세밀하지만 기록이 적으면 과적합합니다.
+    map: { python: FACTORS }
+  - key: reg
+    label: 규제
+    type: float
+    widget: slider
+    default: 0.1
+    min: 0.001
+    max: 10
+    step: 0.001
+    help: 축 값이 너무 커지지 않게 누릅니다. 기록이 적으면 키우세요.
+    map: { python: REG }
+  - key: alpha
+    label: 확신도 가중치
+    type: float
+    widget: slider
+    default: 5
+    min: 1
+    max: 100
+    step: 1
+    help: 여러 번 산 상품을 얼마나 더 확실한 '좋아함'으로 볼지입니다 (확신도 = 1 + 가중치 × 횟수). 기록이 수백 명 규모면 2~10, 수십만 명이면 20~40.
+    map: { python: ALPHA }
+  - key: iterations
+    label: 반복 횟수
+    type: int
+    widget: slider
+    default: 15
+    min: 1
+    max: 50
+    step: 1
+    help: 사용자 축과 상품 축을 번갈아 푸는 횟수입니다. 보통 10~20번이면 충분합니다.
+    map: { python: ITERS }
+references:
+  - { type: paper, title: "Hu, Koren & Volinsky (2008), Collaborative filtering for implicit feedback datasets", url: "https://doi.org/10.1109/ICDM.2008.22" }
+  - { type: paper, title: "Koren, Bell & Volinsky (2009), Matrix factorization techniques for recommender systems", url: "https://doi.org/10.1109/MC.2009.263" }
+  - { type: doc, title: "UCI Online Retail (Chen, 2015) — 예제 데이터, CC BY 4.0", url: "https://archive.ics.uci.edu/dataset/352/online+retail" }
+guide:
+  how: 사용자×상품 표를 '사용자 축 × 상품 축'의 곱으로 근사합니다. 산 상품은 1(확신도 1 + 가중치×횟수), 안 산 상품은 0(확신도 1)을 맞추도록 사용자 축과 상품 축을 번갈아 최소제곱으로 풉니다.
+  strengths:
+  - 직접 함께 산 적이 없어도 '취향이 비슷한' 상품을 찾아냅니다
+  - 기록이 듬성듬성한(희소한) 데이터에서도 비교적 잘 작동합니다
+  - 사용자·상품 축은 다른 모델의 피처로도 쓸 수 있습니다
+  good_when:
+  - 사용자·상품이 많고 표가 매우 희소할 때
+  - 협업 필터링보다 넓은 범위의 상품을 추천하고 싶을 때
+  weaknesses:
+  - issue: 축의 의미를 사람이 해석하기 어렵고, 추천 이유를 설명하기 어렵습니다
+    fix: 설명이 필요하면 아이템 협업 필터링이나 연관 규칙과 함께 보세요
+  - issue: 축 개수·규제·가중치에 따라 성능이 크게 달라집니다
+    fix: 축 8·16·32, 확신도 가중치 2·5·20을 바꿔 가며 NDCG@K를 비교하세요
+  tries:
+  - 인기 기반·아이템 협업 필터링과 NDCG@K 비교
+  - 축 개수를 8·32로 바꿔 보기
+  - 확신도 가중치를 2·20으로 바꿔 보기
+  params:
+    k: { meaning: 사용자마다 추천하는 상품 수, up: 더 많이 맞히지만(재현율↑) 정밀도는 떨어짐, down: 맨 위 몇 개의 정확도에 집중 }
+    factors: { meaning: 숨은 취향 축 개수, up: 세밀한 취향 (과적합 위험), down: 큰 취향만 (단순) }
+    reg: { meaning: 규제, up: 단순한 모형 (기록이 적을 때), down: 기록에 가깝게 맞춤 }
+    alpha: { meaning: 여러 번 산 상품의 확신도, up: 자주 산 상품을 더 중시, down: 한 번 산 것과 비슷하게 봄 }
+    iterations: { meaning: 번갈아 푸는 횟수, up: 더 수렴 (느림), down: 빠르지만 덜 수렴 }
