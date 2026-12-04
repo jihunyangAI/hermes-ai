@@ -339,10 +339,60 @@ input[type='range'], input[type='checkbox'], input[type='radio'] { accent-color:
 .viz-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 10px; }
 .card { border: 1px solid var(--line); border-radius: var(--r-md); padding: 10px 12px; min-width: 0; background: var(--surface); }
 .card.wide { grid-column: 1 / -1; }
-.card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 2px; }
+.card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; margin-bottom: 4px; flex-wrap: wrap; }
+.card-head h3 { flex: 1 1 180px; line-height: 1.45; }
+.card-tools { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; justify-content: flex-end; }
+.card-tools select { max-width: 170px; padding: 3px 6px; font-size: var(--fs-sm); }
+
+/* 요약 배지: 그래프의 핵심 수치 (좋음 초록 · 주의 노랑 · 나쁨 빨강) */
+.chip-badge {
+  display: inline-flex; align-items: baseline; gap: 5px; padding: 2px 9px; border-radius: 999px; white-space: nowrap;
+  font-size: var(--fs-sm); font-weight: 700; font-variant-numeric: tabular-nums; color: var(--ink);
+  background: var(--surface-2); border: 1px solid var(--line);
+}
+.chip-badge small { font-size: var(--fs-xs); font-weight: 500; color: var(--muted); }
+.chip-badge.good { background: var(--ok-soft); border-color: var(--ok-line); color: var(--ok); }
+.chip-badge.warn { background: var(--warn-soft); border-color: var(--warn-line); color: var(--warn); }
+.chip-badge.bad { background: var(--bad-soft); border-color: var(--bad-line); color: var(--bad); }
+
+/* 카드 도구 버튼 (PNG · CSV · 크게 보기) */
+.icon-mini {
+  min-width: 26px; height: 24px; padding: 0 6px; font-size: var(--fs-xs); font-weight: 600; color: var(--muted);
+  border-color: var(--line-soft); background: var(--surface);
+}
+.icon-mini:hover:not(:disabled) { color: var(--signal); border-color: var(--signal); background: var(--signal-soft); }
+
+/* 카드 안 작은 토글 (혼동행렬 개수/재현율/정밀도 등) */
+.mini-seg { display: inline-flex; border: 1px solid var(--signal-line); border-radius: 999px; overflow: hidden; }
+.mini-seg button { border: 0; border-radius: 0; padding: 2px 10px; font-size: var(--fs-xs); color: var(--signal); background: var(--surface); font-weight: 600; }
+.mini-seg button + button { border-left: 1px solid var(--signal-line); }
+.mini-seg button:hover:not(:disabled) { background: var(--signal-soft); color: var(--signal-hover); }
+.mini-seg button.on, .mini-seg button.on:hover:not(:disabled) { background: var(--signal); color: #fff; }
+
+.card-note { margin: 6px 2px 0; line-height: 1.6; }
+.card-help { margin-top: 6px; font-size: var(--fs-sm); color: var(--ink-2); line-height: 1.65; }
+.card-help summary { display: inline-block; color: var(--signal); font-size: var(--fs-xs); font-weight: 600; cursor: pointer; padding: 1px 2px; border-radius: 4px; }
+.card-help summary:hover { color: var(--signal-hover); text-decoration: underline; text-underline-offset: 3px; }
+.card-help > div, .card-help.open { margin-top: 4px; padding: 7px 10px; background: var(--surface-2); border-left: 3px solid var(--signal-line); border-radius: 4px; }
+
+/* 크게 보기 */
+.chart-modal {
+  width: min(1280px, 94vw); max-height: 92vh; overflow: auto; background: var(--surface); border-radius: var(--r-lg);
+  box-shadow: 0 20px 60px rgba(20, 26, 47, 0.3); padding: 14px 18px;
+}
+.chart-modal .card-head h3 { font-size: var(--fs-lg); }
+
+/* 모델 결과 묶음 (한눈에 · 진단 · 영향) */
+.viz-jump { display: flex; gap: 6px; flex-wrap: wrap; margin: 0 0 10px; position: sticky; top: -12px; z-index: 2; background: var(--surface); padding: 4px 0 6px; }
+.viz-jump button { border-radius: 999px; padding: 3px 12px; border-color: var(--line); color: var(--ink-2); }
+.viz-jump button span { font-size: var(--fs-xs); color: var(--muted); font-weight: 700; }
+.viz-jump button:hover:not(:disabled) span { color: var(--signal); }
+.viz-section { margin-bottom: 14px; scroll-margin-top: 40px; }
+.viz-section > .viz-grid { grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); }
+.viz-section > h4 { margin: 4px 0 8px; font-size: var(--fs-md); color: var(--ink); display: flex; align-items: center; gap: 8px; }
+.viz-section > h4::after { content: ''; flex: 1; height: 1px; background: var(--line); }
 .card-head h3 { font-size: var(--fs-md); margin: 0 0 4px; color: var(--ink); font-weight: 700; }
 .card-head select { max-width: 160px; padding: 3px 6px; font-size: var(--fs-sm); }
-.card > p.muted { margin: 6px 2px 0; line-height: 1.6; }
 .stat-row { display: flex; flex-wrap: wrap; gap: 10px; font-size: var(--fs-sm); padding: 2px 4px; }
 .stat-row em { color: var(--muted); margin-right: 4px; }
 .plot { width: 100%; }
