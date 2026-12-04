@@ -1,0 +1,129 @@
+{% set scaled = algo.id == "factor_analysis" or hp.scale is not defined or hp.scale %}
+{% set K = hp.n_factors if algo.id == "factor_analysis" else hp.n_components if algo.id == "pca" else 2 %}
+{% set prefix = {"pca": "PC", "factor_analysis": "Factor", "tsne": "tSNE"}[algo.id] %}
+{% include "r/_header.j2" %}
+{% if algo.id == "tsne" or target %}
+suppressPackageStartupMessages({
+{% if algo.id == "tsne" %}
+  library(Rtsne)
+{% endif %}
+{% if target %}
+  library(cluster)  # 실루엣 점수
+{% endif %}
+})
+{% endif %}
+
+SEED <- {{ seed }}
+set.seed(SEED)
+K <- {{ K }}  # 줄인 차원 수
+
+{% include "r/_load.j2" %}
+
+# 2. 전처리: 수치형 = 중앙값으로 결측 대체{{ " + 표준화(평균 0, 모표준편차 1 -- Python StandardScaler와 같음)" if scaled }}{{ " / 범주형 = 최빈값 대체 + 원-핫" if algo.id != "factor_analysis" }}
+num_cols <- {{ num_features|r }}  # 수치형 피처 (Python과 같은 구분)
+cat_cols <- setdiff(FEATURES, num_cols)
+X <- df[FEATURES]
+for (f in num_cols) {
+  x <- X[[f]]
+  if (is.character(x)) x <- ifelse(is.na(x), NA, as.numeric(toupper(x) %in% c("TRUE", "T")))  # pandas가 참/거짓으로 읽은 열 (Python과 같은 1/0)
+  x <- as.numeric(x)
+  x[is.na(x)] <- median(x, na.rm = TRUE)
+{% if scaled %}
+  s <- sqrt(mean((x - mean(x))^2))
+  x <- (x - mean(x)) / (if (s > 0) s else 1)
+{% endif %}
+  X[[f]] <- x
+}
+for (f in cat_cols) {
+  x <- as.character(X[[f]])
+  tb <- table(factor(x, levels = sort(unique(x[!is.na(x)]), method = "radix")))
+  x[is.na(x)] <- names(tb)[which.max(tb)]  # 최빈값 (동률이면 코드 순서로 앞선 값 -- Python과 같음)
+  X[[f]] <- factor(x, levels = sort(unique(x), method = "radix"))
+}
+onehot <- lapply(cat_cols, function(f) {
+  lv <- levels(X[[f]])
+  matrix(vapply(lv, function(l) as.numeric(X[[f]] == l), numeric(nrow(X))), nrow = nrow(X), dimnames = list(NULL, paste0(f, "_", lv)))
+})
+Z <- do.call(cbind, c(list(as.matrix(X[num_cols])), onehot))
+n <- nrow(Z); p <- ncol(Z)
+cat("[전처리]", n, "행 x", p, "열\n")
+COLS <- paste0({{ prefix|r }}, seq_len(K))
+
+# 3. 차원축소 (헤르메스 제어판에서 선택한 하이퍼파라미터)
+cat("[진행 30%] {{ algo.name }}\n"); flush.console()
+{% if algo.id == "pca" %}
+pc <- prcomp(Z, center = TRUE, scale. = FALSE)  # 이미 표준화했으므로 scale.=FALSE
+ratio <- pc$sdev^2 / sum(pc$sdev^2)  # 주성분별 설명 분산 비율
+V <- pc$rotation[, 1:K, drop = FALSE]
+for (j in 1:K) {  # 부호 맞추기: 가중치 합이 양수가 되게 (Python과 같은 규칙)
+  s <- sum(V[, j])
+  if (abs(s) < 1e-8) s <- V[abs(V[, j]) > 1e-8, j][1]
+  if (s < 0) V[, j] <- -V[, j]
+}
+Y <- sweep(Z, 2, colMeans(Z)) %*% V  # 주성분 점수
+loadings <- sweep(V, 2, pc$sdev[1:K] * sqrt((n - 1) / n), "*")  # 적재량 (표준화했다면 변수와 주성분의 상관계수 -- Python과 같은 값)
+cum <- cumsum(ratio)
+result_metrics <- list(explained_variance = cum[K], pc1_variance = ratio[1], components_for_80 = which(cum >= 0.8 - 1e-12)[1])
+print(round(rbind(설명분산 = ratio, 누적 = cum)[, 1:min(10, length(ratio)), drop = FALSE], 4))
+{% elif algo.id == "factor_analysis" %}
+fit <- factanal(Z, factors = K, rotation = {{ hp.rotation|r }}, scores = "none")  # 최대우도 요인분석
+L <- unclass(fit$loadings)[, 1:K, drop = FALSE]
+L <- L[, order(-colSums(L^2)), drop = FALSE]  # 설명 분산이 큰 요인부터 (Python과 같은 정렬)
+L <- sweep(L, 2, ifelse(colSums(L) < 0, -1, 1), "*")  # 부호: 적재량 합이 양수가 되게
+loadings <- L
+uniq <- fit$uniquenesses
+R <- cor(Z)
+Y <- Z %*% solve(R, L)  # 요인 점수 (회귀 방식, Thomson)
+inv <- solve(R)
+partial <- -inv / sqrt(outer(diag(inv), diag(inv)))
+off <- row(R) != col(R)
+resid <- R - L %*% t(L) - diag(uniq)
+bart <- -(n - 1 - (2 * p + 5) / 6) * log(det(R))
+result_metrics <- list(explained_variance = sum(L^2) / p,
+                       kmo = sum(R[off]^2) / (sum(R[off]^2) + sum(partial[off]^2)),
+                       bartlett_p = pchisq(bart, p * (p - 1) / 2, lower.tail = FALSE),
+                       rmsr = sqrt(mean(resid[off]^2)))
+if (!is.null(fit$PVAL)) result_metrics$fit_p_value <- unname(fit$PVAL)  # 요인 K개로 충분한지 검정
+print(fit$loadings, cutoff = 0.3)
+{% else %}
+pc <- prcomp(Z)$x[, 1:2]
+init <- pc / sqrt(mean((pc[, 1] - mean(pc[, 1]))^2)) * 1e-4  # Python(init="pca")과 같은 시작 배치
+fit <- Rtsne(Z, dims = 2, perplexity = {{ hp.perplexity }}, theta = 0.5, max_iter = {{ hp.max_iter }}, Y_init = init,
+             pca = FALSE, normalize = FALSE, check_duplicates = FALSE,  # 전처리는 위에서 이미 함
+             stop_lying_iter = 250, mom_switch_iter = 250, exaggeration_factor = 12,  # Python과 같은 조기 과장 단계
+             eta = max(n / 12 / 4, 50), num_threads = 1)  # 학습률: Python learning_rate="auto"와 같은 식
+Y <- fit$Y
+result_metrics <- list(kl_divergence = tail(fit$itercosts, 1))
+cat("KL 발산", tail(fit$itercosts, 1), "\n")
+{% endif %}
+
+# 4. 평가: 이웃 보존도 (Python과 같은 행 · 같은 정의)
+cat("[진행 60%] 평가\n"); flush.console()
+m <- min(n, 2000)
+tw_rows <- (0:(m - 1) * (n - 1)) %/% max(m - 1, 1) + 1
+trustworthiness <- function(high, low, k = 5) {
+  m <- nrow(high); k <- min(k, (m - 1) %/% 2)
+  d <- as.matrix(dist(high)); diag(d) <- Inf
+  rk <- t(apply(d, 1, rank, ties.method = "first"))
+  dl <- as.matrix(dist(low)); diag(dl) <- Inf
+  nn <- t(apply(dl, 1, function(v) order(v)[1:k]))
+  r <- rk[cbind(rep(1:m, k), as.vector(nn))] - k
+  1 - 2 / (m * k * (2 * m - 3 * k - 1)) * sum(r[r > 0])
+}
+result_metrics$trustworthiness <- trustworthiness(Z[tw_rows, , drop = FALSE], Y[tw_rows, , drop = FALSE])
+{% if target %}
+ref <- as.character(df[[REFERENCE]])
+sil <- seq(1, n, by = ceiling(n / 5000))
+sil <- sil[!is.na(ref[sil])]
+if (length(unique(ref[sil])) >= 2 && length(unique(ref[sil])) < length(sil)) {
+  result_metrics$ref_silhouette <- mean(silhouette(as.integer(factor(ref[sil])), dist(Y[sil, , drop = FALSE]))[, "sil_width"])
+}
+{% endif %}
+result_metrics$n_components <- K
+print(unlist(result_metrics))
+
+# 5. 결과 저장: 원래 데이터에 {{ "주성분 점수" if algo.id == "pca" else "요인 점수" if algo.id == "factor_analysis" else "t-SNE 좌표" }} 열을 붙인 CSV
+out <- df
+for (j in seq_len(K)) out[[COLS[j]]] <- round(Y[, j], 6)
+write.csv(out, "hermes_{{ algo.id }}_result_R.csv", row.names = FALSE, fileEncoding = "UTF-8")
+cat("결과를 hermes_{{ algo.id }}_result_R.csv 로 저장했습니다.\n")

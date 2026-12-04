@@ -136,3 +136,88 @@
   hyperparams: { contamination: 0.03 }
   description: 설비 센서 2,000회 측정(회전수·온도·진동·압력·전력). 정상 운전이 저부하·고부하 두 모드라 국소 밀도로 보는 LOF가 잘 맞습니다. 실제 고장 라벨(fault)과 비교합니다.
   source: "헤르메스 합성 데이터 (examples/make_examples.py, 시드 고정)"
+- id: state_x77
+  name: 미국 50개 주 사회 지표
+  file: state_x77.csv
+  task: reduction
+  target: region
+  features: [Population, Income, Illiteracy, Life_Exp, Murder, HS_Grad, Frost, Area]
+  algorithm: pca
+  hyperparams: { n_components: 2 }
+  description: 1970년대 미국 50개 주의 인구·소득·문맹률·기대수명·살인율·고교 졸업률·서리 일수·면적. PCA 바이플롯으로 '삶의 질' 축과 '추위' 축을 찾고, 지역(region)으로 색을 칠해 봅니다.
+  source: "U.S. Department of Commerce (1977), R datasets (state.x77)"
+- id: wine_pca
+  name: 와인 화학 성분 PCA
+  file: wine.csv
+  task: reduction
+  target: cultivar
+  algorithm: pca
+  hyperparams: { n_components: 2 }
+  description: 와인 13가지 화학 성분을 주성분 2개로 요약합니다. 품종(cultivar)은 계산에 쓰지 않고 색만 칠해, 두 축만으로 세 품종이 갈라지는지 봅니다.
+  source: "UCI Wine (CC BY 4.0), scikit-learn 내장"
+- id: usjudge
+  name: 미국 판사 평가 12항목
+  file: usjudge.csv
+  task: reduction
+  target: null
+  algorithm: pca
+  hyperparams: { n_components: 2 }
+  description: 변호사들이 판사 43명을 12개 항목(성실성·판결 준비·법률 지식 등)으로 평가한 점수. 항목끼리 상관이 매우 높아 PC1 하나가 대부분을 설명하는 전형적인 예입니다.
+  source: "New Haven Register (1977), R datasets (USJudgeRatings)"
+- id: usarrests_pca
+  name: 미국 주별 강력범죄 PCA
+  file: usarrests.csv
+  task: reduction
+  target: null
+  features: [Murder, Assault, UrbanPop, Rape]
+  algorithm: pca
+  hyperparams: { n_components: 2 }
+  description: 교과서의 고전 PCA 예제. 범죄 3종이 PC1(전반적 범죄율)에, 도시 인구 비율이 PC2에 묶이는 모습을 바이플롯으로 봅니다.
+  source: "McNeil (1977), R datasets"
+- id: personality_survey
+  name: 성격 5요인 설문
+  file: personality_survey.csv
+  task: reduction
+  target: null
+  features: [ext_party, ext_talk, ext_quiet_r, ext_lead, agr_kind, agr_rude_r, agr_trust, agr_help, con_plan, con_detail, con_lazy_r, con_ontime, neu_worry, neu_anxious, neu_calm_r, neu_moody, opn_ideas, opn_art, opn_curious, opn_routine_r]
+  algorithm: factor_analysis
+  hyperparams: { n_factors: 5, rotation: varimax }
+  description: 응답자 800명의 5점 척도 성격 문항 20개(외향·친화·성실·신경증·개방 × 4문항, _r = 역문항). 요인분석으로 문항이 5개 성격 요인으로 묶이는지 확인합니다.
+  source: "헤르메스 합성 데이터 (examples/make_examples.py, 시드 고정)"
+- id: student_scores
+  name: 과목 성적 (언어·수리 요인)
+  file: student_scores.csv
+  task: reduction
+  target: track
+  features: [korean, english, history, social, math, physics, chemistry, pe]
+  algorithm: factor_analysis
+  hyperparams: { n_factors: 2, rotation: varimax }
+  description: 학생 500명의 8과목 점수. 요인분석의 입문 예제로, 국어·영어·역사·사회는 '언어', 수학·물리·화학은 '수리' 요인에 묶이고 체육은 어느 요인과도 약합니다. 문·이과(track)로 색을 칠합니다.
+  source: "헤르메스 합성 데이터 (examples/make_examples.py, 시드 고정)"
+- id: cell_expression
+  name: 면역세포 유전자 발현
+  file: cell_expression.csv
+  task: reduction
+  target: cell_type
+  algorithm: tsne
+  hyperparams: { perplexity: 30 }
+  description: 면역세포 1,500개의 유전자 40개 발현량(단일세포 RNA 측정 흉내). 생물정보학에서 흔한 t-SNE 지도로 세포 유형 6가지가 덩어리로 갈라지는지 봅니다. PCA와 비교하면 CD4·CD8 T세포처럼 비슷한 유형의 차이가 드러납니다.
+  source: "헤르메스 합성 데이터 (examples/make_examples.py, 시드 고정)"
+- id: digits_tsne
+  name: 손글씨 숫자 t-SNE 지도
+  file: digits.csv
+  task: reduction
+  target: digit
+  algorithm: tsne
+  hyperparams: { perplexity: 30 }
+  description: 8×8 손글씨 숫자 1,797장(픽셀 64개)을 t-SNE로 2D 지도에 펼칩니다. 숫자 라벨 없이도 0~9가 덩어리로 모이는 고전 시연입니다.
+  source: "UCI Optical Recognition of Handwritten Digits (CC BY 4.0), scikit-learn 내장"
+- id: swiss_roll
+  name: 스위스 롤 (PCA vs t-SNE)
+  file: swiss_roll.csv
+  task: reduction
+  target: segment
+  algorithm: tsne
+  hyperparams: { perplexity: 40 }
+  description: 3차원에 말려 있는 2차원 면(1,200점). PCA로는 말린 면이 겹쳐 보이지만 t-SNE는 이웃을 따라 펼쳐 구간1~6이 순서대로 놓입니다. 같은 피처로 두 방법을 비교해 보세요.
+  source: "scikit-learn make_swiss_roll (시드 고정)"

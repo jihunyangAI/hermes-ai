@@ -242,10 +242,11 @@ function ModelViz({ exp }: { exp: Experiment }) {
 function unsupervisedCards(exp: Experiment): React.ReactNode[] {
   const r = exp.result!
   const pl = r.plots
+  if (r.task === 'reduction') return reductionCards(exp)
   const cards: React.ReactNode[] = []
   const anomaly = r.task === 'anomaly'
-  if (pl.scatter) {
-    const sc = pl.scatter
+  if (pl.scatter?.group) {
+    const sc = { ...pl.scatter, group: pl.scatter.group, explained: pl.scatter.explained ?? [1, 0] }
     const ids = [...new Set(sc.group)].sort((a, b) => (a < 0 ? 1 : b < 0 ? -1 : a - b))
     const traces = ids.map((g, i) => {
       const idx = sc.group.map((v, j) => (v === g ? j : -1)).filter((j) => j >= 0)
@@ -373,6 +374,115 @@ function unsupervisedCards(exp: Experiment): React.ReactNode[] {
   return cards
 }
 
+// ---------------------------------------------------------------- 차원축소 그래프
+function reductionCards(exp: Experiment): React.ReactNode[] {
+  const r = exp.result!
+  const pl = r.plots
+  const red = r.reduction
+  const method = red?.method ?? exp.algorithm_id
+  const cards: React.ReactNode[] = []
+  const ev = red?.explained ?? []
+  const axisTitle = (j: number) => {
+    const name = pl.embed?.axes[j] ?? `${j + 1}`
+    return ev[j] != null ? `${name} (분산 ${(ev[j] * 100).toFixed(1)}%)` : name
+  }
+  if (pl.embed) {
+    const em = pl.embed
+    const groups = em.group ? [...new Set(em.group.map((g) => g ?? '(없음)'))].sort((a, b) => a.localeCompare(b, 'ko', { numeric: true })) : [null]
+    const traces = groups.map((g, i) => {
+      const idx = em.group ? em.group.map((v, j) => ((v ?? '(없음)') === g ? j : -1)).filter((j) => j >= 0) : em.x.map((_, j) => j)
+      return {
+        type: 'scattergl', mode: 'markers', name: g ?? '행', x: idx.map((j) => em.x[j]), y: idx.map((j) => em.y[j]),
+        marker: { size: 5, opacity: 0.7, color: g === '(없음)' ? '#9aa0b4' : g == null ? PALETTE[0] : PALETTE[i % PALETTE.length] },
+        hovertemplate: `${g ?? ''}<br>${em.axes[0]} %{x:.2f} · ${em.axes[1] ?? ''} %{y:.2f}<extra></extra>`,
+      }
+    })
+    // PCA·요인분석: 변수 방향 화살표 (적재량이 큰 변수 8개, 점 구름 크기에 맞춰 늘림 = 바이플롯)
+    const lo = pl.loadings
+    let arrows: object[] = []
+    if (lo && lo.components.length >= 2 && em.axes.length >= 2) {
+      const vecs = lo.features.map((f, i) => ({ f, x: lo.values[i][0], y: lo.values[i][1] }))
+        .sort((a, b) => Math.hypot(b.x, b.y) - Math.hypot(a.x, a.y)).slice(0, 8)
+      const spread = Math.max(...em.x.map(Math.abs), ...em.y.map(Math.abs)) || 1
+      const len = Math.max(...vecs.map((v) => Math.hypot(v.x, v.y))) || 1
+      const s = (0.85 * spread) / len
+      // 화살표(글자 없음) + 화살촉 바깥쪽 글자 (Plotly는 글자를 화살표 꼬리에 붙이므로 따로 그림)
+      arrows = vecs.flatMap((v) => [
+        { x: v.x * s, y: v.y * s, ax: 0, ay: 0, xref: 'x', yref: 'y', axref: 'x', ayref: 'y', showarrow: true, text: '',
+          arrowhead: 2, arrowsize: 1, arrowwidth: 1.5, arrowcolor: '#3b3f5c' },
+        { x: v.x * s * 1.1, y: v.y * s * 1.1, xref: 'x', yref: 'y', showarrow: false, text: v.f,
+          font: { size: 11, color: '#1b1f3b' }, bgcolor: 'rgba(255,255,255,0.75)' },
+      ])
+    }
+    const ref = r.reference?.column
+    cards.push(
+      <div className="card wide" key="embed">
+        <div className="card-head"><h3>{method === 'tsne' ? 't-SNE 2D 지도' : method === 'pca' ? '주성분 지도 (바이플롯)' : '요인 점수 지도'}{ref ? ` · 색 = ${ref}` : ''}</h3></div>
+        <Plot height={400} data={traces} layout={{
+          xaxis: { title: { text: axisTitle(0) }, zeroline: true }, yaxis: { title: { text: em.axes.length > 1 ? axisTitle(1) : '' }, zeroline: true },
+          annotations: arrows, showlegend: !!em.group && groups.length <= 30,
+        }} />
+        <p className="muted">
+          {method === 'tsne'
+            ? '가까운 점 = 원래 공간에서도 이웃인 행. 덩어리 사이의 거리와 덩어리 크기는 의미가 없습니다.'
+            : `점 = 행(최대 3,000개). 화살표 = 변수 방향: 화살표 쪽에 있는 행일수록 그 변수 값이 큽니다. 같은 방향 화살표끼리는 서로 상관이 높습니다.`}
+          {ref ? ` 색은 정답 비교 열 ${ref}이며 계산에는 쓰지 않았습니다.` : ' 정답 비교 열을 고르면 그 값으로 색을 칠합니다.'}
+        </p>
+      </div>,
+    )
+  }
+  if (pl.scree) {
+    const sc = pl.scree
+    const xs = sc.ratio.map((_, i) => `PC${i + 1}`)
+    const k = Number(exp.hyperparams.n_components)
+    cards.push(
+      <div className="card" key="scree">
+        <div className="card-head"><h3>스크리 그래프 · 주성분별 설명 분산</h3></div>
+        <Plot height={290} data={[
+          { type: 'bar', x: xs, y: sc.ratio, name: '주성분별', marker: { color: sc.ratio.map((_, i) => (i < k ? PALETTE[0] : '#c5c9d8')) },
+            hovertemplate: '%{x}: %{y:.1%}<extra></extra>' },
+          { type: 'scatter', mode: 'lines+markers', x: xs, y: sc.cumulative, name: '누적', line: { color: PALETTE[1], width: 2 },
+            hovertemplate: '%{x}까지 누적 %{y:.1%}<extra></extra>' },
+        ]} layout={{
+          xaxis: { type: 'category', tickangle: xs.length > 12 ? -45 : 0 }, yaxis: { tickformat: '.0%', range: [0, 1.05] },
+          shapes: [{ type: 'line', xref: 'paper', x0: 0, x1: 1, y0: 0.8, y1: 0.8, line: { color: PALETTE[3], dash: 'dash' } }],
+          legend: { orientation: 'h', y: 1.12 }, margin: { l: 48, r: 10, t: 36, b: 44 },
+        }} />
+        <p className="muted">진한 막대 = 남긴 주성분 {k}개. 빨간 점선 = 누적 80%. 막대가 급히 낮아지다 평평해지는 곳(팔꿈치) 앞까지가 의미 있는 주성분입니다.</p>
+      </div>,
+    )
+  }
+  if (pl.loadings) {
+    const lo = pl.loadings
+    cards.push(
+      <div className="card" key="loadings">
+        <div className="card-head"><h3>적재량 · 변수와 {method === 'pca' ? '주성분' : '요인'}의 관계</h3></div>
+        <Plot height={Math.max(240, 80 + lo.features.length * 20)} data={[{
+          type: 'heatmap', x: lo.components, y: lo.features, z: lo.values, zmid: 0, zmin: -1, zmax: 1,
+          colorscale: [[0, '#d1495b'], [0.5, '#f7f7f9'], [1, '#3d5afe']],
+          text: lo.values.map((row) => row.map((v) => fmt(v, 2))), texttemplate: lo.components.length <= 8 ? '%{text}' : '',
+          hovertemplate: '%{y} · %{x}<br>적재량 %{z:.3f}<extra></extra>',
+        }]} layout={{ margin: { l: 120, r: 10, t: 10, b: 40 }, yaxis: { autorange: 'reversed', automargin: true }, xaxis: { type: 'category', side: 'top' } }} />
+        <p className="muted">파랑 = 그 축이 커질 때 함께 커지는 변수, 빨강 = 반대로 작아지는 변수. 변수는 가장 크게 묶인 축 순서로 정렬했습니다{method === 'factor_analysis' ? ' (|값| 0.4 이상이면 그 요인에 속한다고 보는 경우가 많음)' : ''}.</p>
+      </div>,
+    )
+  }
+  if (red?.communality && red.features) {
+    const rows = red.features.map((f, i) => ({ f, c: red.communality![i] })).sort((a, b) => a.c - b.c)
+    cards.push(
+      <div className="card" key="communality">
+        <div className="card-head"><h3>공통성 · 요인으로 설명되는 몫</h3></div>
+        <Plot height={Math.max(220, 70 + rows.length * 18)} data={[{
+          type: 'bar', orientation: 'h', y: rows.map((x) => x.f), x: rows.map((x) => x.c),
+          marker: { color: rows.map((x) => (x.c < 0.2 ? PALETTE[3] : PALETTE[0])) }, hovertemplate: '%{y}: %{x:.2f}<extra></extra>',
+        }]} layout={{ xaxis: { range: [0, 1] }, margin: { l: 120, r: 10, t: 10, b: 36 }, yaxis: { automargin: true } }} />
+        <p className="muted">1에 가까울수록 공통 요인으로 잘 설명되는 변수, 빨간 막대(0.2 미만)는 다른 변수와 공유하는 것이 거의 없는 변수입니다.</p>
+      </div>,
+    )
+  }
+  return cards
+}
+
 // ---------------------------------------------------------------- 실험 비교
 function CompareViz({ history, target, task: curTask, algoName, onPick, current }: {
   history: ExperimentSummary[]; target: string; task: Task; algoName: (id: string) => string; onPick: (id: number) => void; current?: number
@@ -386,7 +496,7 @@ function CompareViz({ history, target, task: curTask, algoName, onPick, current 
   }, [history, target, current, unsup, curTask])
   if (rows.length === 0) return <Empty text={unsup ? `${TASK_LABEL[curTask]} 실험이 쌓이면 여기서 비교합니다.` : '같은 타겟으로 성공한 실험이 쌓이면 여기서 비교합니다.'} />
   const task = rows[rows.length - 1].task
-  const UNSCALED = ['rmse', 'mae', 'calinski_harabasz', 'inertia', 'bic', 'n_clusters', 'n_anomalies'] // 0~1 막대와 함께 그리기 어려운 지표
+  const UNSCALED = ['rmse', 'mae', 'calinski_harabasz', 'inertia', 'bic', 'n_clusters', 'n_anomalies', 'kl_divergence', 'components_for_80', 'n_components'] // 0~1 막대와 함께 그리기 어려운 지표
   const metricKeys = [...new Set(rows.flatMap((h) => Object.keys(h.metrics ?? {})))].filter((k) => task !== 'test' || k === 'p_value')
   const primary = PRIMARY_METRIC[task]
   // 같은 알고리즘을 여러 번 돌려도 구분되도록 번호와 실행 날짜를 함께 표시

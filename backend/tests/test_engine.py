@@ -87,8 +87,8 @@ def _load(example: str) -> str:
 def test_health_and_registry():
     assert client.get("/api/health").json()["status"] == "ok"
     parts = client.get("/api/registry").json()["parts"]
-    assert {p["id"] for p in parts} == {"statistics", "machine_learning", "neural_network", "unsupervised"}
-    assert sum(len(p["algorithms"]) for p in parts) == 24
+    assert {p["id"] for p in parts} == {"statistics", "machine_learning", "neural_network", "unsupervised", "reduction"}
+    assert sum(len(p["algorithms"]) for p in parts) == 27
 
 
 def test_profile_titanic():
@@ -1316,3 +1316,156 @@ def test_unsupervised_distinct_rows_and_privacy():
                                                 "features": feats, "hyperparams": {"contamination": 0.02}}).json()
     s = json.dumps(assistant._result_summary(exp["result"]), ensure_ascii=False)
     assert "전자제품" not in s and "top_anomalies" not in s and "scatter" not in s and '"positive"' not in s
+
+
+# ---------------------------------------------------------------- 3단계: 차원축소
+REDUCE = [  # (예제, 알고리즘, 하이퍼파라미터 덮어쓰기)
+    ("state_x77", "pca", {}),
+    ("usarrests_pca", "pca", {"n_components": 4}),
+    ("wine_pca", "pca", {"scale": False}),
+    ("customers", "pca", {"n_components": 3}),  # 범주형(gender) 원-핫 포함
+    ("personality_survey", "factor_analysis", {}),
+    ("student_scores", "factor_analysis", {"rotation": "none"}),
+    ("usarrests_pca", "factor_analysis", {"n_factors": 1}),
+    ("digits_tsne", "tsne", {}),
+    ("swiss_roll", "tsne", {"perplexity": 20, "max_iter": 500}),
+]
+
+
+@pytest.mark.parametrize("example,algo,hp", REDUCE, ids=[f"{e}-{a}" for e, a, _ in REDUCE])
+def test_reduction(example, algo, hp):
+    ds, ex, feats = _example_features(example)
+    ref = ex.get("target") or ""
+    hyper = {**(ex.get("hyperparams") or {}), **hp} if ex["algorithm"] == algo else hp
+    exp = client.post("/api/experiments", json={"dataset_id": ds, "algorithm_id": algo, "target": ref, "features": feats,
+                                                "hyperparams": hyper}).json()
+    assert exp["status"] == "success", exp.get("error", "") + "\n" + exp.get("log", "")[-3000:]
+    r = exp["result"]
+    m = r["metrics"]
+    assert r["task"] == "reduction" and 0.5 < m["trustworthiness"] <= 1
+    assert len(r["plots"]["embed"]["x"]) == min(r["n_rows"], 3000) or len(r["plots"]["embed"]["x"]) <= 3000
+    assert exp["hermes"]["headline"] and exp["hermes"]["results"]
+    k = m["n_components"]
+    cols = r["reduction"]["columns"]
+    assert len(cols) == k
+    import pandas as pd
+
+    out = pd.read_csv(EXPERIMENTS_DIR / f"exp_{exp['id']:05d}" / "output.csv", encoding="utf-8-sig")
+    assert set(cols) <= set(out.columns) and len(out) == r["n_rows"]
+    if algo == "pca":
+        assert 0 < m["explained_variance"] <= 1 and len(r["plots"]["scree"]["ratio"]) >= k
+        lo = r["plots"]["loadings"]
+        if hyper.get("scale", True):  # 표준화했으면 적재량 = 변수와 주성분의 상관 → |값| ≤ 1
+            assert max(abs(v) for row in lo["values"] for v in row) <= 1 + 1e-9
+    if algo == "factor_analysis":
+        assert 0 < m["kmo"] <= 1 and len(r["reduction"]["uniqueness"]) == r["n_encoded"]
+    if ref:
+        assert "ref_silhouette" in m and r["plots"]["embed"]["group"]
+    if not RSCRIPT:
+        return
+    rr = client.post(f"/api/experiments/{exp['id']}/r").json()
+    assert rr["status"] == "success", f"{rr['error']}\n{rr['log'][-3000:]}"
+    cmp_ = rr["comparison"]
+    rows = {x["key"]: x for x in cmp_["metrics"]}
+    assert set(m) <= set(rows), (set(m), set(rows))
+    agr = cmp_["agreement"]
+    if algo == "tsne":  # 좌표는 달라도 이웃 구조와 지도 품질은 비슷해야
+        assert agr["neighbor_overlap"] > 0.4 and abs(rows["trustworthiness"]["diff"]) < 0.03, (agr, rows["trustworthiness"])
+        assert cmp_["verdict"]["level"] in ("match", "close")
+    else:  # PCA·요인분석: 같은 축, 같은 지표
+        assert agr["component_corr"] > 0.9999 and agr["neighbor_overlap"] > 0.99, agr
+        for key, row in rows.items():
+            if row["python"] is not None and key != "fit_p_value":
+                assert abs(row["diff"]) <= 1e-5 * max(1, abs(row["python"])), row
+        assert cmp_["verdict"]["level"] in ("match", "close")
+        # 행별 점수도 부호까지 같아야 (부호 규칙을 두 언어가 똑같이 적용)
+        d = EXPERIMENTS_DIR / f"exp_{exp['id']:05d}"
+        py = [[float(v) for v in x.split()] for x in (d / "embedding.txt").read_text().split("\n") if x.strip()]
+        rl = [[float(v) for v in x.split()] for x in (d / "r" / "embedding.txt").read_text().split("\n") if x.strip()]
+        assert max(abs(a - b) for pr, rr_ in zip(py, rl) for a, b in zip(pr, rr_)) < 1e-4
+
+
+def test_reduction_spec_errors():
+    import numpy as np
+    import pandas as pd
+
+    ds, ex, feats = _example_features("student_scores")
+    post = lambda **kw: client.post("/api/experiments/preview", json={"dataset_id": ds, "target": "", **kw})  # noqa: E731
+    # 요인분석: 범주형은 빼고 경고, 요인이 너무 많으면 오류(자유도 < 0), 변수가 3개 미만이면 오류
+    ok = post(algorithm_id="factor_analysis", features=feats + ["track"])
+    feat_line = lambda body: next(x for x in body["code"]["python"].splitlines() if x.startswith("FEATURES ="))  # noqa: E731
+    assert ok.status_code == 200 and any("범주형" in w for w in ok.json()["warnings"]) and '"track"' not in feat_line(ok.json())
+    r = post(algorithm_id="factor_analysis", features=feats, hyperparams={"n_factors": 5})
+    assert r.status_code == 400 and "최대 4개" in r.json()["detail"]
+    r = post(algorithm_id="factor_analysis", features=["math", "physics"])
+    assert r.status_code == 400 and "3개 이상" in r.json()["detail"]
+    # PCA: 주성분 수 > 변수 수
+    r = post(algorithm_id="pca", features=["math", "physics", "chemistry"], hyperparams={"n_components": 4})
+    assert r.status_code == 400 and "최대 3개" in r.json()["detail"]
+    r = post(algorithm_id="pca", features=["math"])
+    assert r.status_code == 400 and "2개 이상" in r.json()["detail"]
+    # t-SNE: 퍼플렉서티가 행 수에 비해 큼, 행 수 상한
+    small = _upload_df(pd.DataFrame(np.random.default_rng(1).normal(size=(40, 3)), columns=["a", "b", "c"]))
+    r = client.post("/api/experiments/preview", json={"dataset_id": small, "algorithm_id": "tsne", "target": "", "features": ["a", "b", "c"]})
+    assert r.status_code == 400 and "퍼플렉서티" in r.json()["detail"]
+    ds2 = client.post("/api/examples/california_housing").json()["profile"]["dataset"]["id"]
+    r = client.post("/api/experiments/preview", json={"dataset_id": ds2, "algorithm_id": "tsne", "target": "", "features": HOUSING})
+    assert r.status_code == 400 and "행 이하" in r.json()["detail"]
+    # 요인분석: 값이 하나뿐인 열은 빼고 경고
+    const = _upload_df(pd.DataFrame(np.random.default_rng(2).normal(size=(50, 4)), columns=list("abcd")).assign(k=1.0))
+    r = client.post("/api/experiments/preview", json={"dataset_id": const, "algorithm_id": "factor_analysis", "target": "",
+                                                       "features": list("abcdk"), "hyperparams": {"n_factors": 1}}).json()
+    assert '"k"' not in feat_line(r) and any("하나뿐" in w for w in r["warnings"])
+
+
+def test_reduction_output_dataset_and_privacy():
+    from app import assistant
+
+    ds, ex, feats = _example_features("wine_pca")
+    exp = client.post("/api/experiments", json={"dataset_id": ds, "algorithm_id": "pca", "target": "cultivar", "features": feats,
+                                                "hyperparams": {"n_components": 3}}).json()
+    assert exp["status"] == "success"
+    body = client.post(f"/api/experiments/{exp['id']}/output/dataset").json()
+    fe = body["from_experiment"]
+    assert fe["task"] == "reduction" and fe["components"] == ["PC1", "PC2", "PC3"] and fe["reference"] == "cultivar"
+    # 주성분 3개만으로 품종 분류
+    clf = client.post("/api/experiments", json={"dataset_id": body["profile"]["dataset"]["id"], "algorithm_id": "linear_model",
+                                                "target": "cultivar", "features": fe["components"]}).json()
+    assert clf["status"] == "success" and clf["result"]["metrics"]["accuracy"] > 0.85
+    # 비서(LLM)에게: 원-핫 열(이름에 범주 값)의 적재량과 지도 좌표는 보내지 않음
+    ds2, _, feats2 = _example_features("customers")
+    exp2 = client.post("/api/experiments", json={"dataset_id": ds2, "algorithm_id": "pca", "target": "segment",
+                                                 "features": feats2}).json()
+    assert exp2["status"] == "success"
+    s = assistant._result_summary(exp2["result"])
+    dumped = json.dumps(s, ensure_ascii=False)
+    assert "annual_income" in s["loadings"]["by_feature"] and "gender_F" not in dumped and "embed" not in dumped
+    assert "VIP" not in dumped
+
+
+def test_reduction_review_edge_cases():
+    """리뷰에서 재현된 경우: 특이 상관행렬(중복 열·행 ≤ 변수), 원-핫 이름 충돌, 주성분 수 = 행 수, 상수 피처."""
+    import numpy as np
+    import pandas as pd
+
+    rng = np.random.default_rng(5)
+    prev = lambda ds, algo, feats, **hp: client.post("/api/experiments/preview", json={  # noqa: E731
+        "dataset_id": ds, "algorithm_id": algo, "target": "", "features": feats, "hyperparams": hp})
+    df = pd.DataFrame(rng.normal(size=(200, 4)), columns=list("abcd"))
+    ds = _upload_df(df.assign(g=df["a"]))
+    r = prev(ds, "factor_analysis", list("abcdg"), n_factors=1)
+    assert r.status_code == 400 and "a·g" in r.json()["detail"]
+    wide = _upload_df(pd.DataFrame(rng.normal(size=(10, 12)), columns=[f"v{i}" for i in range(12)]))
+    r = prev(wide, "factor_analysis", [f"v{i}" for i in range(12)], n_factors=1)
+    assert r.status_code == 400 and "행 수가 변수 수보다" in r.json()["detail"]
+    r = prev(wide, "pca", [f"v{i}" for i in range(12)], n_components=10)
+    assert r.status_code == 400 and "최대 9개" in r.json()["detail"]
+    clash = _upload_df(pd.DataFrame({"c_x": rng.normal(size=30), "c": ["x", "y"] * 15, "z": rng.normal(size=30)}))
+    r = prev(clash, "pca", ["c_x", "c", "z"])
+    assert r.status_code == 400 and "겹칩니다" in r.json()["detail"]
+    const = _upload_df(pd.DataFrame({"a": [1.0] * 30, "b": [2.0] * 30}))
+    r = prev(const, "pca", ["a", "b"])
+    assert r.status_code == 400 and "하나뿐" in r.json()["detail"]
+    pc = _upload_df(df.assign(PC1=1.0))
+    ok = prev(pc, "pca", list("abcd"))
+    assert ok.status_code == 200 and any("PC1" in w for w in ok.json()["warnings"])

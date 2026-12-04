@@ -1,0 +1,73 @@
+id: tsne
+part: reduction
+name: t-SNE
+order: 3
+tasks: [reduction]
+input_mode: unsupervised
+description: 가까운 행끼리는 2D 지도에서도 가깝게 놓이도록 펼칩니다. 휘어진 구조나 여러 덩어리를 눈으로 확인하는 시각화용 방법입니다.
+template: reduce
+max_rows: 5000
+hyperparameters:
+  - key: perplexity
+    label: 퍼플렉서티 (이웃 규모)
+    type: int
+    widget: slider
+    default: 30
+    min: 5
+    max: 100
+    step: 1
+    help: 각 점이 대략 몇 개의 이웃을 의식할지. 작으면 작은 국소 구조, 크면 큰 구조를 봅니다. 행 수의 1/3보다 작아야 합니다.
+    map: { python: perplexity, r: perplexity }
+  - key: max_iter
+    label: 반복 수
+    type: int
+    widget: number
+    default: 1000
+    min: 250
+    max: 5000
+    help: 처음 250번은 덩어리를 벌려 놓는 단계(조기 과장)이고, 이후 반복에서 배치를 다듬습니다.
+    map: { python: max_iter, r: max_iter }
+  - key: scale
+    label: 수치형 표준화
+    type: bool
+    default: true
+    help: 단위가 다른 변수가 거리 계산을 독차지하지 않게 평균 0·표준편차 1로 맞춥니다.
+    map: { python: StandardScaler, r: "(직접 표준화)" }
+references:
+  - { type: paper, title: "Visualizing Data using t-SNE", authors: "L. van der Maaten, G. Hinton", year: 2008, url: "https://www.jmlr.org/papers/v9/vandermaaten08a.html" }
+  - { type: paper, title: "Accelerating t-SNE using Tree-Based Algorithms", authors: "L. van der Maaten", year: 2014, url: "https://jmlr.org/papers/v15/vandermaaten14a.html" }
+  - { type: doc, title: "How to Use t-SNE Effectively (Distill)", url: "https://distill.pub/2016/misread-tsne/" }
+  - { type: doc, title: "Rtsne (R)", url: "https://cran.r-project.org/package=Rtsne" }
+guide:
+  how: 원래 공간에서 각 점이 이웃을 고를 확률(가까울수록 큼)을 계산한 뒤, 2D 지도에서의 같은 확률이 원래와 비슷해지도록(KL 발산 최소화) 점들의 위치를 조금씩 옮깁니다. 2D에서는 꼬리가 두꺼운 t-분포를 써서 덩어리들이 서로 잘 떨어지게 합니다.
+  strengths:
+  - 휘어지거나 복잡한 구조(손글씨 숫자, 세포 유형 등)를 덩어리로 또렷하게 보여 줍니다
+  - 정답 비교 열로 색을 칠하면 그룹이 데이터에서 실제로 갈라지는지 한눈에 봅니다
+  good_when:
+  - 변수가 많은 데이터에 숨은 그룹이 있는지 눈으로 확인하고 싶을 때
+  - PCA 지도에서 그룹이 겹쳐 보일 때
+  weaknesses:
+  - issue: 덩어리 사이의 거리와 덩어리 크기는 의미가 없습니다 (가까운 이웃 관계만 믿을 수 있음)
+    fix: 덩어리 사이 관계는 PCA 지도나 군집 분석으로 확인하세요
+  - issue: 무작위로 시작해 시드·퍼플렉서티에 따라 모양이 달라집니다
+    fix: 퍼플렉서티를 바꿔(예 — 10, 30, 50) 같은 구조가 반복해 나오는지 보세요
+  - issue: 새 데이터에 적용할 변환식이 없어 지도학습 피처로 쓰기에는 부적절합니다
+    fix: 피처를 줄이는 용도는 PCA를 쓰세요
+  tries:
+  - 퍼플렉서티를 10·50으로 바꿔 같은 덩어리가 유지되는지 확인
+  - 같은 피처로 PCA 2D 지도와 비교 (선형 방법으로도 갈라지는지)
+  - 지도에서 보이는 덩어리 수로 K-평균 군집 실행
+  params:
+    perplexity:
+      meaning: 각 점이 의식하는 유효 이웃 수
+      up: 큰 구조(덩어리 사이 관계)를 더 반영합니다
+      down: 작은 국소 구조를 강조하지만 잘게 쪼개진 가짜 덩어리가 생길 수 있습니다
+    max_iter:
+      meaning: 배치를 다듬는 반복 횟수
+      up: 수렴이 더 확실해지지만 느려집니다
+      down: 빠르지만 덜 다듬어진 지도가 나올 수 있습니다
+    scale:
+      meaning: 수치형 변수를 표준화할지
+      options:
+        'True': '켬: 모든 변수가 거리 계산에 비슷하게 기여합니다 (권장)'
+        'False': '끔: 값의 범위가 큰 변수가 지도를 좌우합니다'

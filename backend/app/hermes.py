@@ -25,11 +25,12 @@ def dataset_insights(prof: dict, target: str | None = None, task: str | None = N
     ids = [c["name"] for c in cols if c["id_like"]]
     if ids:
         points.append(f"ID처럼 보이는 열은 피처에서 기본 제외했습니다: {', '.join(f'`{i}`' for i in ids)}")
-    if task in ("clustering", "anomaly"):
-        what = "군집 찾기(비슷한 행끼리 묶기)" if task == "clustering" else "이상치 탐지"
+    if task in ("clustering", "anomaly", "reduction"):
+        what = {"clustering": "군집 찾기(비슷한 행끼리 묶기)", "anomaly": "이상치 탐지",
+                "reduction": "차원축소(여러 변수를 몇 개의 축으로 요약)"}[task]
         points.append(f"예제 설정: 타겟 없이 {what}를 합니다 (비지도학습 — 학습/테스트 분할 없이 전체 행 사용)."
-                      + (f" `{target}` 열은 학습에 쓰지 않고, 결과를 실제 값과 맞춰 보는 정답 비교에만 씁니다." if target else ""))
-        return {"points": points, "recommended_algorithm": "kmeans" if task == "clustering" else "isolation_forest",
+                      + (f" `{target}` 열은 계산에 쓰지 않고, 결과를 실제 값과 맞춰 보는 정답 비교에만 씁니다." if target else ""))
+        return {"points": points, "recommended_algorithm": {"clustering": "kmeans", "anomaly": "isolation_forest", "reduction": "pca"}[task],
                 "suggested_target": target or prof["suggested_target"], "task": task}
     tgt = next(c for c in cols if c["name"] == (target or prof["suggested_target"]))
     task = task or tgt["task"]
@@ -355,6 +356,89 @@ def _anomaly_points(algo_id: str, r: dict, hp: dict):
     return points, issues, tries
 
 
+def _top_loadings(feats: list, vals: list, j: int, top: int = 4, cut: float = 0.3) -> str:
+    rows = sorted(((f, v[j]) for f, v in zip(feats, vals) if abs(v[j]) >= cut), key=lambda x: -abs(x[1]))[:top]
+    return ", ".join(f"`{f}`({v:+.2f})" for f, v in rows) or "크게 묶인 변수 없음"
+
+
+def _reduction_points(algo_id: str, r: dict, hp: dict):
+    m, red = r["metrics"], r.get("reduction") or {}
+    lo = (r.get("plots") or {}).get("loadings") or {}
+    points, issues, tries = [], [], []
+    k = m.get("n_components", 2)
+    if algo_id == "pca":
+        ev = red.get("explained") or []
+        points.append(f"주성분 {k}개가 전체 분산의 {_pct(m['explained_variance'])}를 설명합니다 ("
+                      + ", ".join(f"PC{j + 1} {_pct(v)}" for j, v in enumerate(ev[:5])) + ").")
+        need = m.get("components_for_80")
+        if need:
+            points.append(f"누적 80%를 설명하려면 주성분 {need}개가 필요합니다 (원-핫 후 변수 {r.get('n_encoded')}개 중).")
+            if k < need and m["explained_variance"] < 0.7:
+                tries.append(f"주성분 수를 {need}로 늘려 누적 80%를 설명하게 다시 실행")
+        if m.get("pc1_variance", 0) > 0.6:
+            points.append(f"PC1 하나가 {_pct(m['pc1_variance'])}를 차지합니다 → 변수들이 한 방향으로 강하게 함께 움직입니다 (전반적인 크기·수준 같은 축).")
+        if m["explained_variance"] < 0.5 and k <= 3:
+            issues.append({"issue": f"주성분 {k}개로 분산의 {_pct(m['explained_variance'])}만 설명합니다 → 변수들이 서로 독립적이라 소수의 축으로 요약하기 어렵습니다.",
+                           "fix": "주성분 수를 늘리거나, 휘어진 구조라면 t-SNE 지도와 비교하세요"})
+        for j, c in enumerate((lo.get("components") or [])[:3]):
+            points.append(f"{c}에 크게 기여하는 변수: {_top_loadings(lo['features'], lo['values'], j)}")
+    elif algo_id == "factor_analysis":
+        kmo = m.get("kmo", 0)
+        lvl = "매우 좋음" if kmo >= 0.8 else "괜찮음" if kmo >= 0.7 else "보통" if kmo >= 0.6 else "약함" if kmo >= 0.5 else "부적합"
+        points.append(f"공통 요인 {k}개가 전체 분산의 {_pct(m['explained_variance'])}를 설명합니다 ("
+                      + ", ".join(f"요인{j + 1} {_pct(v)}" for j, v in enumerate((red.get("explained") or [])[:5])) + ").")
+        points.append(f"KMO {kmo:.3f} ({lvl}) — 변수들의 상관이 공통 요인으로 묶일 만한지 보는 지표입니다 (0.6 이상이면 요인분석에 적합).")
+        if kmo < 0.6:
+            issues.append({"issue": f"KMO가 {kmo:.2f}로 낮습니다 → 변수 사이 상관이 대부분 특정 두 변수끼리의 관계라 공통 요인으로 묶이지 않습니다.",
+                           "fix": "다른 변수와 상관이 거의 없는 변수를 빼고 다시 실행하세요"})
+        if m.get("bartlett_p", 0) > 0.05:
+            issues.append({"issue": f"Bartlett 구형성 검정 p = {m['bartlett_p']:.3g} → 변수들이 서로 거의 상관이 없어 요인분석이 의미가 없습니다.",
+                           "fix": "서로 관련 있을 변수들(같은 개념을 재는 문항)만 고르세요"})
+        fp = m.get("fit_p_value")
+        if fp is not None:
+            if fp >= 0.05:
+                points.append(f"적합도 검정 p = {fp:.3g} → 요인 {k}개로 변수 간 상관을 충분히 설명합니다.")
+            else:
+                points.append(f"적합도 검정 p = {fp:.3g} → 통계적으로는 요인 {k}개로 부족하다고 나옵니다. 표본이 크면 작은 차이도 유의해지므로 "
+                              f"잔차 상관 RMSR {m['rmsr']:.3f}({'작아 실질적으로는 괜찮음' if m['rmsr'] <= 0.05 else '아직 큼'})도 함께 보세요.")
+                if m["rmsr"] > 0.05:
+                    tries.append(f"요인 수를 {k + 1}개로 늘려 적합도(p-value·RMSR)가 나아지는지 확인")
+        for j, c in enumerate((lo.get("components") or [])[:5]):
+            points.append(f"{c}에 묶인 변수: {_top_loadings(lo['features'], lo['values'], j, cut=0.4)}")
+        feats, uq, com = red.get("features") or [], red.get("uniqueness") or [], red.get("communality") or []
+        heywood = [f for f, u in zip(feats, uq) if u <= 0.006]
+        if heywood:
+            issues.append({"issue": f"고유분산이 하한(0.005)에 닿은 변수가 있습니다 ({', '.join(heywood[:5])}) → 요인이 너무 많거나 그 변수가 다른 변수와 거의 같습니다 (Heywood 사례).",
+                           "fix": "요인 수를 줄이거나 거의 중복인 변수를 빼세요"})
+        weak = [f for f, c in zip(feats, com) if c < 0.2]
+        if weak:
+            points.append(f"공통 요인과 거의 관계없는 변수(공통성 0.2 미만): {', '.join(f'`{f}`' for f in weak[:6])} — 빼고 다시 실행해 볼 만합니다.")
+    else:
+        points.append(f"KL 발산 {m.get('kl_divergence', 0):.3f} — 원래 공간의 이웃 확률과 지도의 이웃 확률 차이입니다 (작을수록 잘 맞춤, 같은 데이터에서 설정끼리 비교할 때 씀).")
+        points.append("t-SNE 지도에서는 **가까운 이웃 관계만** 믿을 수 있습니다. 덩어리 사이의 거리와 덩어리 크기는 의미가 없습니다.")
+        tries.append(f"퍼플렉서티를 {max(5, hp.get('perplexity', 30) // 3)}·{min(100, hp.get('perplexity', 30) * 2)}로 바꿔 같은 덩어리가 유지되는지 확인")
+    tw = m.get("trustworthiness")
+    if tw is not None:
+        tl = "매우 잘 보존" if tw >= 0.95 else "잘 보존" if tw >= 0.9 else "어느 정도 보존" if tw >= 0.8 else "많이 흐트러짐"
+        points.append(f"이웃 보존도 {tw:.3f} — 줄인 공간에서 가까운 5개 이웃이 원래 공간에서도 가까웠는지 ({tl}; 1 = 완벽, 0.5 근처 = 무작위).")
+        if tw < 0.8:
+            issues.append({"issue": f"이웃 보존도가 {tw:.2f}로 낮습니다 → {k}차원으로 줄이면서 원래의 이웃 관계가 많이 흐트러졌습니다.",
+                           "fix": "차원 수를 늘리거나 t-SNE처럼 이웃 보존에 맞춘 방법을 쓰세요" if algo_id != "tsne" else "퍼플렉서티를 바꾸거나 반복 수를 늘리세요"})
+    if "ref_silhouette" in m:
+        ref = (r.get("reference") or {}).get("column", "정답")
+        s = m["ref_silhouette"]
+        points.append(f"정답 열 `{ref}`의 그룹이 줄인 공간에서 갈라지는 정도(실루엣) {s:.3f} → "
+                      + ("또렷이 갈라집니다." if s >= 0.5 else "어느 정도 갈라집니다." if s >= 0.25 else "약하게 갈라지지만 많이 겹칩니다." if s >= 0.1
+                         else "거의 갈라지지 않습니다 (이 축들은 정답 그룹과 다른 차이를 담고 있음)." if s >= 0 else "섞여 있습니다.")
+                      + " 지도에 정답 열 색을 칠해 확인하세요.")
+    if algo_id != "tsne":
+        tries.append("[새 데이터셋으로 불러오기]로 점수 열을 피처로 지도학습 — 변수 수를 줄여도 예측력이 유지되는지 확인")
+    tries.append({"pca": "같은 피처로 t-SNE 지도와 비교 (선형으로 안 보이던 덩어리가 보이는지)",
+                  "factor_analysis": "같은 피처로 PCA를 실행해 스크리 그래프로 요인 수 가늠하기",
+                  "tsne": "같은 피처로 PCA 지도와 비교, 덩어리 수로 K-평균 군집 실행"}[algo_id])
+    return points, issues, tries
+
+
 def _cv_points(task: str, r: dict):
     """교차검증: 평균 ± 표준편차로 성능의 흔들림을 보고, 한 번의 테스트 점수가 운이었는지 판단."""
     cv = r.get("cv")
@@ -438,6 +522,28 @@ def _headline(spec, r: dict, issues: list) -> tuple[str, list[dict]]:
         if "ari" in m:
             badge("정답 일치 ARI", f"{m['ari']:.3f}", tone(m["ari"], (0.8, 0.5)))
             head += f" 정답 열과의 일치도는 ARI {m['ari']:.3f}입니다."
+    elif task == "reduction":
+        tw, k = m.get("trustworthiness"), m.get("n_components", 2)
+        if spec.algo["id"] == "pca":
+            head = f"주성분 {k}개가 전체 분산의 {_pct(m['explained_variance'])}를 설명합니다 (PC1 {_pct(m['pc1_variance'])})."
+            badge("설명 분산", _pct(m["explained_variance"]), tone(m["explained_variance"], (0.7, 0.5)))
+            badge("누적 80% 주성분", f"{m['components_for_80']}개")
+        elif spec.algo["id"] == "factor_analysis":
+            kmo = m["kmo"]
+            head = f"공통 요인 {k}개가 분산의 {_pct(m['explained_variance'])}를 설명합니다 (KMO {kmo:.2f})."
+            badge("설명 분산", _pct(m["explained_variance"]), tone(m["explained_variance"], (0.6, 0.4)))
+            badge("KMO", f"{kmo:.3f}", tone(kmo, (0.7, 0.6)))
+            if "fit_p_value" in m:
+                badge("적합도 p", f"{m['fit_p_value']:.3g}", "good" if m["fit_p_value"] >= 0.05 else "ok")
+            badge("RMSR", f"{m['rmsr']:.3f}", "good" if m["rmsr"] <= 0.05 else "ok" if m["rmsr"] <= 0.08 else "bad")
+        else:
+            head = f"t-SNE 2D 지도를 만들었습니다 (이웃 보존도 {tw:.3f})."
+            badge("KL 발산", f"{m['kl_divergence']:.3f}")
+        if tw is not None:
+            badge("이웃 보존도", f"{tw:.3f}", tone(tw, (0.9, 0.8)))
+        if "ref_silhouette" in m:
+            badge("정답 분리도", f"{m['ref_silhouette']:.3f}", tone(m["ref_silhouette"], (0.5, 0.25)))
+            head += f" 정답 열 그룹의 분리도(실루엣)는 {m['ref_silhouette']:.3f}입니다."
     elif task == "anomaly":
         head = f"{name}이(가) {m['n_anomalies']:,}행({_pct(m['anomaly_rate'])})을 이상치로 표시했습니다"
         badge("이상치", f"{m['n_anomalies']:,}행 ({_pct(m['anomaly_rate'])})")
@@ -537,7 +643,7 @@ def _why(spec, r: dict) -> dict:
     g = spec.algo.get("guide") or {}
     n = (r.get("n_train") or 0) + (r.get("n_test") or 0)
     ctx = []
-    if spec.task in ("clustering", "anomaly"):
+    if spec.task in ("clustering", "anomaly", "reduction"):
         ctx.append(f"이번 데이터: {r.get('n_rows') or 0:,}행, 피처 {len(spec.features)}개 (원-핫 후 {r.get('n_encoded', '?')}열), "
                    f"{TASK_LABEL[spec.task]} — 타겟 없이 전체 행 사용")
     elif spec.task != "test":
@@ -560,6 +666,8 @@ def explain(spec, result: dict, tuning: dict | None = None) -> dict:
         points, issues, tries = _cluster_points(a, result, spec.hyperparams)
     elif spec.task == "anomaly":
         points, issues, tries = _anomaly_points(a, result, spec.hyperparams)
+    elif spec.task == "reduction":
+        points, issues, tries = _reduction_points(a, result, spec.hyperparams)
     else:
         points, issues, tries = _ml_points(a, spec.task, result, spec.hyperparams)
     cp, ci, _ = _cv_points(spec.task, result)

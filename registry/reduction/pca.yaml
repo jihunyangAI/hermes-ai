@@ -1,0 +1,63 @@
+id: pca
+part: reduction
+name: 주성분 분석 (PCA)
+order: 1
+tasks: [reduction]
+input_mode: unsupervised
+description: 서로 상관된 변수들을 분산이 큰 순서의 새 축(주성분)으로 바꿉니다. 앞의 몇 개 주성분만으로 데이터의 대부분 정보를 요약합니다.
+template: reduce
+max_rows: 200000
+hyperparameters:
+  - key: n_components
+    label: 주성분 수
+    type: int
+    widget: slider
+    default: 2
+    min: 1
+    max: 20
+    step: 1
+    help: 결과의 스크리 그래프(주성분별 설명 분산)에서 누적 설명 분산이 80% 안팎이 되는 수를 고르는 경우가 많습니다.
+    map: { python: n_components, r: "rotation[, 1:k]" }
+  - key: scale
+    label: 수치형 표준화
+    type: bool
+    default: true
+    help: "단위가 다른 변수(예: cm와 kg)가 분산이 크다는 이유만으로 첫 주성분을 독차지하지 않게 평균 0·표준편차 1로 맞춥니다 (상관행렬 PCA)."
+    map: { python: StandardScaler, r: "(직접 표준화)" }
+references:
+  - { type: paper, title: "On lines and planes of closest fit to systems of points in space", authors: "K. Pearson", year: 1901, doi: "10.1080/14786440109462720" }
+  - { type: paper, title: "Analysis of a complex of statistical variables into principal components", authors: "H. Hotelling", year: 1933, doi: "10.1037/h0071325" }
+  - { type: book, title: "Principal Component Analysis (2nd ed.)", authors: "I. T. Jolliffe", year: 2002, doi: "10.1007/b98835" }
+  - { type: doc, title: "scikit-learn PCA", url: "https://scikit-learn.org/stable/modules/decomposition.html#pca" }
+  - { type: doc, title: "stats::prcomp (R)", url: "https://stat.ethz.ch/R-manual/R-devel/library/stats/html/prcomp.html" }
+guide:
+  how: 데이터가 가장 넓게 퍼진 방향을 첫 번째 축(PC1)으로, 그와 직각이면서 그다음으로 넓게 퍼진 방향을 PC2로 … 차례로 찾습니다 (공분산 행렬의 고유벡터). 각 행의 주성분 점수는 원래 변수들의 가중합입니다.
+  strengths:
+  - 난수가 없어 언제 돌려도 같은 결과가 나오고 빠릅니다
+  - 적재량(변수와 주성분의 관계)으로 각 축이 무엇을 뜻하는지 해석할 수 있습니다
+  - 상관이 높은 변수들을 서로 상관없는 소수의 축으로 묶어 다중공선성을 없앱니다
+  good_when:
+  - 변수가 많고 서로 상관이 높을 때 (설문 문항, 신체 치수, 여러 경제 지표 등)
+  - 데이터를 2D 지도로 펼쳐 대략적인 구조를 먼저 보고 싶을 때
+  - 지도학습 전에 피처 수를 줄이고 싶을 때
+  weaknesses:
+  - issue: 직선(선형) 관계만 잡습니다. 휘어진 구조는 펼치지 못합니다
+    fix: t-SNE와 2D 지도를 비교해 보세요
+  - issue: 분산이 크다고 꼭 중요한 축은 아닙니다 (타겟과 관계없는 방향일 수 있음)
+    fix: 지도학습 성능으로 주성분이 쓸모 있는지 확인하세요
+  - issue: 이상치 하나가 축 방향을 크게 바꿀 수 있습니다
+    fix: 이상치 탐지로 먼저 확인하세요
+  tries:
+  - 스크리 그래프에서 누적 설명 분산 80%가 되는 주성분 수로 다시 실행
+  - "[새 데이터셋으로 불러오기]로 주성분 점수를 피처로 지도학습 해 보기"
+  - 같은 피처로 t-SNE 지도와 비교
+  params:
+    n_components:
+      meaning: 남길 주성분(새 축)의 수
+      up: 더 많은 정보를 남기지만 요약 효과가 줄어듭니다
+      down: 더 간단히 요약하지만 잃는 정보가 늘어납니다
+    scale:
+      meaning: 수치형 변수를 표준화할지 (상관행렬 PCA vs 공분산행렬 PCA)
+      options:
+        'True': '켬: 단위와 관계없이 모든 변수를 같은 비중으로 봅니다 (권장)'
+        'False': '끔: 값의 범위(분산)가 큰 변수가 첫 주성분을 좌우합니다 — 모든 변수의 단위가 같을 때만 쓰세요'

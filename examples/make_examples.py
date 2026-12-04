@@ -3,8 +3,9 @@
     cd backend && uv run python ../examples/make_examples.py
 
 - scikit-learn 내장 데이터: wine, breast_cancer, digits, diabetes
-- R datasets 패키지: USArrests, faithful, quakes, swiss, airquality (Rscript 필요)
-- 합성 데이터(시드 고정): 쇼핑몰 고객, 카드 거래, 설비 센서
+- R datasets 패키지: USArrests, faithful, quakes, swiss, airquality, state.x77, USJudgeRatings (Rscript 필요)
+- 합성 데이터(시드 고정): 쇼핑몰 고객, 카드 거래, 설비 센서, 성격 설문, 과목 성적, 면역세포 유전자 발현
+- scikit-learn 생성기: 스위스 롤
 """
 
 import shutil
@@ -140,3 +141,95 @@ bad["fault"] = 1
 df = pd.concat([ok, bad]).sample(frac=1, random_state=3).reset_index(drop=True)
 df.insert(0, "timestamp", pd.date_range("2026-03-01", periods=len(df), freq="15min").strftime("%Y-%m-%d %H:%M"))
 save(df, "machine_sensors.csv")
+
+# ================================================================ 3단계: 차원축소 예제
+rng3 = np.random.default_rng(303)  # 앞의 합성 데이터와 따로 시드를 둬서 이 부분만 바꿔도 위 데이터는 그대로
+
+if rscript:  # R datasets: state.x77(미국 50개 주 지표), USJudgeRatings(판사 평가)
+    script = OUT / "_export_r.R"
+    script.write_text("""
+    st <- data.frame(state = state.name, region = as.character(state.region), state.x77, row.names = NULL, check.names = FALSE)
+    names(st) <- gsub("[ .]", "_", names(st))
+    write.csv(st, "state_x77.csv", row.names = FALSE)
+    jr <- data.frame(judge = rownames(USJudgeRatings), USJudgeRatings, row.names = NULL)
+    write.csv(jr, "usjudge.csv", row.names = FALSE)
+    """, encoding="utf-8")
+    try:
+        subprocess.run([rscript, script.name], cwd=OUT, check=True)
+    finally:
+        script.unlink()
+    for f in ("state_x77.csv", "usjudge.csv"):
+        print(f, pd.read_csv(OUT / f).shape)
+
+# 성격 5요인 설문: 특성 5개 × 문항 4개 (5점 척도, (r) = 역문항)
+traits = {
+    "ext": ["party", "talk", "quiet_r", "lead"],  # 외향성
+    "agr": ["kind", "rude_r", "trust", "help"],  # 친화성
+    "con": ["plan", "detail", "lazy_r", "ontime"],  # 성실성
+    "neu": ["worry", "anxious", "calm_r", "moody"],  # 신경증
+    "opn": ["ideas", "art", "curious", "routine_r"],  # 개방성
+}
+n = 800
+latent = rng3.multivariate_normal(np.zeros(5), np.eye(5) * 0.85 + 0.15 * np.array(  # 특성끼리 약한 상관
+    [[1, .2, .1, -.2, .2], [.2, 1, .2, -.2, .1], [.1, .2, 1, -.3, 0], [-.2, -.2, -.3, 1, 0], [.2, .1, 0, 0, 1]]), n)
+df = pd.DataFrame({"respondent": [f"R{i:04d}" for i in range(1, n + 1)], "age": rng3.integers(19, 70, n)})
+for t, (trait, items) in enumerate(traits.items()):
+    for item in items:
+        lam = rng3.uniform(0.55, 0.85)
+        x = lam * latent[:, t] + np.sqrt(1 - lam**2) * rng3.normal(size=n)
+        x = -x if item.endswith("_r") else x
+        df[f"{trait}_{item}"] = np.digitize(x, [-1.3, -0.45, 0.45, 1.3]) + 1  # 1~5점
+items = [c for c in df.columns if c not in ("respondent", "age")]
+for c in rng3.choice(items, 6, replace=False):  # 무응답 몇 개
+    df.loc[rng3.choice(n, 5, replace=False), c] = np.nan
+save(df, "personality_survey.csv")
+
+# 과목 성적: 언어 능력·수리 능력 두 잠재 요인 (+ 두 능력과 거의 무관한 체육)
+n = 500
+v, q = rng3.multivariate_normal([0, 0], [[1, .35], [.35, 1]], n).T
+noise = lambda s: rng3.normal(0, s, n)  # noqa: E731
+score = lambda x: np.clip(np.round(70 + 12 * x), 0, 100).astype(int)  # noqa: E731
+df = pd.DataFrame({
+    "student": [f"S{i:03d}" for i in range(1, n + 1)],
+    "korean": score(.85 * v + noise(.5)), "english": score(.7 * v + .2 * q + noise(.55)),
+    "history": score(.75 * v + noise(.6)), "social": score(.7 * v + .1 * q + noise(.6)),
+    "math": score(.88 * q + noise(.45)), "physics": score(.75 * q + .15 * v + noise(.55)),
+    "chemistry": score(.72 * q + noise(.6)), "pe": score(.15 * v + .1 * q + noise(1.0)),
+})
+df["track"] = np.where(q - v + rng3.normal(0, .6, n) > 0, "이과", "문과")
+save(df, "student_scores.csv")
+
+# 면역세포 유전자 발현 (단일세포 RNA 측정을 흉내 낸 합성 데이터): 세포 6종 × 유전자 40개, log1p(정규화 발현량)
+types = {  # 세포 유형: (세포 수, 많이 발현하는 표지 유전자)
+    "T_CD4": (380, ["CD3E", "CD3D", "IL7R", "CD4", "CCR7"]),
+    "T_CD8": (300, ["CD3E", "CD3D", "CD8A", "CD8B", "GZMK"]),
+    "B": (260, ["MS4A1", "CD79A", "CD79B", "CD19"]),
+    "NK": (200, ["NKG7", "GNLY", "KLRD1", "GZMB"]),
+    "Monocyte": (260, ["CD14", "LYZ", "S100A8", "S100A9", "FCGR3A"]),
+    "Dendritic": (100, ["FCER1A", "CST3", "CLEC10A", "LYZ"]),
+}
+markers = sorted({g for _, gs in types.values() for g in gs})
+genes = markers + ["ACTB", "GAPDH", "MALAT1", "B2M", "RPL13", "RPS27", "TMSB4X", "EEF1A1", "FTL", "HLA_A", "PTPRC",
+                   "MT_CO1", "TPT1", "RPLP1", "SRGN"][: 40 - len(markers)]
+rows = []
+for ct, (k, gs) in types.items():
+    base = rng3.gamma(1.0, 0.4, len(genes))  # 유전자별 기본 발현
+    mu = np.tile(base, (k, 1))
+    for g in gs:
+        mu[:, genes.index(g)] += rng3.uniform(3, 7)
+    for g in genes[len(markers):]:  # 공통(하우스키핑) 유전자는 모든 세포에서 높음
+        mu[:, genes.index(g)] += 5
+    lib = rng3.lognormal(0, 0.35, (k, 1))  # 세포마다 측정 깊이 차이
+    counts = rng3.poisson(mu * lib)
+    counts[rng3.random(counts.shape) < 0.15] = 0  # 측정 누락(드롭아웃)
+    expr = np.log1p(counts / counts.sum(axis=1, keepdims=True) * 100)
+    rows.append(pd.DataFrame(expr.round(3), columns=genes).assign(cell_type=ct))
+df = pd.concat(rows).sample(frac=1, random_state=4).reset_index(drop=True)
+df.insert(0, "cell_id", [f"cell_{i:04d}" for i in range(1, len(df) + 1)])
+save(df, "cell_expression.csv")
+
+# 스위스 롤: 3차원에 말려 있는 2차원 면 -- 선형 PCA로는 펼쳐지지 않고 t-SNE는 이웃을 따라 펼침
+X, t = skd.make_swiss_roll(n_samples=1200, noise=0.4, random_state=7)
+df = pd.DataFrame(X.round(4), columns=["x", "y", "z"])
+df["segment"] = pd.cut(t, 6, labels=[f"구간{i}" for i in range(1, 7)]).astype(str)  # 말린 방향을 따라 6구간
+save(df, "swiss_roll.csv")

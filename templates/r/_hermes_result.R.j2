@@ -40,6 +40,10 @@ local({
 {% else %}
   writeLines(as.character(ifelse(labels > 0, labels, -1)), file.path(dirname(Sys.getenv("HERMES_RESULT")), "labels.txt"))
 {% endif %}
+{% elif algo.template == "reduce" %}
+  res <- list(metrics = result_metrics, n_rows = n)
+  writeLines(apply(Y, 1, function(r) paste(sprintf("%.10g", r), collapse = " ")),
+             file.path(dirname(Sys.getenv("HERMES_RESULT")), "embedding.txt"))
 {% elif algo.id == "ols" %}
   if (exists("coef_table")) {
     ct <- coef_table
@@ -77,7 +81,7 @@ local({
     res$cv <- list(folds = CV_FOLDS, scores = lapply(seq_len(nrow(cv_scores)), function(i) num(cv_scores[i, ])),
                    mean = num(colMeans(cv_scores)), std = num(apply(cv_scores, 2, sd)))
   }
-  pkg ={{ {"decision_tree": "rpart", "random_forest": "ranger", "xgboost": "xgboost", "lightgbm": "lightgbm", "svm": "e1071", "knn": "kknn", "linear_model": "glmnet", "extra_trees": "ranger", "gradient_boosting": "gbm", "adaboost": "adabag", "naive_bayes": "e1071", "mlp": "nnet", "dbscan": "dbscan", "lof": "dbscan", "gmm": "mclust", "isolation_forest": "isotree"}.get(algo.id, "stats")|r }}
+  pkg ={{ {"decision_tree": "rpart", "random_forest": "ranger", "xgboost": "xgboost", "lightgbm": "lightgbm", "svm": "e1071", "knn": "kknn", "linear_model": "glmnet", "extra_trees": "ranger", "gradient_boosting": "gbm", "adaboost": "adabag", "naive_bayes": "e1071", "mlp": "nnet", "dbscan": "dbscan", "lof": "dbscan", "gmm": "mclust", "isolation_forest": "isotree", "tsne": "Rtsne"}.get(algo.id, "stats")|r }}
   res$versions <- setNames(list(paste(R.version$major, R.version$minor, sep = "."), as.character(packageVersion(pkg))),
                            c("R", pkg))
   con <- file(Sys.getenv("HERMES_RESULT"), open = "w", encoding = "UTF-8")

@@ -11,3 +11,6 @@
 - id: unsupervised
   name: 비지도학습
   description: 타겟 없이 데이터 구조 찾기 — 군집(비슷한 행끼리 묶기)과 이상치 탐지
+- id: reduction
+  name: 차원축소
+  description: 변수 여러 개를 몇 개의 축으로 요약 — 주성분·요인 해석, 2D 지도로 구조 보기

@@ -73,6 +73,8 @@ SYSTEM_PROMPT = """너는 '헤르메스'다. 사용자의 PC에서 동작하는 
      비지도학습(input_mode=unsupervised: 군집·이상치 탐지) 시나리오는 target 없이 features만 쓴다. 정답과 맞춰 볼 열이 있으면
      target에 넣는다 (학습에는 안 쓰고 비교만 함; 이상치 탐지는 값이 2가지인 열만). 목표가 '고객을 몇 그룹으로 나누기',
      '비슷한 것끼리 묶기', '이상한 거래·불량 찾기'처럼 예측할 타겟이 없으면 비지도학습을 쓴다.
+     '변수가 너무 많다·요약하고 싶다·숨은 요인(설문 문항 뒤의 개념) 찾기·데이터를 2D로 보기'는 차원축소(task=reduction:
+     PCA·요인분석·t-SNE)를 쓴다. 차원축소도 target에는 색칠·분리도 비교용 정답 열만 넣는다.
    - hyperparams는 기본값에서 바꿀 것만 적는다. 행이 적으면(수천 행 이하) cv_folds 5를 권한다.
    - model_advice: 이 데이터·목표에 **쓸 수는 있지만 의미가 적은** 알고리즘마다 not_recommended를, 시나리오에 쓴 알고리즘에 recommended를 단다.
      이유는 목표와 연결해 한 문장으로. 데이터 형식상 아예 못 쓰는 알고리즘은 앱이 이미 막으므로 적지 않아도 된다.
@@ -158,6 +160,18 @@ def _result_summary(result: dict | None) -> dict | None:
             "numeric_z": {f["feature"]: [f["z"][i] for i in big] for f in prof.get("numeric", [])[:15]},
             "categorical_top_share": {c["feature"]: [(c["top"][i] or {}).get("share") for i in big] for c in prof.get("categorical", [])[:5]},
         }
+    red = result.get("reduction")
+    if red:  # 차원축소: 축별 설명 분산과 수치형 변수의 적재량 (원-핫 열은 이름에 범주 값이 들어 있어 뺌)
+        keep["reduction"] = {k: red.get(k) for k in ("method", "columns", "explained", "cumulative") if red.get(k) is not None}
+        if red.get("communality"):
+            keep["reduction"]["communality"] = dict(zip(red["features"], red["communality"]))
+        lo = (result.get("plots") or {}).get("loadings")
+        if lo:
+            keep["loadings"] = {"components": lo["components"],
+                                "by_feature": {f: v for f, v, num in zip(lo["features"], lo["values"], lo.get("numeric") or [True] * len(lo["features"])) if num}}
+        scree = (result.get("plots") or {}).get("scree")
+        if scree:
+            keep["scree_ratio"] = scree["ratio"][:15]
     scan = (result.get("plots") or {}).get("k_scan")
     if scan:
         keep["k_scan"] = scan

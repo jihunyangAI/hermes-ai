@@ -23,7 +23,9 @@ num_cols <- {{ num_features|r }}  # 수치형 피처 (나머지는 범주형 -- 
 cat_cols <- setdiff(FEATURES, num_cols)
 X <- df[FEATURES]
 for (f in num_cols) {
-  x <- as.numeric(X[[f]])
+  x <- X[[f]]
+  if (is.character(x)) x <- ifelse(is.na(x), NA, as.numeric(toupper(x) %in% c("TRUE", "T")))  # pandas가 참/거짓으로 읽은 열 (Python과 같은 1/0)
+  x <- as.numeric(x)
   x[is.na(x)] <- median(x, na.rm = TRUE)
 {% if hp.scale is not defined or hp.scale %}
   s <- sqrt(mean((x - mean(x))^2))

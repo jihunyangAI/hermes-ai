@@ -1,7 +1,7 @@
 // 헤르메스 엔진 API 클라이언트와 타입
 
-export type Task = 'regression' | 'classification' | 'test' | 'clustering' | 'anomaly'
-export const isUnsupervised = (t: Task | undefined | null) => t === 'clustering' || t === 'anomaly'
+export type Task = 'regression' | 'classification' | 'test' | 'clustering' | 'anomaly' | 'reduction'
+export const isUnsupervised = (t: Task | undefined | null) => t === 'clustering' || t === 'anomaly' || t === 'reduction'
 
 export interface HyperParam {
   search?: (number | string | boolean)[] // 자동 탐색 후보
@@ -101,7 +101,8 @@ export interface DatasetPayload {
   preview: { columns: string[]; data: unknown[][] }
   hermes: { points: string[]; recommended_algorithm: string; suggested_target: string; task: Task }
   example?: Example
-  from_experiment?: { id: number; task: Task; column: string; features: string[] } // 실험 결과로 만든 데이터셋
+  // 실험 결과로 만든 데이터셋 (차원축소: components = 줄인 차원 열, reference = 정답 비교 열)
+  from_experiment?: { id: number; task: Task; column: string; features: string[]; components?: string[]; reference?: string }
 }
 
 export interface Commentary {
@@ -148,7 +149,11 @@ export interface ExperimentResult {
     groups?: Record<string, number[]>
     loss_curve?: { loss: number[]; val_score: number[] | null; val_metric: string }
     // 비지도학습
-    scatter?: { x: number[]; y: number[]; explained: number[]; group: number[]; score?: number[] }
+    scatter?: { x: number[]; y: number[]; explained?: number[]; group?: number[]; score?: number[] }
+    // 차원축소: 줄인 공간의 지도 (group = 정답 비교 열 값), 스크리, 적재량
+    embed?: { x: number[]; y: number[]; group?: (string | null)[]; axes: string[] }
+    scree?: { ratio: number[]; cumulative: number[] }
+    loadings?: { features: string[]; components: string[]; values: number[][]; numeric?: boolean[] }
     score_hist?: { counts: number[]; edges: number[]; threshold: number | null }
     k_scan?: { k: number[]; silhouette: (number | null)[]; inertia?: number[]; bic?: number[] }
     dendrogram?: { icoord: number[][]; dcoord: number[][]; labels: string[]; cut: number }
@@ -163,7 +168,8 @@ export interface ExperimentResult {
     numeric: { feature: string; mean: number; group_mean: (number | null)[]; z: (number | null)[] }[]
     categorical: { feature: string; top: ({ value: string; share: number } | null)[] }[]
   }
-  reference?: { column: string; clusters?: number[]; values?: string[]; counts?: number[][]; positive?: string; n_positive?: number }
+  reference?: { column: string; clusters?: number[]; values?: string[]; counts?: number[][]; positive?: string; n_positive?: number; n_levels?: number }
+  reduction?: { method: string; columns: string[]; explained?: number[]; cumulative?: number[]; features?: string[]; communality?: number[]; uniqueness?: number[] }
   top_anomalies?: { row: number; score: number; values: Record<string, string | number | boolean | null> }[]
   coef_nonzero?: { nonzero: number; total: number }
   versions?: Record<string, string>
@@ -518,6 +524,17 @@ export const METRIC_LABEL: Record<string, string> = {
   average_precision: '평균 정밀도 (AP)',
   precision: '정밀도',
   recall: '재현율',
+  explained_variance: '설명 분산 비율',
+  pc1_variance: 'PC1 설명 분산',
+  components_for_80: '누적 80% 주성분 수',
+  kmo: 'KMO (적합성)',
+  bartlett_p: 'Bartlett 구형성 p',
+  rmsr: '잔차 상관 RMSR',
+  fit_p_value: '요인 수 적합도 p',
+  kl_divergence: 'KL 발산',
+  trustworthiness: '이웃 보존도',
+  ref_silhouette: '정답 분리도 (실루엣)',
+  n_components: '차원 수',
 }
 
 export const PRIMARY_METRIC: Record<Task, string> = {
@@ -526,6 +543,7 @@ export const PRIMARY_METRIC: Record<Task, string> = {
   test: 'p_value',
   clustering: 'silhouette',
   anomaly: 'roc_auc',
+  reduction: 'trustworthiness',
 }
 
 export const TASK_LABEL: Record<Task, string> = {
@@ -534,6 +552,7 @@ export const TASK_LABEL: Record<Task, string> = {
   test: '가설검정',
   clustering: '군집',
   anomaly: '이상치 탐지',
+  reduction: '차원축소',
 }
 
 export function fmt(v: number | null | undefined, digits = 4): string {

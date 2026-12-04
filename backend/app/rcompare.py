@@ -10,7 +10,10 @@ LABEL = {"accuracy": "정확도", "f1_macro": "F1 (macro)", "roc_auc": "ROC AUC"
          "calinski_harabasz": "Calinski-Harabasz", "davies_bouldin": "Davies-Bouldin", "inertia": "군집 내 제곱합",
          "bic": "BIC", "noise_ratio": "잡음 비율", "ari": "정답 일치 (ARI)", "nmi": "정답 일치 (NMI)",
          "n_anomalies": "이상치 수", "anomaly_rate": "이상치 비율", "average_precision": "평균 정밀도 (AP)",
-         "precision": "정밀도", "recall": "재현율"}
+         "precision": "정밀도", "recall": "재현율", "explained_variance": "설명 분산 비율", "pc1_variance": "PC1 설명 분산",
+         "components_for_80": "누적 80% 주성분 수", "kmo": "KMO (적합성)", "bartlett_p": "Bartlett 구형성 p", "rmsr": "잔차 상관 RMSR",
+         "fit_p_value": "요인 수 적합도 p", "kl_divergence": "KL 발산", "trustworthiness": "이웃 보존도",
+         "ref_silhouette": "정답 분리도 (실루엣)", "n_components": "차원 수"}
 
 
 def _num(v) -> float | None:
@@ -45,6 +48,12 @@ def read_labels(py_path, r_path, task: str) -> dict | None:
     py, r = [x for x in py if x.strip()], [x for x in r if x.strip()]
     if not py or len(py) != len(r):
         return None
+    if task == "reduction":  # 행마다 줄인 좌표 (공백으로 구분)
+        try:
+            pm, rm = [[float(v) for v in x.split()] for x in py], [[float(v) for v in x.split()] for x in r]
+        except ValueError:
+            return None
+        return {"task": task, "py": pm, "r": rm} if len(pm[0]) == len(rm[0]) else None
     if task == "anomaly":
         f = lambda rows: ([int(x.split()[0]) for x in rows], [float(x.split()[1]) for x in rows])  # noqa: E731
         (pf, ps), (rf, rs) = f(py), f(r)
@@ -56,6 +65,8 @@ def agreement(labels: dict | None) -> dict | None:
     """행별 결과가 두 언어에서 얼마나 같은지: 군집은 ARI(번호가 달라도 같은 묶음이면 1), 이상치는 표시 일치·점수 순위상관."""
     if not labels:
         return None
+    if labels["task"] == "reduction":
+        return _embedding_agreement(labels["py"], labels["r"])
     if labels["task"] == "anomaly":
         from scipy.stats import spearmanr
 
@@ -67,6 +78,32 @@ def agreement(labels: dict | None) -> dict | None:
     from sklearn.metrics import adjusted_rand_score
 
     return {"ari": float(adjusted_rand_score(labels["py"], labels["r"])), "n": len(labels["py"])}
+
+
+def _embedding_agreement(py: list, r: list) -> dict:
+    """차원축소: 축마다 두 언어 점수의 상관(부호 무관, PCA·요인분석은 1이어야 정상)과,
+    각 행의 가까운 이웃 10개가 두 결과에서 얼마나 겹치는지(t-SNE처럼 좌표가 회전·반전돼도 비교 가능)."""
+    import numpy as np
+    from scipy.spatial.distance import cdist
+
+    a, b = np.asarray(py, dtype=float), np.asarray(r, dtype=float)
+    corrs = []
+    for j in range(a.shape[1]):
+        if a[:, j].std() > 0 and b[:, j].std() > 0:
+            corrs.append(abs(float(np.corrcoef(a[:, j], b[:, j])[0, 1])))
+    n = len(a)
+    m = min(n, 2000)
+    idx = (np.arange(m) * (n - 1)) // max(m - 1, 1)
+    k = min(10, m - 1)
+
+    def neighbors(e):
+        d = cdist(e[idx], e[idx])
+        np.fill_diagonal(d, np.inf)
+        return np.argsort(d, axis=1, kind="stable")[:, :k]
+
+    na, nb = neighbors(a), neighbors(b)
+    overlap = float(np.mean([len(set(x) & set(y)) / k for x, y in zip(na, nb)]))
+    return {"component_corr": min(corrs) if corrs else None, "neighbor_overlap": overlap, "n": n}
 
 
 def compare(algo: dict, py: dict, r: dict, same_split: bool, labels: dict | None = None) -> dict:
@@ -126,8 +163,16 @@ def _verdict(algo: dict, metrics: list[dict], coefs: list[dict], same_split: boo
     missing = [c["label"] for c in coefs if c["python"] is None or c["r"] is None]
     exact = bool(pairs) and all(_close(a, b, 1e-6) for a, b in pairs) and not missing
     near = bool(pairs) and all(_close(a, b, 0.02) for a, b in pairs)
+    cc = (agr or {}).get("component_corr")
+    if algo["id"] in ("pca", "factor_analysis") and cc is not None and cc < 0.9999:
+        exact = False  # 지표가 같아도 축 방향이 다르면(분산이 0에 가까운 축 등) 완전 일치로 보지 않는다
+        near = near and cc >= 0.99
+    if algo["id"] == "tsne" and not exact:
+        # t-SNE 좌표·KL은 구현마다 달라지는 게 정상 → 지도의 품질(이웃 보존도)이 비슷하면 '거의 같음'으로 본다
+        tw = next((m for m in metrics if m["key"] == "trustworthiness" and m["diff"] is not None), None)
+        near = tw is not None and abs(tw["diff"]) < 0.02
     gaps = [abs(m["diff"]) for m in metrics if m["diff"] is not None
-            and m["key"] in ("accuracy", "roc_auc", "r2", "f1_macro", "silhouette", "ari", "average_precision")]
+            and m["key"] in ("accuracy", "roc_auc", "r2", "f1_macro", "silhouette", "ari", "average_precision", "trustworthiness", "explained_variance")]
     stats = algo["part"] == "statistics"
     points = []
     if exact:
@@ -135,7 +180,8 @@ def _verdict(algo: dict, metrics: list[dict], coefs: list[dict], same_split: boo
         points.append("Python과 R의 결과가 **소수점 6자리까지 일치**합니다. 두 구현이 같은 모델을 적합했다는 교차 검증입니다.")
     elif near:
         level = "close"
-        points.append("Python과 R의 결과가 **거의 같습니다** (차이 2% 이내).")
+        points.append("두 언어가 **같은 품질의 지도**를 만들었습니다 (이웃 보존도 차이 2% 이내). 좌표와 KL 발산은 구현마다 다르게 나오는 게 정상입니다."
+                      if algo["id"] == "tsne" else "Python과 R의 결과가 **거의 같습니다** (차이 2% 이내).")
     else:
         level = "differ"
         points.append("Python과 R의 결과에 **눈에 띄는 차이**가 있습니다.")
@@ -146,7 +192,15 @@ def _verdict(algo: dict, metrics: list[dict], coefs: list[dict], same_split: boo
         points.append("가설검정은 전체 데이터를 그대로 쓰므로 두 결과가 같아야 정상입니다.")
     elif algo["input_mode"] == "unsupervised":
         points.append("비지도학습은 데이터를 나누지 않고 **두 언어 모두 같은 전체 행**으로 실행했습니다.")
-        if agr and "ari" in agr:
+        if agr and "neighbor_overlap" in agr:
+            cc, ov = agr.get("component_corr"), agr["neighbor_overlap"]
+            if algo["id"] != "tsne" and cc is not None:
+                points.append(f"축마다 두 언어의 점수 상관 **{cc:.6f}** (부호 무관) — "
+                              + ("두 언어가 **같은 축**을 찾았습니다." if cc > 0.9999 else
+                                 "거의 같은 축입니다." if cc >= 0.99 else "축이 조금 다릅니다."))
+            points.append(f"각 행의 가까운 이웃 10개가 두 결과에서 겹치는 비율 **{ov:.1%}**"
+                          + (" — 좌표 자체는 달라도(회전·반전) 이웃 구조를 비교한 값입니다." if algo["id"] == "tsne" else "."))
+        elif agr and "ari" in agr:
             a = agr["ari"]
             points.append(f"행마다 배정된 군집을 맞춰 보면 **ARI {a:.4f}** — "
                           + ("두 언어가 **완전히 같은 군집**으로 나눴습니다 (군집 번호만 다를 수 있음)." if a > 0.9999 else
@@ -184,6 +238,10 @@ def _verdict(algo: dict, metrics: list[dict], coefs: list[dict], same_split: boo
                 "gmm": "가우시안 혼합은 초기값(Python: K-평균, R mclust: 계층적 군집)과 공분산 안정화 방식이 달라 확률·BIC가 조금 다를 수 있습니다.",
                 "isolation_forest": "아이솔레이션 포레스트는 무작위 분할이라 언어마다 다른 트리가 만들어집니다. "
                                     "같은 행을 이상으로 보는지(자카드)와 점수 순위 상관으로 비교하세요.",
+                "pca": "PCA는 난수 없이 같은 고유분해를 하므로 보통 소수 여러 자리까지 같습니다. 고윳값이 거의 같은 주성분끼리는 방향이 섞일 수 있습니다.",
+                "factor_analysis": "요인분석은 두 언어가 같은 최대우도 목적식을 같은 방법(L-BFGS-B)으로 풀지만, 수렴 판정의 미세한 차이로 마지막 자리가 다를 수 있습니다.",
+                "tsne": "t-SNE는 근사 계산(Barnes-Hut)과 반복 최적화의 세부 구현이 달라, 같은 시작 배치라도 좌표가 다르게 나옵니다. "
+                        "좌표 대신 이웃 보존도와 이웃 겹침 비율로 비교하세요.",
                 "lof": "LOF는 같은 정의라 보통 같지만, 거리가 같은 이웃(동점)이 많으면 k번째 이웃이 달라져 점수가 조금 달라질 수 있습니다.",
                 "knn": "KNN은 R(kknn)이 원-핫 변수까지 표준화하고 거리가 같은 이웃을 다르게 처리해, 범주형 피처가 있으면 이웃이 조금 달라집니다.",
             }.get(algo["id"], "구현 라이브러리가 달라 약간의 차이가 생길 수 있습니다."))

@@ -12,7 +12,7 @@ from . import components, datasets, store
 from .config import TEMPLATES_DIR
 from .registry import SpecError, get_algorithm, resolve_hyperparams
 
-TASK_LABEL = {"regression": "회귀", "classification": "분류", "test": "가설검정", "clustering": "군집", "anomaly": "이상치 탐지"}
+TASK_LABEL = {"regression": "회귀", "classification": "분류", "test": "가설검정", "clustering": "군집", "anomaly": "이상치 탐지", "reduction": "차원축소"}
 R_ENCODING = {"utf-8-sig": "UTF-8-BOM", "utf-8": "UTF-8", "cp949": "CP949", "latin-1": "latin1"}
 
 
@@ -170,14 +170,14 @@ def build_spec(payload: dict) -> Spec:
 
 
 def _unsupervised_spec(ds: dict, algo: dict, df: pd.DataFrame, cols: list[str], payload: dict) -> Spec:
-    """비지도학습(군집·이상치): 타겟 없이 피처만 쓴다. target은 선택 사항인 '정답 비교 열'(학습에는 안 씀)."""
+    """비지도학습(군집·이상치·차원축소): 타겟 없이 피처만 쓴다. target은 선택 사항인 '정답 비교 열'(학습에는 안 씀)."""
     task = algo["tasks"][0]
     ref = payload.get("target") or ""
     if ref and ref not in cols:
         raise SpecError(f"정답 비교 열 '{ref}'이(가) 데이터에 없습니다.")
     features = [f for f in payload.get("features") or [] if f in cols and f != ref]
     if not features:
-        raise SpecError("군집·이상치를 찾을 피처를 하나 이상 선택해 주세요.")
+        raise SpecError("분석할 피처를 하나 이상 선택해 주세요.")
     warnings: list[str] = []
     empty = [f for f in features if df[f].notna().sum() == 0]
     if empty:
@@ -187,6 +187,14 @@ def _unsupervised_spec(ds: dict, algo: dict, df: pd.DataFrame, cols: list[str], 
         warnings.append(f"값이 전부 비어 있는 피처는 뺐습니다: {', '.join(empty)}")
     # 수치형/범주형은 엔진이 pandas 기준으로 한 번 정해 Python·R 코드에 그대로 넣는다 (R의 T/F → 논리형 같은 자동 변환 차이 방지)
     num_features = [f for f in features if pd.api.types.is_numeric_dtype(df[f]) or pd.api.types.is_bool_dtype(df[f])]
+    if algo["id"] == "factor_analysis":  # 요인분석은 상관행렬 기반이라 수치형만, 값이 모두 같은 열은 상관을 못 구해 뺀다
+        dropped = [f for f in features if f not in num_features]
+        const = [f for f in num_features if df[f].astype(float).nunique() <= 1]
+        if dropped:
+            warnings.append(f"요인분석은 수치형 피처만 씁니다. 범주형 피처는 뺐습니다: {', '.join(dropped)}")
+        if const:
+            warnings.append(f"값이 하나뿐인 피처는 뺐습니다: {', '.join(const)}")
+        features = num_features = [f for f in num_features if f not in const]
     try:
         seed = int(payload.get("seed", 42))
     except (TypeError, ValueError):
@@ -205,9 +213,12 @@ def _unsupervised_spec(ds: dict, algo: dict, df: pd.DataFrame, cols: list[str], 
             raise SpecError(f"정답 비교 열 '{ref}'에 값이 {levels}가지뿐이라 비교할 수 없습니다.")
         if task == "anomaly" and levels != 2:
             raise SpecError(f"이상치 탐지의 정답 비교 열은 값이 2가지(정상/이상)여야 합니다. '{ref}'은(는) {levels}가지입니다.")
-        if task == "clustering" and levels > 50:
+        if task in ("clustering", "reduction") and levels > 50:
             warnings.append(f"정답 비교 열 '{ref}'의 값이 {levels}가지로 많습니다. 범주형 정답(품종·등급 등)일 때 비교가 의미 있습니다.")
     hp = resolve_hyperparams(algo, task, payload.get("hyperparams"))
+    if task == "reduction":
+        warnings.extend(_check_reduction(algo, df, features, num_features, hp, n))
+        return Spec(ds, algo, task, ref, features, None, hp, 0.2, seed, warnings, 0, num_features)
     k = hp.get("n_clusters") or hp.get("n_components")
     if k and k >= n:
         raise SpecError(f"군집 수({k})가 행 수({n})보다 작아야 합니다.")
@@ -229,6 +240,67 @@ def _unsupervised_spec(ds: dict, algo: dict, df: pd.DataFrame, cols: list[str], 
     return Spec(ds, algo, task, ref, features, None, hp, 0.2, seed, warnings, 0, num_features)
 
 
+MAX_ENCODED = 500  # 원-핫 후 열 수 상한 (조밀 행렬 · 전체 SVD 메모리)
+
+
+def _check_reduction(algo: dict, df: pd.DataFrame, features: list[str], num_features: list[str], hp: dict, n: int) -> list[str]:
+    """차원축소: 줄일 차원 수·퍼플렉서티가 데이터 크기에 맞는지 (Python·R 둘 다 실패하는 설정을 미리 막음). 경고 목록을 돌려준다."""
+    import numpy as np
+
+    warnings: list[str] = []
+    cats = [f for f in features if f not in num_features]
+    levels = {f: sorted(df[f].dropna().astype(str).unique()) for f in cats}
+    p = len(num_features) + sum(len(v) for v in levels.values())  # 원-핫 후 열 수
+    if p > MAX_ENCODED:
+        raise SpecError(f"원-핫 후 열이 {p:,}개로 너무 많습니다 ({MAX_ENCODED}개 이하). 값의 종류가 많은 범주형 피처(자유 입력·ID 등)를 빼세요.")
+    # 원-핫 열 이름('열_값')이 수치형 열 이름이나 서로 겹치면 결과 열 이름이 충돌한다
+    names = list(num_features) + [f"{f}_{v}" for f, vs in levels.items() for v in vs]
+    if len(set(names)) < len(names):
+        clash = sorted({c for c in cats if any(f"{c}_{v}" in num_features for v in levels[c])} or set(cats))
+        raise SpecError(f"범주형 피처({', '.join(clash)})를 원-핫으로 바꾼 열 이름이 다른 피처 이름과 겹칩니다. 해당 피처 중 하나를 빼거나 열 이름을 바꿔 주세요.")
+    # 줄인 차원 열(PC1 등)이 원래 데이터에 이미 있으면 결과 파일에서 덮어씀
+    prefix = {"pca": "PC", "factor_analysis": "Factor", "tsne": "tSNE"}[algo["id"]]
+    k = hp.get("n_factors") or hp.get("n_components") or 2
+    taken = [c for c in (f"{prefix}{j + 1}" for j in range(k)) if c in df.columns]
+    if taken:
+        warnings.append(f"데이터에 이미 있는 열 {', '.join(taken)}은(는) 결과 파일에서 새 값으로 덮어씁니다.")
+    num = df[num_features].apply(pd.to_numeric, errors="coerce").astype(float) if num_features else pd.DataFrame(index=df.index)
+    varying = int((num.nunique() > 1).sum()) + sum(len(v) >= 2 for v in levels.values())
+    if algo["id"] == "factor_analysis":
+        k = hp["n_factors"]
+        if p < 3:
+            raise SpecError(f"요인분석에는 수치형 피처가 3개 이상 필요합니다 (현재 {p}개).")
+        if (p - k) ** 2 < p + k:  # 자유도 < 0 → 추정 불가
+            kmax = max(k for k in range(1, p) if (p - k) ** 2 >= p + k)
+            raise SpecError(f"변수 {p}개로는 요인을 최대 {kmax}개까지 찾을 수 있습니다 (현재 {k}개). 요인 수를 줄이거나 변수를 늘리세요.")
+        if n <= p:
+            raise SpecError(f"요인분석은 행 수가 변수 수보다 많아야 합니다 (행 {n}개, 변수 {p}개). 변수의 5배 이상의 행을 권장합니다.")
+        # 상관행렬이 특이(완전히 같은·비례하는 변수)하면 두 언어 모두 계산할 수 없다 → 같은 전처리로 미리 확인
+        z = num.fillna(num.median())
+        corr = np.corrcoef(((z - z.mean()) / z.std(ddof=0)).to_numpy(), rowvar=False)
+        if not np.isfinite(corr).all() or np.linalg.matrix_rank(corr) < p or np.linalg.cond(corr) > 1e12:
+            c = pd.DataFrame(corr, index=num_features, columns=num_features).abs()
+            pairs = [f"{a}·{b}" for i, a in enumerate(num_features) for b in num_features[i + 1:] if c.loc[a, b] > 0.9999]
+            raise SpecError("변수들이 서로 완전히 겹쳐(같거나 다른 변수들의 합으로 정확히 표현됨) 상관행렬의 역행렬을 구할 수 없습니다"
+                            + (f": {', '.join(pairs[:5])}" if pairs else "") + ". 중복 변수를 빼 주세요.")
+        if n < 5 * p:
+            warnings.append(f"행({n})이 변수 수({p})의 5배보다 적어 요인 추정이 불안정할 수 있습니다.")
+        return warnings
+    if p < 2:
+        raise SpecError(f"{algo['name']}에는 원-핫 후 2개 이상의 열이 필요합니다 (현재 {p}개). 피처를 더 고르세요.")
+    if varying == 0:
+        raise SpecError("선택한 피처가 모두 값이 하나뿐이라 줄일 정보가 없습니다.")
+    if algo["id"] == "pca" and hp["n_components"] > min(p, n - 1):
+        kmax = min(p, n - 1)
+        raise SpecError(f"주성분은 최대 {kmax}개까지 만들 수 있습니다 (변수 {p}개, 행 {n}개 → 현재 {hp['n_components']}개).")
+    if algo["id"] == "tsne" and 3 * hp["perplexity"] >= n - 1:
+        if n < 17:
+            raise SpecError(f"t-SNE에는 행이 17개 이상 필요합니다 (퍼플렉서티 최솟값 5 기준, 현재 {n}행).")
+        raise SpecError(f"퍼플렉서티({hp['perplexity']})는 (행 수 − 1)의 1/3보다 작아야 합니다. "
+                        f"행이 {n}개이므로 {(n - 2) // 3} 이하로 줄이세요.")
+    return warnings
+
+
 SCALED = {"svm", "knn", "linear_model", "mlp", "torch_mlp"}  # 수치형 피처를 표준화하는 모델 (거리·여백·계수·경사 기반)
 PERMUTATION = {"svm", "knn", "naive_bayes", "mlp", "torch_mlp"}  # 자체 변수 중요도가 없어 순열 중요도를 쓰는 모델
 COEF = {"linear_model"}  # 계수 절댓값을 변수 중요도로 쓰는 모델
@@ -246,6 +318,8 @@ def _packages(spec: Spec) -> tuple[str, list[str]]:
     if spec.algo["template"] == "cluster":
         return "pandas numpy scipy scikit-learn", {"dbscan": ["dbscan"], "lof": ["dbscan"], "gmm": ["mclust"],
                                                    "isolation_forest": ["isotree"]}.get(a, []) + ([] if spec.task == "anomaly" else ["cluster"])
+    if spec.algo["template"] == "reduce":
+        return "pandas numpy scipy scikit-learn", (["Rtsne"] if a == "tsne" else []) + (["cluster"] if spec.target else [])
     py = "pandas numpy scikit-learn matplotlib" + {"xgboost": " xgboost", "lightgbm": " lightgbm", "torch_mlp": " torch"}.get(a, "")
     r = {"decision_tree": ["rpart"], "random_forest": ["ranger"], "xgboost": ["xgboost"], "lightgbm": ["lightgbm"],
          "svm": ["e1071"], "knn": ["kknn"], "linear_model": ["glmnet"], "extra_trees": ["ranger"], "gradient_boosting": ["gbm"],

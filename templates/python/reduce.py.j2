@@ -1,0 +1,253 @@
+{% set scaled = algo.id == "factor_analysis" or hp.scale is not defined or hp.scale %}
+{% set K = hp.n_factors if algo.id == "factor_analysis" else hp.n_components if algo.id == "pca" else 2 %}
+{% set prefix = {"pca": "PC", "factor_analysis": "Factor", "tsne": "tSNE"}[algo.id] %}
+{% include "python/_header.j2" %}
+import json
+import os
+import sys
+
+import numpy as np
+import pandas as pd
+import sklearn
+from scipy.spatial.distance import cdist
+from sklearn import metrics
+from sklearn.compose import ColumnTransformer
+from sklearn.impute import SimpleImputer
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import OneHotEncoder{{ ", StandardScaler" if scaled }}
+{% if algo.id == "pca" %}
+from sklearn.decomposition import PCA
+{% elif algo.id == "factor_analysis" %}
+from scipy import stats
+from scipy.optimize import minimize
+{% else %}
+from sklearn.manifold import TSNE
+{% endif %}
+
+SEED = {{ seed }}
+FEATURES = {{ features|py }}
+REFERENCE = {{ (target or None)|py }}  # 정답 비교용 열: 계산에는 쓰지 않고 지도에 색을 칠하고 분리 정도를 재는 데만 씀 (없으면 None)
+K = {{ K }}  # 줄인 차원 수 ({{ "주성분" if algo.id == "pca" else "요인" if algo.id == "factor_analysis" else "t-SNE 지도는 항상 2차원" }})
+
+# 1. 데이터 로드 -- 차원축소는 타겟 없이 전체 행을 씁니다 (학습/테스트 분할 없음)
+df = pd.read_csv({{ dataset_file|py }}, encoding={{ encoding|py }}, sep={{ sep|py }})
+print(f"[진행 10%] 데이터 {len(df):,}행을 불러왔습니다", flush=True)
+X = df[FEATURES]
+
+# 2. 전처리: 수치형 = 중앙값으로 결측 대체{{ " + 표준화(평균 0, 표준편차 1)" if scaled }}{{ " / 범주형 = 최빈값 대체 + 원-핫 인코딩" if algo.id != "factor_analysis" }}
+num_cols = {{ num_features|py }}  # 수치형 피처{{ " (요인분석은 수치형만 씀)" if algo.id == "factor_analysis" else " (나머지는 범주형)" }}
+cat_cols = [c for c in FEATURES if c not in num_cols]
+X = X.astype({c: float for c in num_cols} | {c: object for c in cat_cols})
+preprocess = ColumnTransformer(
+    [
+{% if scaled %}
+        ("num", Pipeline([("impute", SimpleImputer(strategy="median")), ("scale", StandardScaler())]), num_cols),
+{% else %}
+        ("num", SimpleImputer(strategy="median"), num_cols),
+{% endif %}
+        ("cat", Pipeline([
+            ("impute", SimpleImputer(strategy="most_frequent")),
+            ("onehot", OneHotEncoder(handle_unknown="ignore", sparse_output=False)),
+        ]), cat_cols),
+    ],
+    verbose_feature_names_out=False,
+)
+Z = np.asarray(preprocess.fit_transform(X), dtype=float)
+names = [str(c) for c in preprocess.get_feature_names_out()]  # 원-핫 열 이름은 '열_값'
+n, p = Z.shape
+print(f"[전처리] {n:,}행 × {p}열{' (원-핫 포함)' if cat_cols else ''}")
+COLS = [f"{{ prefix }}{j + 1}" for j in range(K)]
+
+# 3. 차원축소 (헤르메스 제어판에서 선택한 하이퍼파라미터)
+print("[진행 30%] {{ algo.name }}", flush=True)
+{% if algo.id == "pca" %}
+pca = PCA(svd_solver="full").fit(Z)  # 모든 주성분을 계산해 스크리 그래프에 씀
+ratio = pca.explained_variance_ratio_  # 주성분별 설명 분산 비율
+V = pca.components_[:K].T.copy()  # 열 = 주성분 방향 (변수별 가중치)
+for j in range(K):  # 부호 맞추기: 가중치 합이 양수가 되게 (R 코드도 같은 규칙 -- 주성분의 부호는 원래 임의)
+    s = V[:, j].sum()
+    if abs(s) < 1e-8:
+        s = V[np.abs(V[:, j]) > 1e-8, j][0]
+    if s < 0:
+        V[:, j] *= -1
+Y = (Z - Z.mean(axis=0)) @ V  # 주성분 점수
+loadings = V * np.sqrt(pca.explained_variance_[:K] * (n - 1) / n)  # 적재량: 변수와 주성분의 관계 (표준화했다면 상관계수)
+cum = np.cumsum(ratio)
+result_metrics = {
+    "explained_variance": float(cum[K - 1]),  # 주성분 K개가 설명하는 분산 비율
+    "pc1_variance": float(ratio[0]),
+    "components_for_80": int(np.searchsorted(cum, 0.8 - 1e-12) + 1),  # 누적 80%에 필요한 주성분 수
+}
+print("주성분별 설명 분산:", ", ".join(f"PC{j + 1}={r:.1%}" for j, r in enumerate(ratio[:10])))
+print(f"주성분 {K}개의 누적 설명 분산 {cum[K - 1]:.1%} · 누적 80%에는 {result_metrics['components_for_80']}개가 필요")
+{% elif algo.id == "factor_analysis" %}
+# 최대우도 요인분석 -- R stats::factanal과 같은 목적식·시작값·최적화(L-BFGS-B)로 고유분산을 추정
+R = np.corrcoef(Z, rowvar=False)
+if np.linalg.cond(R) > 1e12:
+    raise ValueError("변수들이 서로 완전히 겹쳐 상관행렬의 역행렬을 구할 수 없습니다. 중복 변수를 빼 주세요.")
+
+
+def fa_loadings(psi):
+    """고유분산 psi가 주어졌을 때 최대우도 적재량 (factanal의 FAout)."""
+    sc = 1 / np.sqrt(psi)
+    w, v = np.linalg.eigh(R * np.outer(sc, sc))
+    w, v = w[::-1], v[:, ::-1]
+    return np.sqrt(psi)[:, None] * v[:, :K] * np.sqrt(np.maximum(w[:K] - 1, 0)), w
+
+
+def fa_objective(psi):
+    e = fa_loadings(psi)[1][K:]
+    return -(np.sum(np.log(e) - e) - K + p)
+
+
+def fa_gradient(psi):
+    L = fa_loadings(psi)[0]
+    return np.diag(L @ L.T + np.diag(psi) - R) / psi**2
+
+
+start = (1 - 0.5 * K / p) / np.diag(np.linalg.inv(R))
+opt = minimize(lambda u: fa_objective(u * 0.01), start / 0.01, jac=lambda u: fa_gradient(u * 0.01) * 0.01, method="L-BFGS-B",
+               bounds=[(0.5, 100)] * p, options={"maxcor": 5, "ftol": 2.220446049250313e-09, "gtol": 0, "maxiter": 100})
+if not opt.success:  # R factanal도 수렴하지 못하면 멈춤 -- 같은 기준
+    raise RuntimeError(f"요인분석 최적화가 수렴하지 않았습니다 ({opt.message}). 요인 수를 줄이거나 변수를 바꿔 보세요.")
+uniq = opt.x * 0.01  # 고유분산: 공통 요인으로 설명되지 않는 몫 (하한 0.005)
+L = fa_loadings(uniq)[0]
+{% if hp.rotation == "varimax" %}
+
+
+def varimax(x, eps=1e-5):
+    """varimax 회전 (Kaiser 정규화 포함, R stats::varimax와 같은 식)."""
+    if x.shape[1] < 2:
+        return x
+    sc = np.sqrt((x**2).sum(axis=1))
+    x = x / sc[:, None]
+    TT, d = np.eye(x.shape[1]), 0.0
+    for _ in range(1000):
+        z = x @ TT
+        u, s, vt = np.linalg.svd(x.T @ (z**3 - z * (z**2).sum(axis=0) / len(x)))
+        TT = u @ vt
+        d, dpast = s.sum(), d
+        if d < dpast * (1 + eps):
+            break
+    return (x @ TT) * sc[:, None]
+
+
+L = varimax(L)
+{% endif %}
+L = L[:, np.argsort(-(L**2).sum(axis=0), kind="stable")]  # 설명 분산이 큰 요인부터 (factanal과 같은 정렬)
+L[:, L.sum(axis=0) < 0] *= -1  # 부호: 적재량 합이 양수가 되게
+loadings = L
+Y = Z @ np.linalg.solve(R, L)  # 요인 점수 (회귀 방식, Thomson)
+ss = (L**2).sum(axis=0)
+communality = (L**2).sum(axis=1)
+inv = np.linalg.inv(R)
+partial = -inv / np.sqrt(np.outer(np.diag(inv), np.diag(inv)))
+off = ~np.eye(p, dtype=bool)
+resid = R - L @ L.T - np.diag(uniq)
+bart = -(n - 1 - (2 * p + 5) / 6) * np.log(np.linalg.det(R))
+result_metrics = {
+    "explained_variance": float(ss.sum() / p),  # 공통 요인 K개가 설명하는 분산 비율
+    "kmo": float((R[off] ** 2).sum() / ((R[off] ** 2).sum() + (partial[off] ** 2).sum())),  # 요인분석 적합성 (0.6 이상이면 괜찮음)
+    "bartlett_p": float(stats.chi2.sf(bart, p * (p - 1) / 2)),  # 변수들이 서로 상관이 있는지 (작을수록 요인분석 의미 있음)
+    "rmsr": float(np.sqrt((resid[off] ** 2).mean())),  # 재현하지 못한 상관의 크기 (0.05 이하면 좋음)
+}
+dof = ((p - K) ** 2 - p - K) / 2
+if dof > 0:  # 요인 K개로 충분한지 검정 (p-value가 크면 충분)
+    stat = (n - 1 - (2 * p + 5) / 6 - 2 * K / 3) * fa_objective(uniq)
+    result_metrics["fit_p_value"] = float(stats.chi2.sf(stat, dof))
+print("요인별 설명 분산:", ", ".join(f"Factor{j + 1}={v / p:.1%}" for j, v in enumerate(ss)))
+print(pd.DataFrame(L.round(3), index=names, columns=COLS).assign(고유분산=uniq.round(3)).to_string())
+{% else %}
+model = TSNE(n_components=2, perplexity={{ hp.perplexity }}, max_iter={{ hp.max_iter }}, init="pca", learning_rate="auto",
+             random_state=SEED)
+Y = model.fit_transform(Z)
+result_metrics = {"kl_divergence": float(model.kl_divergence_)}  # 원래 이웃 확률과 지도의 이웃 확률 차이 (작을수록 잘 맞춤)
+print(f"KL 발산 {model.kl_divergence_:.4f}")
+{% endif %}
+
+
+# 4. 평가: 이웃 보존도 -- 지도(줄인 공간)에서 가까운 5개 이웃이 원래 공간에서도 가까웠는지 (1 = 완벽, 0.5 근처 = 무작위)
+print("[진행 60%] 평가", flush=True)
+TW_ROWS = (np.arange(min(n, 2000)) * (n - 1)) // max(min(n, 2000) - 1, 1)  # 큰 데이터는 일정 간격 2,000행 (R 코드도 같은 행)
+
+
+def trustworthiness(high, low, k=5):
+    m = len(high)
+    k = min(k, (m - 1) // 2)
+    d = cdist(high, high)
+    np.fill_diagonal(d, np.inf)
+    rank = np.empty((m, m), dtype=int)
+    rank[np.arange(m)[:, None], np.argsort(d, axis=1, kind="stable")] = np.arange(1, m + 1)
+    dl = cdist(low, low)
+    np.fill_diagonal(dl, np.inf)
+    r = rank[np.arange(m)[:, None], np.argsort(dl, axis=1, kind="stable")[:, :k]] - k
+    return 1 - 2 / (m * k * (2 * m - 3 * k - 1)) * r[r > 0].sum()
+
+
+result_metrics["trustworthiness"] = float(trustworthiness(Z[TW_ROWS], Y[TW_ROWS]))
+{% if target %}
+# 정답 열의 그룹이 줄인 공간에서 얼마나 갈라지는지: 실루엣 (1에 가까울수록 또렷이 갈라짐, 0 근처면 겹침)
+ref = df[REFERENCE].astype(str).where(df[REFERENCE].notna())
+SIL_ROWS = np.arange(0, n, int(np.ceil(n / 5000)))
+sil = SIL_ROWS[ref.iloc[SIL_ROWS].notna().to_numpy()]
+if 2 <= ref.iloc[sil].nunique() < len(sil):
+    result_metrics["ref_silhouette"] = float(metrics.silhouette_score(Y[sil], ref.iloc[sil]))
+{% endif %}
+result_metrics["n_components"] = K
+print("지표:", ", ".join(f"{k}={v:.4f}" if isinstance(v, float) else f"{k}={v}" for k, v in result_metrics.items()))
+
+# 5. 시각화 · 해석용 자료
+print("[진행 75%] 시각화 자료", flush=True)
+result = {"task": "reduction", "metrics": result_metrics, "n_rows": n, "n_features": len(FEATURES), "n_encoded": p, "plots": {}}
+pts = np.arange(0, n, int(np.ceil(n / 3000)))  # 지도에는 일정 간격으로 최대 3,000점
+result["plots"]["embed"] = {
+    "x": Y[pts, 0].round(4).tolist(), "y": (Y[pts, 1] if K >= 2 else np.zeros(len(pts))).round(4).tolist(),
+{% if target %}
+    "group": [None if pd.isna(v) else str(v) for v in df[REFERENCE].iloc[pts]],
+{% endif %}
+    "axes": COLS[:2],
+}
+{% if algo.id == "pca" %}
+result["plots"]["scree"] = {"ratio": ratio[:30].round(5).tolist(), "cumulative": cum[:30].round(5).tolist()}
+explained = ratio[:K]
+{% elif algo.id == "factor_analysis" %}
+explained = ss / p
+{% endif %}
+{% if algo.id != "tsne" %}
+# 적재량 표: 변수마다 가장 크게 묶인 축 순서로 정렬 (최대 40개 변수, 앞의 10개 축)
+kk = min(K, 10)
+main = np.abs(loadings[:, :kk]).argmax(axis=1)
+order = sorted(range(p), key=lambda i: (main[i], -abs(loadings[i, main[i]])))[:40]
+result["plots"]["loadings"] = {"features": [names[i] for i in order], "components": COLS[:kk],
+                               "values": loadings[order, :kk].round(4).tolist(),
+                               "numeric": [names[i] in num_cols for i in order]}  # False = 원-핫 열 (이름에 범주 값이 들어 있음)
+result["reduction"] = {"method": {{ algo.id|py }}, "columns": COLS, "explained": explained.round(5).tolist(),
+                       "cumulative": np.cumsum(explained).round(5).tolist()}
+{% if algo.id == "factor_analysis" %}
+result["reduction"] |= {"features": names, "communality": communality.round(4).tolist(), "uniqueness": uniq.round(4).tolist()}
+{% endif %}
+{% else %}
+result["reduction"] = {"method": "tsne", "columns": COLS}
+{% endif %}
+{% if target %}
+result["reference"] = {"column": REFERENCE, "n_levels": int(ref.nunique())}
+{% endif %}
+
+# 6. 결과 저장: 원래 데이터에 {{ "주성분 점수" if algo.id == "pca" else "요인 점수" if algo.id == "factor_analysis" else "t-SNE 좌표" }} 열을 붙인 CSV
+out = df.copy()
+for j, c in enumerate(COLS):
+    out[c] = Y[:, j].round(6)
+result["versions"] = {"python": sys.version.split()[0], "scikit-learn": sklearn.__version__, "pandas": pd.__version__}
+print("[진행 95%] 결과 정리", flush=True)
+
+# 헤르메스 결과 저장 -- 헤르메스 앱에서 실행할 때만 동작합니다 (직접 실행 시 무시됨)
+if os.environ.get("HERMES_RESULT"):
+    out_dir = os.path.dirname(os.environ["HERMES_RESULT"])
+    out.to_csv(os.path.join(out_dir, "output.csv"), index=False, encoding="utf-8-sig")
+    with open(os.path.join(out_dir, "embedding.txt"), "w") as f:  # [R로 실행해 비교]에서 행별 좌표를 맞춰 보는 데 씀
+        f.write("\n".join(" ".join(f"{v:.10g}" for v in row) for row in Y) + "\n")
+    with open(os.environ["HERMES_RESULT"], "w", encoding="utf-8") as f:
+        json.dump(result, f, ensure_ascii=False, default=float)
+else:
+    out.to_csv("hermes_{{ algo.id }}_result.csv", index=False, encoding="utf-8-sig")
+    print("결과를 hermes_{{ algo.id }}_result.csv 로 저장했습니다.")

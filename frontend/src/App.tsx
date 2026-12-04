@@ -123,6 +123,22 @@ export default function App() {
     setGroup(ex?.group ?? null)
     // 실험 결과로 만든 데이터셋: 군집 번호를 타겟으로 지도학습 (군집 규칙 설명)
     const fe = p.from_experiment
+    if (fe && fe.task === 'reduction' && fe.components?.length) {
+      // 차원축소 결과: 줄인 차원 열(PC1… 등)을 피처로, 정답 비교 열이 있으면 그것을 타겟으로 지도학습
+      const refCol = columns.find((c) => c.name === fe.reference)
+      if (refCol) { setTarget(refCol.name); setTask(refCol.task) } else {
+        // 정답 열이 없으면 줄인 차원 열(서로 상관없음)이 타겟으로 잡히지 않게: 원래 열 중에서 고름
+        const alt = columns.find((c) => c.name === p.hermes.suggested_target && !fe.components!.includes(c.name))
+          ?? columns.find((c) => !fe.components!.includes(c.name) && !c.id_like)
+        if (alt) { setTarget(alt.name); setTask(alt.task) }
+      }
+      setFeatures(fe.components.filter((f) => columns.some((c) => c.name === f) && f !== refCol?.name))
+      const a = allAlgos.find((x) => x.id === 'linear_model') // 적은 수의 축으로 선형 모델이 얼마나 맞히는지
+        ?? allAlgos.find((x) => x.id === p.hermes.recommended_algorithm)
+      if (a) selectAlgo(a)
+      refreshHistory(p.profile.dataset.id)
+      return
+    }
     if (fe && fe.task === 'clustering' && columns.some((c) => c.name === fe.column)) {
       setTarget(fe.column)
       setTask('classification')
@@ -295,7 +311,7 @@ export default function App() {
       setTuning(false)
     }
   }
-  const tuneBlocked = running ? '실행 중입니다' : unsupervised ? '비지도학습은 자동 탐색 대신 결과의 군집 수 비교 그래프를 참고하세요' : previewError ?? (!spec ? '데이터와 모델을 먼저 고르세요' : null)
+  const tuneBlocked = running ? '실행 중입니다' : unsupervised ? (effectiveTask === 'reduction' ? '차원축소는 자동 탐색 대신 결과의 스크리 그래프·이웃 보존도를 참고하세요' : '비지도학습은 자동 탐색 대신 결과의 군집 수 비교 그래프를 참고하세요') : previewError ?? (!spec ? '데이터와 모델을 먼저 고르세요' : null)
 
   const closeSettings = useCallback(() => setShowSettings(false), [])
   const algoName = (id: string) => allAlgos.find((a) => a.id === id)?.name ?? id

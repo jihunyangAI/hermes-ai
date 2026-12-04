@@ -32,11 +32,12 @@ npm run build    :: 설치 파일 → desktop\src-tauri\target\release\bundle\ns
 
 | 영역 | 내용 |
 |---|---|
-| 데이터 | CSV 업로드(UTF-8/CP949, `,` `;` 탭 자동 감지), 예제 16종(과제별로 묶어 표시 — 분류: Titanic·Iris·유방암·손글씨 숫자 / 회귀: California Housing·mtcars·당뇨병·스위스 출산율·뉴욕 대기질 / 군집: 와인·쇼핑몰 고객·미국 주별 범죄·올드 페이스풀·피지 지진 / 이상치: 카드 부정 거래·설비 센서 — 출처·라이선스는 `examples/catalog.yaml`, 합성 데이터는 `examples/make_examples.py`로 재생성), 타겟·피처 선택, 회귀/분류 자동 판별 |
+| 데이터 | CSV 업로드(UTF-8/CP949, `,` `;` 탭 자동 감지), 예제 25종(과제별로 묶어 표시 — 분류: Titanic·Iris·유방암·손글씨 숫자 / 회귀: California Housing·mtcars·당뇨병·스위스 출산율·뉴욕 대기질 / 군집: 와인·쇼핑몰 고객·미국 주별 범죄·올드 페이스풀·피지 지진 / 이상치: 카드 부정 거래·설비 센서 / 차원축소: 미국 50개 주 지표·와인 PCA·판사 평가·주별 범죄 PCA·성격 5요인 설문·과목 성적·면역세포 유전자 발현·손글씨 숫자 t-SNE·스위스 롤 — 출처·라이선스는 `examples/catalog.yaml`, 합성 데이터는 `examples/make_examples.py`로 재생성), 타겟·피처 선택, 회귀/분류 자동 판별 |
 | 통계 파트 | 선형회귀(OLS, 강건 표준오차), 로지스틱 회귀(logit/probit), 독립표본 t-검정(Welch/Student), 일원분산분석(F/Welch + Tukey 사후검정), Mann-Whitney U |
 | 머신러닝 파트 | 의사결정나무, 랜덤포레스트, XGBoost, LightGBM, SVM, KNN (회귀·분류) |
 | 머신러닝 파트 (추가) | 엑스트라 트리, 그래디언트 부스팅, 규제 선형·로지스틱 회귀(Ridge·Lasso·ElasticNet), 에이다부스트·나이브 베이즈(분류) — R: ranger·gbm·glmnet·adabag·e1071 |
 | 신경망 파트 | 다층 퍼셉트론(MLP, scikit-learn / R nnet), 심층 신경망(PyTorch: 층 구성·드롭아웃·배치 정규화·조기 종료, Python 전용) — 학습 곡선(손실·검증 점수) 표시. PyTorch는 **선택 설치**: 처음 고를 때 [PyTorch (CPU) 설치] 버튼으로 헤르메스 전용 환경에 설치(약 500MB) |
+| 차원축소 파트 | **PCA**, **요인분석**(최대우도 + varimax, Python은 R factanal과 같은 식으로 구현), **t-SNE**(5천 행 이하) — 타겟 없이 피처만 사용. 정답 비교 열(선택)은 지도에 색을 칠하고 줄인 공간에서의 그룹 분리도(실루엣)를 잼. 지표: 설명 분산·누적 80% 주성분 수(PCA), KMO·Bartlett·적합도 검정 p·잔차 상관 RMSR(요인분석), KL 발산(t-SNE), 공통 지표 이웃 보존도(trustworthiness). 그래프: 바이플롯(변수 방향 화살표)·요인 점수 지도·t-SNE 지도, 스크리 그래프, 적재량 히트맵, 공통성. [📥 새 데이터셋으로 불러오기] → PC1… 열을 피처로(정답 열이 있으면 타겟으로) 지도학습 준비. R: prcomp, factanal, Rtsne — PCA·요인분석은 Python과 소수 여러 자리까지 같고, t-SNE는 이웃 겹침 비율로 비교 |
 | 비지도학습 파트 | **군집**: K-평균, 계층적 군집(1만 행 이하), DBSCAN, 가우시안 혼합(GMM) / **이상치 탐지**: 아이솔레이션 포레스트, LOF — 타겟 없이 피처만 사용(전체 행, 분할 없음). 선택한 **정답 비교 열**(학습엔 안 씀)이 있으면 ARI·NMI·교차표(군집) 또는 ROC-AUC·정밀도·재현율(이상치)로 실제와 비교. 실루엣·Calinski-Harabasz·Davies-Bouldin, 군집별 특징(z값) 표, 이상 점수 상위 행 표. 그래프: 주성분 2D 지도, 군집 크기, 특징 히트맵, 군집 수 고르기(실루엣·엘보·BIC), 덴드로그램, k-거리(eps 추천), 이상 점수 분포. [💾 결과 CSV 저장] → `results\날짜\*.csv`, [📥 새 데이터셋으로 불러오기] → 군집 번호를 타겟으로 의사결정나무를 바로 준비(군집 규칙 설명). R: stats kmeans·hclust, dbscan, mclust, isotree — Python vs R은 지표와 함께 행별 일치도(군집 ARI, 이상치 자카드·점수 순위 상관) 비교 |
 | 제어판 | `registry/*.yaml` 정의에서 하이퍼파라미터 위젯 자동 생성, 범위 검증 |
 | 코드 | 실행 전 미리보기, 실행된 Python 코드 + 대응 R 코드(rpart/ranger/xgboost/lm/glm/t.test), 복사·다운로드, [▶ Python/R 콘솔에서 실행] — 새 콘솔 창에서 실행하고 끝나면 `>>>`/`>` 에서 변수(model, df …)를 이어서 다룸, 그래프 창 표시, R 탭 [RStudio로 열기] — 실험 폴더를 RStudio 프로젝트로 열고 experiment.R을 편집기에 띄움 |
@@ -78,6 +79,6 @@ uv run pytest -q
 ## 다음 단계 (plan.md 13장)
 - 환경 점검 화면(R·Claude Code 안내), 실행 자원 제한·진행 표시, 코드 서명·자동 업데이트
 - 레퍼런스를 실험에 저장
-- 모델 확장 3단계: 차원축소(PCA·요인분석·t-SNE) / 4단계: 특성 선택·추출
+- 모델 확장 4단계: 특성 선택(상호정보량·RFE·Lasso·순열 중요도)·추출(ICA·NMF)
 
 > 보안: 엔진은 127.0.0.1에서만 듣고, 다른 호스트 이름(DNS 리바인딩)과 다른 웹사이트에서 온 변경 요청(Origin/Sec-Fetch-Site 검사)은 거부합니다.

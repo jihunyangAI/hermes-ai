@@ -45,7 +45,7 @@ export function DataPanel(p: Props) {
   const n = p.payload?.profile.n_rows ?? 0
   const unsup = !!p.unsupTask
   const excluded = unsup ? p.reference : p.target // 피처 목록에서 빠지는 열
-  const exampleGroups = (['classification', 'regression', 'test', 'clustering', 'anomaly'] as Task[])
+  const exampleGroups = (['classification', 'regression', 'test', 'clustering', 'anomaly', 'reduction'] as Task[])
     .map((t) => [t, p.examples.filter((ex) => ex.task === t)] as const).filter(([, xs]) => xs.length > 0)
 
   const onDrop = (e: React.DragEvent) => {
@@ -122,7 +122,7 @@ export function DataPanel(p: Props) {
           {unsup ? (
             <>
               <div className="unsup-note">
-                <b>{TASK_LABEL[p.unsupTask!]} · 비지도학습</b> — 예측할 타겟 없이 선택한 피처만으로 {p.unsupTask === 'anomaly' ? '다른 행과 동떨어진 이상한 행' : '비슷한 행끼리의 묶음(군집)'}을 찾습니다.
+                <b>{TASK_LABEL[p.unsupTask!]} · 비지도학습</b> — 예측할 타겟 없이 선택한 피처만으로 {p.unsupTask === 'reduction' ? '변수 여러 개를 몇 개의 축(주성분·요인·2D 지도)으로 요약' : p.unsupTask === 'anomaly' ? '다른 행과 동떨어진 이상한 행을 찾' : '비슷한 행끼리의 묶음(군집)을 찾'}습니다.
               </div>
               <label className="field">
                 <span>정답 비교 열 <em className="muted">(선택 · 학습에는 안 씀)</em></span>
@@ -133,7 +133,8 @@ export function DataPanel(p: Props) {
                   ))}
                 </select>
                 <em className="muted small">
-                  {p.unsupTask === 'anomaly' ? '실제 이상 여부(값 2가지)가 있으면 골라 두세요. 찾은 이상치가 실제와 얼마나 맞는지(AUC·정밀도·재현율) 알려 줍니다.'
+                  {p.unsupTask === 'reduction' ? '실제 범주(품종·숫자·세포 유형 등)가 있으면 골라 두세요. 지도에 그 값으로 색을 칠하고, 줄인 공간에서 그룹이 얼마나 갈라지는지(실루엣) 알려 줍니다.'
+                    : p.unsupTask === 'anomaly' ? '실제 이상 여부(값 2가지)가 있으면 골라 두세요. 찾은 이상치가 실제와 얼마나 맞는지(AUC·정밀도·재현율) 알려 줍니다.'
                     : '실제 범주(품종·세그먼트 등)가 있으면 골라 두세요. 찾은 군집이 실제 구분과 얼마나 맞는지(ARI) 알려 줍니다.'}
                 </em>
               </label>

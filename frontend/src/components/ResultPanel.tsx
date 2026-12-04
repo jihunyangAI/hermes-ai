@@ -159,6 +159,9 @@ const zColor = (z: number | null) => {
 function Unsupervised({ exp, r, onNotify, onDataset }: { exp: Experiment; r: ExperimentResult; onNotify: (m: string) => void; onDataset: (p: DatasetPayload) => void }) {
   const [busy, setBusy] = useState<'save' | 'load' | null>(null)
   const anomaly = r.task === 'anomaly'
+  const reduction = r.task === 'reduction'
+  const comps = r.reduction?.columns ?? []
+  const lo = r.plots.loadings
   const prof = r.profile
   const total = prof ? prof.sizes.reduce((a, b) => a + b, 0) : 0
   const feats = (prof?.numeric ?? []).slice(0, 8)
@@ -175,11 +178,38 @@ function Unsupervised({ exp, r, onNotify, onDataset }: { exp: Experiment; r: Exp
     try {
       onDataset(await api.outputDataset(exp.id))
       onNotify(anomaly ? '이상치 표시가 붙은 데이터를 새 데이터셋으로 불러왔습니다.'
+        : reduction ? `${comps.join('·')} 열이 붙은 데이터를 불러왔습니다. 이 열들을 피처로 골라 두었습니다${exp.target ? ` (타겟 ${exp.target}) — 원래 피처로 학습한 결과와 비교해 보세요.` : ' — 예측할 타겟을 골라 ▶ 실행하세요.'}`
         : '군집 번호가 붙은 데이터를 불러왔습니다. 군집을 타겟으로 의사결정나무를 준비해 두었습니다 — ▶ 실행으로 군집 규칙을 확인하세요.')
     } catch (e) { onNotify((e as Error).message) } finally { setBusy(null) }
   }
   return (
     <div className="unsup">
+      {reduction && lo && (
+        <div className="tbl-scroll">
+          <table className="tbl cmp loadings">
+            <thead><tr><th>변수</th>{lo.components.map((c, j) => (
+              <th key={c}>{c}{r.reduction?.explained?.[j] != null && <span className="muted"> ({(r.reduction.explained[j] * 100).toFixed(1)}%)</span>}</th>
+            ))}{r.reduction?.communality && <th>공통성</th>}</tr></thead>
+            <tbody>
+              {lo.features.map((f, i) => {
+                const ci = r.reduction?.features?.indexOf(f) ?? -1
+                return (
+                  <tr key={f}><td>{f}</td>
+                    {lo.values[i].map((v, j) => (
+                      <td key={j} style={{ background: zColor(v * 2) }} className={Math.abs(v) >= 0.4 ? 'pm' : 'muted'}>{fmt(v, 3)}</td>
+                    ))}
+                    {r.reduction?.communality && <td>{ci >= 0 ? fmt(r.reduction.communality[ci], 3) : '—'}</td>}
+                  </tr>
+                )
+              })}
+            </tbody>
+            <tfoot><tr><td colSpan={2 + lo.components.length}>
+              적재량 = 변수와 각 {r.reduction?.method === 'pca' ? '주성분' : '요인'}의 관계 (표준화했다면 상관계수, −1~1). 굵은 값은 |0.4| 이상 — 그 축이 무엇을 뜻하는지 이 변수들로 해석합니다.
+              {r.reduction?.communality ? ' 공통성 = 공통 요인으로 설명되는 몫 (1 − 고유분산).' : ''}
+            </td></tr></tfoot>
+          </table>
+        </div>
+      )}
       {prof && (
         <table className="tbl cmp profile">
           <thead>
@@ -244,7 +274,9 @@ function Unsupervised({ exp, r, onNotify, onDataset }: { exp: Experiment; r: Exp
       <div className="output-actions">
         <button onClick={save} disabled={!!busy}>{busy === 'save' ? '저장 중…' : '💾 결과 CSV 저장'}</button>
         <button onClick={load} disabled={!!busy}>{busy === 'load' ? '불러오는 중…' : '📥 새 데이터셋으로 불러오기'}</button>
-        <span className="muted">원래 데이터에 {anomaly ? '이상치(0/1)·이상_점수' : '군집 번호'} 열을 붙인 데이터{anomaly ? '' : ' — 불러오면 군집을 타겟으로 의사결정나무를 학습해 군집 규칙을 볼 수 있습니다'}</span>
+        <span className="muted">{reduction
+          ? `원래 데이터에 ${comps.join('·')} 열을 붙인 데이터 — 불러오면 이 열들을 피처로 지도학습을 준비합니다${r.reduction?.method === 'tsne' ? ' (t-SNE 좌표는 새 데이터에 적용할 변환식이 없어 시각화용으로만 권장)' : ''}`
+          : `원래 데이터에 ${anomaly ? '이상치(0/1)·이상_점수' : '군집 번호'} 열을 붙인 데이터${anomaly ? '' : ' — 불러오면 군집을 타겟으로 의사결정나무를 학습해 군집 규칙을 볼 수 있습니다'}`}</span>
       </div>
     </div>
   )
@@ -522,7 +554,7 @@ function RefsView({ algo, onAsk, canAsk }: { algo: Algorithm | undefined; onAsk:
       <ul>
         {(algo?.references ?? []).map((r, i) => (
           <li key={i}>
-            <span className="badge">{r.type === 'paper' ? '논문' : '문서'}</span>{' '}
+            <span className="badge">{r.type === 'paper' ? '논문' : r.type === 'book' ? '도서' : '문서'}</span>{' '}
             {r.url ? <a href={r.url} target="_blank" rel="noreferrer">{r.title}</a> : r.doi ? <a href={`https://doi.org/${r.doi}`} target="_blank" rel="noreferrer">{r.title}</a> : r.title}
             {r.authors && <span className="muted"> — {r.authors}{r.year ? ` (${r.year})` : ''}</span>}
           </li>

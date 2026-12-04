@@ -1,0 +1,61 @@
+id: factor_analysis
+part: reduction
+name: 요인분석 (Factor Analysis)
+order: 2
+tasks: [reduction]
+input_mode: unsupervised
+description: 관측된 변수들 뒤에 숨은 소수의 공통 요인(예 — 설문 문항 뒤의 성격 특성)을 찾습니다. 각 변수가 어느 요인에 얼마나 묶이는지(적재량)를 봅니다.
+template: reduce
+max_rows: 200000
+hyperparameters:
+  - key: n_factors
+    label: 요인 수
+    type: int
+    widget: slider
+    default: 2
+    min: 1
+    max: 10
+    step: 1
+    help: 이론상 예상되는 요인 수나, PCA 스크리 그래프에서 고윳값이 1보다 큰 주성분 수를 참고합니다.
+    map: { python: "(최대우도 · R factanal과 같은 방법)", r: factors }
+  - key: rotation
+    label: 회전
+    type: enum
+    options: [varimax, none]
+    default: varimax
+    help: "varimax: 변수마다 한 요인에만 크게 묶이도록 축을 돌려 해석을 쉽게 합니다 / none: 회전하지 않음"
+    map: { python: "(varimax 직접 구현 · R과 같은 식)", r: rotation }
+references:
+  - { type: paper, title: "The varimax criterion for analytic rotation in factor analysis", authors: "H. F. Kaiser", year: 1958, doi: "10.1007/BF02289233" }
+  - { type: paper, title: "Some contributions to maximum likelihood factor analysis", authors: "K. G. Jöreskog", year: 1967, doi: "10.1007/BF02289658" }
+  - { type: paper, title: "An index of factorial simplicity (KMO)", authors: "H. F. Kaiser", year: 1974, doi: "10.1007/BF02291575" }
+  - { type: doc, title: "stats::factanal (R)", url: "https://stat.ethz.ch/R-manual/R-devel/library/stats/html/factanal.html" }
+guide:
+  how: 각 변수 = (공통 요인들의 가중합) + (그 변수만의 고유 오차)라고 보고, 변수들 사이의 상관을 가장 잘 재현하는 요인 적재량을 최대우도법으로 찾습니다. 그다음 varimax 회전으로 각 변수가 한 요인에만 크게 묶이도록 축을 돌려 해석을 쉽게 합니다.
+  strengths:
+  - 설문·심리검사처럼 '보이지 않는 개념'을 여러 문항으로 잰 데이터의 구조를 밝힙니다
+  - 공통성·고유분산으로 각 변수가 공통 요인으로 얼마나 설명되는지 알려 줍니다
+  - 적합도 검정과 KMO로 요인 수와 데이터 적합성을 점검할 수 있습니다
+  good_when:
+  - 여러 문항·지표가 몇 개의 개념을 잰다고 생각될 때 (성격·만족도 설문, 시험 과목 점수)
+  - 척도를 만들거나 문항을 정리할 때 (어느 문항이 어느 개념에 속하는지)
+  weaknesses:
+  - issue: 수치형 변수만 씁니다 (범주형은 자동으로 뺍니다)
+    fix: 순서가 있는 범주는 숫자(1~5 등)로 바꿔 넣으세요
+  - issue: 요인 수를 미리 정해야 하고, 요인의 이름은 사람이 적재량을 보고 붙여야 합니다
+    fix: 요인 수를 바꿔 가며 적합도 p-value와 해석 가능성을 비교하세요
+  - issue: 변수 수에 비해 요인이 너무 많으면 추정할 수 없습니다
+    fix: 요인 수를 줄이세요
+  tries:
+  - 요인 수를 하나씩 늘리며 적합도 검정 p-value가 0.05를 넘는 가장 작은 요인 수 찾기
+  - 같은 피처로 PCA를 실행해 스크리 그래프로 요인 수 가늠하기
+  params:
+    n_factors:
+      meaning: 찾을 공통 요인의 수
+      up: 상관을 더 잘 재현하지만 해석하기 어려운 작은 요인이 생깁니다
+      down: 간단하지만 서로 다른 개념이 한 요인에 섞일 수 있습니다
+    rotation:
+      meaning: 해석하기 쉽게 요인 축을 돌릴지
+      options:
+        varimax: 'varimax: 변수마다 한 요인에만 크게 묶이도록 돌림 (요인끼리는 서로 독립 유지, 권장)'
+        none: 'none: 회전 없음 — 첫 요인에 대부분의 변수가 몰려 보이기 쉽습니다'
