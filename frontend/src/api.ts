@@ -230,6 +230,13 @@ export interface ExperimentResult {
   selection?: { method: string; score_label: string; features: { name: string; score: number; rank: number; selected: boolean }[]; selected: string[] }
   top_anomalies?: { row: number; score: number; values: Record<string, string | number | boolean | null> }[]
   coef_nonzero?: { nonzero: number; total: number }
+  // 심화 진단 (켰을 때만): 순열 중요도, 상위 3개 변수의 부분의존도(+ICE), 데이터 크기별 학습 곡선
+  explain?: {
+    scoring: string
+    permutation: { feature: string; mean: number; std: number }[]
+    pdp: { feature: string; categorical: boolean; grid: (number | string)[]; label: string; average?: number[]; by_class?: Record<string, number[]>; ice?: number[][] }[]
+    learning_curve?: { sizes: number[]; train_mean: number[]; train_std: number[]; valid_mean: number[]; valid_std: number[] }
+  }
   versions?: Record<string, string>
   cv?: {
     folds: number
@@ -252,6 +259,7 @@ export interface Experiment {
   test_size: number
   seed: number
   cv_folds?: number | null
+  deep?: number | null
   status: 'success' | 'error'
   error: string | null
   result: ExperimentResult | null
@@ -354,6 +362,8 @@ export interface ExperimentSpec {
   test_size: number
   seed: number
   cv_folds: number
+  /** 심화 진단 (순열 중요도 · 부분의존도 · 데이터 크기별 학습 곡선) — 머신러닝만, 기본 끔 */
+  deep_diagnostics: boolean
 }
 
 export interface Prediction {
@@ -435,6 +445,8 @@ export const api = {
   pickFolder: (initial: string | null) =>
     request<{ path: string | null }>('/settings/pick-folder', { ...json({ initial }), method: 'POST' }),
   runProgress: () => request<RunProgress>('/run/progress'),
+  saveReport: (id: number, format: 'html' | 'pdf' | 'docx', charts: { title: string; note: string; section: string; png: string }[]) =>
+    request<{ path: string }>(`/experiments/${id}/report`, json({ format, charts })),
   saveOutput: (id: number) => request<{ path: string }>(`/experiments/${id}/output/save`, { method: 'POST' }),
   outputDataset: (id: number) => request<DatasetPayload>(`/experiments/${id}/output/dataset`, { method: 'POST' }),
   runR: (id: number) => request<RRun>(`/experiments/${id}/r`, { method: 'POST' }),

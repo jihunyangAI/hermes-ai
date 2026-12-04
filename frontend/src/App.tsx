@@ -33,6 +33,7 @@ export default function App() {
   const [testSize, setTestSize] = useState(0.2)
   const [seed, setSeed] = useState(42)
   const [cvFolds, setCvFolds] = useState(0)
+  const [deep, setDeep] = useState(false) // 심화 진단: 기본 끔 (실행 시간이 2~5배)
 
   const [partId, setPartId] = useState('machine_learning')
   const [algoId, setAlgoId] = useState('random_forest')
@@ -253,8 +254,9 @@ export default function App() {
       dataset_id: payload.profile.dataset.id, algorithm_id: algo.id, target: unsupervised ? reference : target, task: effectiveTask,
       features: groupMode || tsMode ? [] : features, group: groupMode || tsMode || svMode ? group : null, hyperparams: hp, test_size: testSize, seed,
       cv_folds: unsupervised || tsMode || svMode ? 0 : cvFolds,
+      deep_diagnostics: algo.template === 'ml' && deep,
     }
-  }, [payload, target, reference, algo, unsupervised, tsMode, svMode, effectiveTask, groupMode, features, group, hp, testSize, seed, cvFolds])
+  }, [payload, target, reference, algo, unsupervised, tsMode, svMode, effectiveTask, groupMode, features, group, hp, testSize, seed, cvFolds, deep])
   const chat = useChat(payload?.profile.dataset.id ?? null, experiment?.id ?? null, spec ?? {})
   const advice = useMemo(() => latestAdvice(chat.msgs), [chat.msgs])
   const specKey = spec ? JSON.stringify(spec) : ''
@@ -327,12 +329,14 @@ export default function App() {
     setTestSize(exp.test_size)
     setSeed(exp.seed)
     setCvFolds(exp.cv_folds ?? 0)
+    if (allAlgos.find((a) => a.id === exp.algorithm_id)?.template === 'ml') setDeep(!!exp.deep) // 예전 실험(NULL) = 심화 진단 없이 실행
     setExperiment(exp)
     setExpSpecKey(JSON.stringify({
       dataset_id: exp.dataset_id, algorithm_id: exp.algorithm_id, target: exp.target, task: exp.task,
       features: exp.task === 'test' || exp.task === 'forecast' ? [] : exp.features,
       group: exp.task === 'test' || exp.task === 'forecast' || exp.task === 'survival' ? exp.group_col : null,
       hyperparams: exp.hyperparams, test_size: exp.test_size, seed: exp.seed, cv_folds: exp.cv_folds ?? 0,
+      deep_diagnostics: !!exp.deep,
     }))
     setVizTab('model')
   }
@@ -423,11 +427,28 @@ export default function App() {
         task: al.input_mode === 'timeseries' ? 'forecast' : isSv ? 'survival' : isGroup ? 'test' : nextTask,
         features: isGroup ? [] : feats, group: isGroup || isSv ? a.group ?? null : null, hyperparams: nextHp,
         test_size: testSize, seed, cv_folds: isUnsup || isSv || al.input_mode === 'timeseries' ? 0 : a.cv_folds ?? 0,
+        deep_diagnostics: al.template === 'ml' && deep,
       })
     } else {
       notify(`시나리오 '${a.title}' 설정을 적용했습니다. ▶ 실행으로 결과를 확인하세요.`)
     }
     return true
+  }
+  const askChart = (msg: string) => {
+    setResTab('chat')
+    if (chat.busy) { notify('헤르메스가 답변 중입니다. 답변이 끝난 뒤 다시 눌러 주세요.'); return }
+    chat.send(msg)
+  }
+  /** 해설 문장의 '→ 그래프 보기': 모델 결과 탭으로 바꾸고 그 카드로 스크롤 */
+  const showChart = (name: string) => {
+    setVizTab('model')
+    setTimeout(() => {
+      const el = name.split('|').map((n) => document.querySelector<HTMLElement>(`.viz-panel .card[data-chart^="${n}"]`)).find(Boolean)
+      if (!el) { notify('이 실험에는 해당 그래프가 없습니다.'); return }
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      el.classList.add('flash')
+      setTimeout(() => el.classList.remove('flash'), 1600)
+    }, 120)
   }
   const askReferences = () => {
     setResTab('chat')
@@ -495,7 +516,7 @@ export default function App() {
           unsupTask={unsupervised ? effectiveTask : null} reference={reference}
           onReference={(r) => { setReference(r); if (r) setFeatures((fs) => fs.filter((f) => f !== r)) }}
           features={features} onFeatures={setFeatures}
-          testSize={testSize} onTestSize={setTestSize} seed={seed} onSeed={setSeed} cvFolds={cvFolds} onCvFolds={setCvFolds} groupLevels={algo?.group_levels ?? [2, 2]}
+          testSize={testSize} onTestSize={setTestSize} seed={seed} onSeed={setSeed} cvFolds={cvFolds} onCvFolds={setCvFolds} deep={deep} onDeep={setDeep} deepAvailable={algo?.template === 'ml'} groupLevels={algo?.group_levels ?? [2, 2]}
           goalChat={
             <ChatPanel compact chat={chat} datasetReady={!!payload} algoName={algoName} onApply={applyAction}
               onScenario={applyScenario} running={running} />
@@ -508,13 +529,13 @@ export default function App() {
         />
         <VizPanel
           payload={payload} target={unsupervised ? reference : target} task={effectiveTask} experiment={experiment} history={history} algoName={algoName}
-          tab={vizTab} onTab={setVizTab} onPick={pickExperiment}
+          tab={vizTab} onTab={setVizTab} onPick={pickExperiment} onAsk={askChart} onNotify={notify}
         />
         <ResultPanel
           experiment={experiment} stale={stale} preview={preview} previewError={previewError} warnings={warnings}
           algo={algo} running={running} tab={resTab} onTab={setResTab}
           datasetId={payload?.profile.dataset.id ?? null} chat={chat} algoName={algoName}
-          onApply={applyAction} onScenario={applyScenario} onAskReferences={askReferences}
+          onApply={applyAction} onScenario={applyScenario} onAskReferences={askReferences} onShowChart={showChart}
           onRRun={onRRun} onNotify={notify} tuning={tuning} onDataset={applyDataset} onSelectFeatures={applySelection}
         />
       </main>

@@ -182,7 +182,7 @@ export function PerClassCard({ exp }: { exp: Experiment; section: Section }) {
     hovertemplate: `%{x} · ${name} %{y:.1%}<br>실제 %{customdata}행<extra></extra>`,
   })
   return (
-    <ChartCard name="클래스별_성능" title="어느 클래스를 특히 못 맞히나 (클래스별 정밀도·재현율)"
+    <ChartCard ask={false} name="클래스별_성능" title="어느 클래스를 특히 못 맞히나 (클래스별 정밀도·재현율)"
       badges={[{ label: '가장 약한 클래스', value: `${L[worst]} · F1 ${fmt(rows[worst].f1, 2)}`, tone: rows[worst].f1 >= 0.8 ? 'good' : rows[worst].f1 >= 0.6 ? 'warn' : 'bad' }]}
       help="클래스마다 정밀도(그 클래스라고 한 것 중 맞은 비율), 재현율(실제 그 클래스 중 찾아낸 비율), F1(둘의 조화평균)입니다. 전체 정확도가 높아도 행이 적은 클래스는 자주 놓칠 수 있습니다 — 그런 클래스는 데이터를 더 모으거나 클래스 가중치를 주는 방법을 고려하세요.">
       <Plot height={290} data={[bar('precision', '정밀도', C.model), bar('recall', '재현율', C.actual), bar('f1', 'F1', C.good)]}

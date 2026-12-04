@@ -17,6 +17,8 @@ dependencies = [
   "xgboost>=2.1",
   "matplotlib>=3.9",
   "lightgbm>=4.5",
+  "python-docx>=1.2.0",
+  "fpdf2>=2.9.0",
 ]
 
 [dependency-groups]

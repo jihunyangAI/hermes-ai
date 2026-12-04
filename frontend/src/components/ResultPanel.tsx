@@ -26,6 +26,7 @@ interface Props {
   onApply: (a: ChatAction) => void
   onScenario: (a: ChatAction, run: boolean) => boolean
   onAskReferences: () => void
+  onShowChart: (name: string) => void // 해설 문장 → 근거 그래프
   onRRun: (expId: number, r: RRun) => void
   onNotify: (msg: string) => void
   tuning: boolean
@@ -83,7 +84,7 @@ export function ResultPanel(p: Props) {
           pyOnly ? <div className="empty"><p className="muted">{p.algo?.name}은(는) Python 전용 모델이라 R과 비교할 수 없습니다. R과 비교하려면 다층 퍼셉트론(MLP)을 쓰세요.</p></div>
             : <RCompareView exp={exp} stale={p.stale} running={rRunning === exp?.id} busy={rRunning !== null} onRun={runR} />
         )}
-        {!p.running && p.tab === 'hermes' && <HermesView exp={exp} />}
+        {!p.running && p.tab === 'hermes' && <HermesView exp={exp} onShowChart={p.onShowChart} />}
         {!p.running && p.tab === 'refs' && <RefsView algo={p.algo} onAsk={p.onAskReferences} canAsk={!!p.datasetId} />}
         {!p.running && p.tab === 'log' && <pre className="log">{exp ? exp.log || '(출력 없음)' : '실행하면 표준 출력과 오류가 여기에 표시됩니다.'}</pre>}
       </div>
@@ -485,11 +486,32 @@ function CodeView({ lang, code, expId, error, isPreview, onNotify }: { lang: 'py
   )
 }
 
-function HermesView({ exp }: { exp: Experiment | null }) {
+// 해설 문장에 나온 말로 근거 그래프를 찾는다 (첫 번째로 맞는 것 하나)
+// 이름이 여럿이면 앞에서부터 있는 카드를 쓴다 (이진/다중 분류, 회귀/시계열에서 카드 이름이 다름)
+const CHART_HINTS: [RegExp, string][] = [
+  [/임계값|기준 확률/, '임계값_탐색'], [/보정|확률을 믿/, '확률_보정'], [/PR-?AUC|정밀도|재현율/, 'PR_곡선|클래스별_성능'],
+  [/AUC|ROC/, 'ROC_곡선|클래스별_ROC'], [/혼동|헷갈|오분류/, '혼동행렬'], [/잔차|오차가 (?:한쪽|커)/, '잔차_플롯|잔차_ACF'],
+  [/R²|RMSE|MAE|예측이 실제/, '실제_vs_예측'], [/순열 중요도/, '순열_중요도'], [/중요도|중요한 변수|영향이 큰/, '변수_중요도'],
+  [/부분의존|PDP/, '부분의존도'], [/데이터를 (?:더|늘)/, '데이터크기_학습곡선'], [/폴드|교차검증/, '교차검증_폴드'],
+  [/계수|신뢰구간/, '계수_신뢰구간'], [/실루엣/, '실루엣_그림'], [/생존|위험비|로그순위/, '생존곡선'], [/계절|추세/, '시계열_분해'],
+]
+const chartFor = (t: string) => CHART_HINTS.find(([re]) => re.test(t))?.[1]
+
+function HermesView({ exp, onShowChart }: { exp: Experiment | null; onShowChart: (name: string) => void }) {
   if (!exp) return <div className="empty">실행 후 헤르메스가 결과를 해석하고 다음 실험을 제안합니다.</div>
   const h = exp.hermes
   if (!h.headline) return <LegacyHermes exp={exp} />
   const li = (t: string, i: number) => <li key={i} dangerouslySetInnerHTML={{ __html: md(t) }} />
+  // 결과 해석 문장에만 근거 그래프 링크 (알고리즘 설명·제안 문장에는 달지 않음)
+  const liChart = (t: string, i: number) => {
+    const c = chartFor(t)
+    return (
+      <li key={i}>
+        <span dangerouslySetInnerHTML={{ __html: md(t) }} />
+        {c && <button className="link-btn chart-link" onClick={() => onShowChart(c)}>→ 그래프 보기</button>}
+      </li>
+    )
+  }
   return (
     <div className="hermes-view hx">
       <div className="hx-head">
@@ -506,7 +528,7 @@ function HermesView({ exp }: { exp: Experiment | null }) {
 
       <section className="hx-card">
         <h4>📊 결과 해석</h4>
-        <ul>{(h.results ?? []).map(li)}</ul>
+        <ul>{(h.results ?? []).map(liChart)}</ul>
       </section>
 
       {!!h.hyperparams?.length && (

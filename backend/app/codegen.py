@@ -70,6 +70,7 @@ class Spec:
     warnings: list[str] = field(default_factory=list)
     cv_folds: int = 0  # 0 = 교차검증 안 함
     num_features: list[str] | None = None  # 비지도학습: 수치형으로 다룰 피처 (Python·R이 같은 열을 같은 방식으로 처리하도록 엔진이 정함)
+    deep: bool = False  # 심화 진단 (순열 중요도 · 부분의존도 · 데이터 크기별 학습 곡선) — 머신러닝 템플릿만, 기본 끔 (위치 인자 순서를 바꾸지 않도록 맨 끝)
 
 
 def build_spec(payload: dict) -> Spec:
@@ -177,7 +178,8 @@ def build_spec(payload: dict) -> Spec:
         if cv_folds:
             warnings.append("특성 선택은 교차검증 없이 학습/테스트 한 번으로 '전체 피처 vs 고른 피처'를 비교합니다 (교차검증 설정은 쓰지 않음).")
         cv_folds = 0  # 특성 선택은 학습/테스트 한 번으로 '전체 피처 vs 고른 피처'를 비교 (교차검증 없음)
-    return Spec(ds, algo, task, target, features, group, hp, test_size, seed, warnings, cv_folds)
+    deep = bool(payload.get("deep_diagnostics")) and algo["template"] == "ml"
+    return Spec(ds, algo, task, target, features, group, hp, test_size, seed, warnings, cv_folds, deep=deep)
 
 
 def _check_select(algo: dict, df: pd.DataFrame, task: str, target: str, features: list[str], hp: dict, test_size: float,
@@ -595,6 +597,7 @@ def generate(spec: Spec, exp_no: int) -> dict[str, str]:
         "test_size": spec.test_size,
         "seed": spec.seed,
         "cv_folds": spec.cv_folds,
+        "deep": spec.deep,
         "scaled": spec.algo["id"] in SCALED,
         "permutation": spec.algo["id"] in PERMUTATION,
         "coef": spec.algo["id"] in COEF,

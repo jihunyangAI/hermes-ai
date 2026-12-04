@@ -244,6 +244,80 @@ def fit_fold(X_tr, y_tr):
     return clone(model).fit(X_tr, y_tr)  # 같은 전처리 + 같은 하이퍼파라미터로 새로 학습
 {% endif %}
 {% include "python/_cv.j2" %}
+{% if deep %}
+
+# 7-2. 심화 진단 (헤르메스에서 '심화 진단'을 켰을 때만 생성되는 부분)
+print("[진행 {{ 88 if cv_folds else 80 }}%] 심화 진단: 순열 중요도 · 부분의존도 · 데이터 크기별 학습 곡선", flush=True)
+from sklearn.base import clone
+from sklearn.inspection import partial_dependence, permutation_importance
+from sklearn.model_selection import learning_curve
+
+N_JOBS = {{ 1 if algo.id == 'torch_mlp' else -1 }}
+SCORING = {{ ("accuracy" if is_clf else "r2")|py }}
+explain = {"scoring": SCORING}
+# (1) 순열 중요도: 테스트 데이터에서 변수 하나를 섞었을 때 점수가 얼마나 떨어지는지 (원래 열 단위, 5번 반복)
+{% if permutation %}
+perm = pi  # 위에서 이미 계산함
+{% else %}
+perm = permutation_importance(model, X_test, y_test, n_repeats=5, random_state=SEED, n_jobs=N_JOBS, scoring=SCORING)
+{% endif %}
+order = np.argsort(-perm.importances_mean)[:15]
+explain["permutation"] = [{"feature": FEATURES[i], "mean": float(perm.importances_mean[i]), "std": float(perm.importances_std[i])} for i in order]
+print("[순열 중요도 상위]", ", ".join(f"{FEATURES[i]}={perm.importances_mean[i]:.4f}" for i in order[:5]))
+
+# (2) 부분의존도(PDP) + ICE: 상위 3개 변수 값을 바꿔 가며 예측이 평균적으로(굵은 선)·행마다(가는 선) 어떻게 변하나
+pd_rows = X_test.sample(min(300, len(X_test)), random_state=SEED)
+explain["pdp"] = []
+for i in order[:3]:
+    col = FEATURES[i]
+    is_cat = col in cat_cols
+    vals = pd_rows[col].dropna()
+    if vals.nunique() < 2:
+        continue
+    # 격자는 빈 값을 뺀 실제 값으로 (빈 값이 섞이면 sklearn이 격자를 NaN으로 만듦). 범주는 빈도 상위 30개까지
+    grid = (np.array(vals.astype(str).value_counts().index[:30].sort_values(), dtype=object) if is_cat
+            else np.unique(np.quantile(vals.astype(float), np.linspace(0.05, 0.95, 20))))
+    rows_i = pd_rows.assign(**{col: pd_rows[col].astype(str).where(pd_rows[col].notna(), vals.astype(str).mode()[0]) if is_cat
+                                     else pd_rows[col].fillna(vals.median())})  # 이 열만 채움 (어차피 격자 값으로 덮어씀)
+    try:
+        res = partial_dependence(model, rows_i, [col], kind="both" if not is_cat else "average",
+                                 custom_values={col: grid}, categorical_features=[col] if is_cat else None)
+    except Exception as e:  # noqa: BLE001 -- 값이 하나뿐인 열 등
+        print(f"  {col}: 부분의존도 생략 ({e})")
+        continue
+    grid = res["grid_values"][0]
+    avg = np.asarray(res["average"])  # (출력 수, 격자)
+    entry = {"feature": col, "categorical": bool(is_cat), "grid": [str(g) if is_cat else float(g) for g in grid]}
+{% if is_clf %}
+    if len(classes) == 2:
+        entry["average"] = avg[-1].tolist()  # 양성 확률
+        entry["label"] = f"'{classes[1]}' 확률"
+    else:
+        labels = [classes[int(c)] for c in model.classes_]  # 학습에 없던 클래스가 있어도 열과 이름을 맞춤
+        entry["by_class"] = {labels[k]: avg[k].tolist() for k in range(avg.shape[0])}
+        entry["label"] = "클래스별 확률"
+{% else %}
+    entry["average"] = avg[0].tolist()
+    entry["label"] = f"예측 {TARGET}"
+{% endif %}
+    if "individual" in res and "average" in entry:
+        ice = np.asarray(res["individual"])[-1]  # (행, 격자)
+        entry["ice"] = ice[: min(40, len(ice))].round(5).tolist()  # 행 40개만
+    explain["pdp"].append(entry)
+
+# (3) 데이터 크기별 학습 곡선: 학습 데이터를 10% ~ 100%로 늘려 가며 3겹 교차검증 — 데이터를 더 모으면 나아질까
+try:
+    sizes, tr_sc, va_sc = learning_curve(clone(model), X_train, y_train, train_sizes=[0.1, 0.25, 0.5, 0.75, 1.0], cv=3,
+                                         scoring=SCORING, n_jobs=N_JOBS, shuffle=True, random_state=SEED, error_score=np.nan)
+    ok = ~np.isnan(va_sc).all(1) & ~np.isnan(tr_sc).all(1)  # 모든 조각이 실패한 크기는 뺀다 (작은 표본에서 클래스가 빠진 경우 등)
+    sizes, tr_sc, va_sc = sizes[ok], tr_sc[ok], va_sc[ok]
+    if len(sizes) >= 2:
+        explain["learning_curve"] = {"sizes": sizes.tolist(), "train_mean": np.nanmean(tr_sc, 1).tolist(), "train_std": np.nanstd(tr_sc, 1).tolist(),
+                                     "valid_mean": np.nanmean(va_sc, 1).tolist(), "valid_std": np.nanstd(va_sc, 1).tolist()}
+    print("[학습 곡선] 검증 점수:", ", ".join(f"{n}행={v:.4f}" for n, v in zip(sizes, np.nanmean(va_sc, 1))))
+except Exception as e:  # noqa: BLE001 -- 작은 데이터에서 일부 크기가 클래스 하나뿐인 경우 등
+    print(f"[학습 곡선] 생략: {e}")
+{% endif %}
 
 # 8. 시각화 -- 헤르메스 밖에서 직접 실행할 때 그림을 띄웁니다.
 if not os.environ.get("HERMES_RESULT"):
@@ -333,6 +407,9 @@ xs = X_test.iloc[idx]
 result["plots"]["residual_by_feature"] = [
     {"feature": c, "x": [None if v != v else round(float(v), 6) for v in xs[c].to_numpy(dtype=float)]} for c in top_num
 ]
+{% endif %}
+{% if deep %}
+result["explain"] = explain
 {% endif %}
 {% if algo.id in ("mlp", "torch_mlp") %}
 result["plots"]["loss_curve"] = {

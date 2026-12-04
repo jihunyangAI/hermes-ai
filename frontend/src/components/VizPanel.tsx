@@ -2,6 +2,7 @@ import type { DatasetPayload, Experiment, ExperimentSummary, Task } from '../api
 import { CompareViz } from './viz/CompareViz'
 import { DataViz } from './viz/DataViz'
 import { ModelViz } from './viz/ModelViz'
+import { AskCtx } from './viz/common'
 
 // 시각화 패널: 탭만 고르고, 그래프는 viz/ 아래 파일들이 그린다
 
@@ -17,6 +18,8 @@ interface Props {
   tab: Tab
   onTab: (t: Tab) => void
   onPick: (id: number) => void
+  onAsk: (msg: string) => void // 카드의 '헤르메스에게 묻기'
+  onNotify: (msg: string) => void
 }
 
 export function VizPanel(p: Props) {
@@ -33,7 +36,7 @@ export function VizPanel(p: Props) {
       </header>
       <div className="viz-body">
         {p.tab === 'data' && <DataViz payload={p.payload} target={p.target} />}
-        {p.tab === 'model' && p.experiment && <ModelViz exp={p.experiment} />}
+        {p.tab === 'model' && p.experiment && <AskCtx.Provider value={p.onAsk}><ModelViz exp={p.experiment} onNotify={p.onNotify} /></AskCtx.Provider>}
         {p.tab === 'compare' && <CompareViz history={p.history} target={p.target} task={p.task} algoName={p.algoName} onPick={p.onPick} current={p.experiment?.id} />}
       </div>
     </section>

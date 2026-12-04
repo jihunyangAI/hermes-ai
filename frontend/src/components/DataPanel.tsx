@@ -26,6 +26,9 @@ interface Props {
   onSeed: (v: number) => void
   cvFolds: number
   onCvFolds: (v: number) => void
+  deep: boolean
+  onDeep: (v: boolean) => void
+  deepAvailable: boolean
   groupLevels: [number, number]
   unsupTask: Task | null // 비지도학습(군집·이상치)이면 그 과제, 아니면 null
   reference: string
@@ -269,7 +272,7 @@ export function DataPanel(p: Props) {
 
           {!p.groupMode && !unsup && !p.tsMode && !p.svMode && (
             <details className="field split">
-              <summary>전처리 · 분할 설정 <span className="muted">— 테스트 {Math.round(p.testSize * 100)}% · {p.cvFolds ? `${p.cvFolds}겹 교차검증` : '교차검증 끔'}</span></summary>
+              <summary>전처리 · 분할 설정 <span className="muted">— 테스트 {Math.round(p.testSize * 100)}% · {p.cvFolds ? `${p.cvFolds}겹 교차검증` : '교차검증 끔'}{p.deepAvailable && p.deep ? ' · 심화 진단' : ''}</span></summary>
               <label>
                 테스트 비율 <b>{Math.round(p.testSize * 100)}%</b>
                 <input type="range" min={0.1} max={0.5} step={0.05} value={p.testSize} onChange={(e) => p.onTestSize(+e.target.value)} />
@@ -292,6 +295,15 @@ export function DataPanel(p: Props) {
                   데이터를 {p.cvFolds}조각으로 나눠 한 조각씩 돌아가며 검증합니다. 점수의 평균 ± 표준편차로 성능이 분할 운에 얼마나 흔들리는지 봅니다.
                   모델을 {p.cvFolds}번 더 학습하므로 실행 시간이 늘어납니다.
                 </p>
+              )}
+              {p.deepAvailable && (
+                <>
+                  <label className="check">
+                    <input type="checkbox" checked={p.deep} onChange={(e) => p.onDeep(e.target.checked)} />
+                    심화 진단 <span className="muted">— 순열 중요도 · 부분의존도 · 데이터 크기별 학습 곡선</span>
+                  </label>
+                  {p.deep && <p className="muted">모델을 여러 번 더 학습·예측하므로 실행 시간이 2~5배 늘어납니다. 결과는 시각화의 '모델 결과' 탭 '무엇이 영향을 주나'에 나옵니다.</p>}
+                </>
               )}
               <p className="muted">결측치: 수치형은 중앙값, 범주형은 최빈값으로 대체 (머신러닝) / 해당 행 제외 (통계 모델). 범주형은 원-핫(더미) 인코딩.</p>
             </details>

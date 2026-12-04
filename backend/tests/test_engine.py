@@ -1885,3 +1885,93 @@ def test_diagnostic_plots_forecast_survival_cluster():
     sil = r["plots"]["silhouette"]
     assert len(sil["groups"]) == r["metrics"]["n_clusters"] and abs(sil["mean"] - r["metrics"]["silhouette"]) < 1e-6
     assert all(g["values"] == sorted(g["values"], reverse=True) for g in sil["groups"])
+
+
+# ---------------------------------------------------------------- 4단계 심화 진단 (기본 끔)
+@pytest.mark.parametrize("example,algo,target,features", [
+    ("titanic", "random_forest", "survived", TITANIC),
+    ("iris", "knn", "species", IRIS),
+    ("mtcars", "linear_model", "mpg", ["wt", "hp", "cyl"]),
+])
+def test_deep_diagnostics(example, algo, target, features):
+    ds = _load(example)
+    body = {"dataset_id": ds, "algorithm_id": algo, "target": target, "features": features, "hyperparams": FAST if algo == "random_forest" else {}}
+    plain = client.post("/api/experiments", json=body).json()
+    assert plain["status"] == "success" and "explain" not in plain["result"] and not plain["deep"]
+    assert "심화 진단" not in plain["code_python"]
+    exp = client.post("/api/experiments", json={**body, "deep_diagnostics": True}).json()
+    assert exp["status"] == "success", exp.get("error", "") + exp.get("log", "")[-2000:]
+    ex = exp["result"]["explain"]
+    assert exp["deep"] == 1 and exp["result"]["metrics"] == plain["result"]["metrics"]  # 진단을 켜도 점수는 같다
+    assert {p["feature"] for p in ex["permutation"]} == set(features) and ex["pdp"]
+    for d in ex["pdp"]:  # 빈 값이 있는 열(titanic age)도 격자가 실제 값이어야 한다
+        assert len(d["grid"]) >= 2 and all(g is not None for g in d["grid"])
+        assert len(d.get("average") or []) == len(d["grid"]) or d.get("by_class")
+        if d.get("average") and not d["categorical"]:
+            assert max(d["average"]) - min(d["average"]) > 0 or example != "titanic"
+    if example == "titanic":
+        assert len(ex["pdp"]) == 3
+    lc = ex["learning_curve"]
+    assert 2 <= len(lc["sizes"]) == len(lc["valid_mean"]) <= 5 and None not in lc["valid_mean"] and lc["sizes"] == sorted(lc["sizes"])
+
+
+def test_deep_diagnostics_ignored_outside_ml():
+    ds = _load("mtcars")
+    exp = client.post("/api/experiments", json={"dataset_id": ds, "algorithm_id": "ols", "target": "mpg", "features": ["wt", "hp"],
+                                                "hyperparams": {}, "deep_diagnostics": True}).json()
+    assert exp["status"] == "success" and not exp["deep"] and "explain" not in exp["result"]
+
+
+# ---------------------------------------------------------------- 5단계 리포트 내보내기 (HTML / PDF / DOCX)
+def test_report_export(tmp_path, monkeypatch):
+    import base64
+    import io
+
+    from PIL import Image
+
+    from app import settings as app_settings
+    monkeypatch.setattr(app_settings, "source_root", lambda: tmp_path)
+    ds = _load("titanic")
+    exp = client.post("/api/experiments", json={"dataset_id": ds, "algorithm_id": "random_forest", "target": "survived",
+                                                "features": TITANIC, "hyperparams": FAST}).json()
+    buf = io.BytesIO()
+    Image.new("RGB", (400, 200), "white").save(buf, format="PNG")
+    png = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+    charts = [{"title": "혼동행렬", "note": "메모", "section": "한눈에 보기", "png": png}] * 2
+    for fmt, magic in (("html", b"<!DOCTYPE html>"), ("pdf", b"%PDF"), ("docx", b"PK")):
+        res = client.post(f"/api/experiments/{exp['id']}/report", json={"format": fmt, "charts": charts})
+        assert res.status_code == 200, res.text
+        path = Path(res.json()["path"])
+        assert path.parent == tmp_path / "reports" and path.suffix == f".{fmt}"
+        assert path.read_bytes().startswith(magic)
+    bad = client.post(f"/api/experiments/{exp['id']}/report", json={"format": "exe", "charts": []})
+    assert bad.status_code == 400
+    bad = client.post(f"/api/experiments/{exp['id']}/report", json={"format": "html", "charts": [{"title": "x", "png": "bm90IHBuZw=="}]})
+    assert bad.status_code == 400
+
+
+def test_report_edge_cases():
+    import base64
+    import io
+
+    from PIL import Image
+
+    from app import report
+    buf = io.BytesIO()
+    Image.new("RGB", (300, 900), "white").save(buf, format="PNG")  # 세로로 긴 그림
+    png = base64.b64encode(buf.getvalue()).decode()
+    exp = {"id": 1, "algorithm_id": "random_forest", "task": "regression", "target": "y\x0b값", "features": ["a<script>"],
+           "hyperparams": {}, "status": "failed", "error": "\x1b[31m실패\x1b[0m", "created_at": "2026-12-05T01:00:00",
+           "result": {"metrics": {"r2": -0.5}}, "hermes": {"headline": "**R² −0.5** 🎯", "badges": [{"label": "x", "value": "1", "tone": "good' onclick='x"}],
+                                                           "results": ["eps ≈ 0.4", "`a**b` **c**"], "tries": ["[🎯 자동 탐색]"]}}
+    rep = report.build(exp, "데이터", [{"title": "<b>제목</b>", "note": "n\x00", "png": png}])
+    html = report.render(rep, "html").decode()
+    assert "<script>" not in html and "&lt;b&gt;제목" in html and "onclick='x" not in html and "2026-12-05 01:00" in html
+    assert report.render(rep, "docx").startswith(b"PK")  # 제어 문자가 있어도 워드가 깨지지 않음
+    assert report.render(rep, "pdf").startswith(b"%PDF")
+    assert report._pdf_text("R² −0.5 ≈ 🎯끝") == "R² -0.5 ~ 끝"
+    broken = base64.b64encode(buf.getvalue()[:60]).decode()  # PNG 서명만 맞고 깨진 그림
+    with pytest.raises(report.ReportError):
+        report.build(exp, "d", [{"title": "t", "png": broken}])
+    with pytest.raises(report.ReportError):
+        report.build(exp, "d", [{"title": "t", "png": png}] * (report.MAX_CHARTS + 1))

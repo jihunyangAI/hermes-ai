@@ -15,7 +15,7 @@ from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import assistant, codegen, components, console, datasets, explore, hermes, modelio, providers, rcompare, runner, settings, sources, store
+from . import assistant, codegen, components, console, datasets, explore, hermes, modelio, providers, rcompare, report, runner, settings, sources, store
 from .config import EXPERIMENTS_DIR, FRONTEND_DIST, MAX_UPLOAD_MB
 from .registry import SpecError, get_algorithm, load_registry
 
@@ -201,7 +201,7 @@ def _run_and_store(spec: codegen.Spec, tuning: dict | None = None) -> dict:
     exp_id = store.insert_experiment(
         dataset_id=spec.dataset["id"], algorithm_id=spec.algo["id"], part=spec.algo["part"], task=spec.task,
         target=spec.target, features=spec.features, group_col=spec.group, hyperparams=spec.hyperparams,
-        test_size=spec.test_size, seed=spec.seed, cv_folds=spec.cv_folds, status="success" if run.ok else "error", error=run.error,
+        test_size=spec.test_size, seed=spec.seed, cv_folds=spec.cv_folds, deep=int(spec.deep), status="success" if run.ok else "error", error=run.error,
         result=run.result, code_python=code["python"], code_r=code["r"], hermes=commentary,
         log=run.stdout + ("\n--- stderr ---\n" + run.stderr if run.stderr.strip() else ""),
         runtime_sec=round(run.runtime_sec, 2), tuning=tuning,
@@ -404,6 +404,22 @@ def open_console(exp_id: int, lang: str):
     """실험 코드를 새 콘솔 창(Python 또는 R)에서 실행한다."""
     exp = get_experiment(exp_id)
     return console.launch(exp, _dataset_or_404(exp["dataset_id"]), lang)
+
+
+@app.post("/api/experiments/{exp_id}/report")
+def export_report(exp_id: int, payload: dict):
+    """그래프(화면에서 찍은 PNG) · 지표 · 헤르메스 해설을 HTML / PDF / DOCX 한 파일로 <소스 폴더>/reports 에 저장."""
+    exp = get_experiment(exp_id)
+    fmt = str(payload.get("format") or "html")
+    if fmt not in report.FORMATS:
+        raise HTTPException(400, "형식은 html, pdf, docx 중 하나여야 합니다.")
+    ds = store.get_dataset(exp["dataset_id"])
+    try:
+        rep = report.build(exp, sources.data_name(ds) if ds else exp["dataset_id"], payload.get("charts") or [])
+        data = report.render(rep, fmt)
+    except report.ReportError as e:
+        raise HTTPException(400, str(e)) from None
+    return {"path": str(report.save(exp_id, fmt, data))}
 
 
 @app.get("/api/experiments/{exp_id}/code/{lang}")

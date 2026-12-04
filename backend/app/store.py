@@ -42,7 +42,8 @@ CREATE TABLE IF NOT EXISTS experiments (
     created_at TEXT NOT NULL,
     r_run TEXT,                    -- JSON: R로 실행해 비교한 결과
     cv_folds INTEGER,              -- 교차검증 조각 수 (0/NULL = 안 함)
-    tuning TEXT                    -- JSON: 자동 탐색 결과 (탐색 후 실행한 실험만)
+    tuning TEXT,                   -- JSON: 자동 탐색 결과 (탐색 후 실행한 실험만)
+    deep INTEGER                   -- 심화 진단을 켰는지 (1/0)
 );
 CREATE TABLE IF NOT EXISTS chat_messages (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -79,7 +80,7 @@ def init_db() -> None:
     with connect() as con:
         con.executescript(SCHEMA)
         cols = {r[1] for r in con.execute("PRAGMA table_info(experiments)")}
-        for col, typ in (("r_run", "TEXT"), ("cv_folds", "INTEGER"), ("tuning", "TEXT")):  # 이전 버전 DB
+        for col, typ in (("r_run", "TEXT"), ("cv_folds", "INTEGER"), ("tuning", "TEXT"), ("deep", "INTEGER")):  # 이전 버전 DB
             if col not in cols:
                 con.execute(f"ALTER TABLE experiments ADD COLUMN {col} {typ}")
         chat_cols = {r[1] for r in con.execute("PRAGMA table_info(chat_messages)")}

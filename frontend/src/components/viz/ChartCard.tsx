@@ -1,7 +1,8 @@
 import Plotly from 'plotly.js-dist-min'
-import { useEffect, useRef, useState } from 'react'
+import { useContext, useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { PlotExpanded } from '../../Plot'
+import { AskCtx } from './common'
 
 // 모든 그래프 카드의 공통 틀: 질문형 제목 · 요약 배지 · 도구(크게 보기, PNG, 데이터 CSV) · 접히는 "읽는 법"
 
@@ -24,6 +25,8 @@ interface Props {
   help?: ReactNode
   /** PNG·CSV 버튼을 보일지 (Plotly 그래프가 없는 카드는 false) */
   exportable?: boolean
+  /** '헤르메스에게 묻기' 버튼 (배지에 범주 이름이 들어가는 카드는 false) */
+  ask?: boolean
   /** CSV 파일 이름 (확장자 없이) */
   name?: string
   children: ReactNode
@@ -32,6 +35,7 @@ interface Props {
 export function ChartCard(p: Props) {
   const ref = useRef<HTMLDivElement>(null)
   const [big, setBig] = useState(false)
+  const askFn = useContext(AskCtx)
 
   useEffect(() => {
     if (!big) return
@@ -61,6 +65,13 @@ export function ChartCard(p: Props) {
     setTimeout(() => URL.revokeObjectURL(a.href), 2000) // 다운로드가 시작된 뒤에 해제
   }
 
+  // 헤르메스에게는 그래프 이름과 배지(요약 수치)만 보낸다 — 제목에는 클래스 이름이 들어갈 수 있어 빼고, 원본 값·범주 이름은 보내지 않음
+  const ask = askFn && p.ask !== false && p.name ? () => {
+    const label = p.name!.replace(/_/g, ' ')
+    const stats = (p.badges ?? []).map((b) => `${b.label} ${b.value}`).join(', ')
+    askFn(`모델 결과의 '${label}' 그래프를 보고 있어.${stats ? ` 그래프 요약: ${stats}.` : ''} 이 그래프가 이 실험에 대해 무엇을 말해 주는지, 조심해서 읽을 점, 다음에 해 볼 것을 짧게 알려줘.`)
+  } : null
+
   const head = (inModal: boolean) => (
     <div className="card-head">
       <h3>{p.title}</h3>
@@ -69,6 +80,7 @@ export function ChartCard(p: Props) {
           <span key={b.label} className={`chip-badge ${b.tone ?? 'plain'}`}><small>{b.label}</small>{b.value}</span>
         ))}
         {p.tools}
+        {ask && !inModal && <button className="icon-mini ask" title="헤르메스에게 묻기 (그래프 요약 수치만 보냅니다)" onClick={ask} aria-label="헤르메스에게 묻기">💬</button>}
         {p.exportable !== false && (
           <>
             <button className="icon-mini" title="그래프 이미지(PNG) 저장" onClick={savePng} aria-label="PNG 저장">⤓</button>
@@ -83,7 +95,7 @@ export function ChartCard(p: Props) {
   )
 
   return (
-    <div className={`card${p.wide ? ' wide' : ''}`} ref={ref}>
+    <div className={`card${p.wide ? ' wide' : ''}`} ref={ref} data-chart={p.name}>
       {head(false)}
       {!big && p.children}
       {p.note && <p className="muted card-note">{p.note}</p>}

@@ -192,7 +192,7 @@ function ProfileCard({ exp }: { exp: Experiment; section: string }) {
   const pre = `${exp.id}:`
   const hi = hovered?.startsWith(pre) ? prof.groups.indexOf(hovered.slice(pre.length)) : -1
   return (
-    <ChartCard name={anomaly ? '이상치_특징' : '군집_특징'}
+    <ChartCard ask={false} name={anomaly ? '이상치_특징' : '군집_특징'}
       title={anomaly ? '이상치는 정상과 무엇이 다른가' : '군집마다 어떤 특징이 있나'}
       badges={hi >= 0 ? [{ label: '지도에서 가리킨 묶음', value: glabels[hi] }] : undefined}
       help="칸 = 그 묶음의 평균이 전체 평균보다 표준편차 몇 개만큼 높은지(파랑) 낮은지(빨강). |z| 1 이상이면 뚜렷한 특징입니다. 지도의 점 위에 마우스를 올리면 그 묶음의 열에 테두리가 생깁니다.">
@@ -315,7 +315,7 @@ export function unsupervisedCards(exp: Experiment): ReactElement[] {
       const smallest = Math.min(...prof.sizes)
       cards.push(
         <ChartCard key="sizes" section="summary" name="군집_크기" title="군집마다 몇 행이 들어갔나"
-          badges={[{ label: '가장 작은 군집', value: `${((smallest / total) * 100).toFixed(0)}%`, tone: smallest / total < 0.05 ? 'warn' : 'plain' }]}
+          badges={[{ label: '가장 작은 군집', value: smallest < 5 ? '5행 미만' : `${((smallest / total) * 100).toFixed(0)}%`, tone: smallest / total < 0.05 ? 'warn' : 'plain' }]}
           help="한 군집이 거의 전부를 차지하거나 아주 작은 군집(5% 미만)이 생기면 군집 수나 설정을 다시 보세요.">
           <Plot height={240} data={[{
             type: 'bar', name: '행 수', x: glabels, y: prof.sizes, marker: { color: prof.groups.map((g, i) => (g === '-1' ? C.muted : PALETTE[i % PALETTE.length])) },
@@ -388,7 +388,7 @@ export function unsupervisedCards(exp: Experiment): ReactElement[] {
     const mids = h.counts.map((_, i) => (h.edges[i] + h.edges[i + 1]) / 2)
     cards.push(
       <ChartCard key="score" section="diag" name="이상점수_분포" title="이상 점수가 어떻게 퍼져 있나"
-        badges={r.metrics.n_anomalies != null ? [{ label: '이상치', value: `${fmt(r.metrics.n_anomalies, 0)}행` }] : undefined}
+        badges={r.metrics.n_anomalies != null ? [{ label: '이상치', value: r.metrics.n_anomalies > 0 && r.metrics.n_anomalies < 5 ? '5행 미만' : `${fmt(r.metrics.n_anomalies, 0)}행` }] : undefined}
         help="빨간 점선 오른쪽(빨간 막대)이 이상치로 표시된 행입니다. 오른쪽 꼬리가 본체와 뚜렷이 떨어져 있으면 이상치가 잘 구분된 것입니다. 세로축은 로그 눈금입니다.">
         <Plot height={270} data={[{
           type: 'bar', name: '행 수', x: mids, y: h.counts, width: h.edges[1] - h.edges[0],

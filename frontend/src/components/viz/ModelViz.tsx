@@ -5,12 +5,14 @@ import { METRIC_LABEL, fmt } from '../../api'
 import { PALETTE, Plot } from '../../Plot'
 import { ChartCard, SECTION_LABEL } from './ChartCard'
 import type { Badge, Section } from './ChartCard'
-import { C, Empty, mean, normInv, sd } from './common'
+import { C, Empty, mean, normInv, pdpPick, sd } from './common'
 import { diagnosticCards } from './diagCards'
+import { explainCards } from './explainCards'
+import { ReportBar } from './ReportBar'
 import { forecastCards, reductionCards, selectionCards, survivalCards, unsupervisedCards } from './taskCards'
 
 // ---------------------------------------------------------------- 모델 결과 탭: 카드를 만들고 묶음(한눈에 / 진단 / 영향)으로 나눠 놓는다
-export function ModelViz({ exp }: { exp: Experiment }) {
+export function ModelViz({ exp, onNotify }: { exp: Experiment; onNotify: (m: string) => void }) {
   const r = exp.result
   if (exp.status !== 'success' || !r) return <Empty text="실행이 실패해 그릴 결과가 없습니다. 결과 패널의 로그를 확인하세요." />
   const pl = r.plots ?? {}
@@ -62,11 +64,12 @@ export function ModelViz({ exp }: { exp: Experiment }) {
       <ChartCard key="fi" section="explain" name="변수_중요도" title="어느 변수가 예측을 가장 좌우하나"
         note={r.feature_importance.length > 15 ? `상위 15개만 표시 (전체 ${r.feature_importance.length}개)` : undefined}
         help="모델이 학습 중에 각 변수를 얼마나 많이 썼는지(트리: 불순도 감소, 선형: |표준화 계수|)입니다. 값이 크다고 원인이라는 뜻은 아니며, 서로 상관이 높은 변수는 중요도를 나눠 가집니다.">
-        <Plot height={Math.max(200, 50 + fi.length * 22)} data={[{ type: 'bar', orientation: 'h', name: '중요도', y: fi.map((f) => f.feature), x: fi.map((f) => f.value), marker: { color: C.model }, hovertemplate: '%{y}: %{x:.4f}<extra></extra>' }]}
+        <Plot height={Math.max(200, 50 + fi.length * 22)} onPoint={r.explain?.pdp?.length ? (pt) => pdpPick.set(`${exp.id}:${String(pt.y)}`) : undefined} data={[{ type: 'bar', orientation: 'h', name: '중요도', y: fi.map((f) => f.feature), x: fi.map((f) => f.value), marker: { color: C.model }, hovertemplate: '%{y}: %{x:.4f}<extra></extra>' }]}
           layout={{ margin: { l: 120, r: 16, t: 10, b: 36 } }} />
       </ChartCard>,
     )
   }
+  cards.push(...explainCards(exp)) // 심화 진단 (켰을 때만)
   if (!r.survival && r.coefficients?.length && r.coefficients.every((c) => c.ci_low != null && c.ci_high != null)) {
     const cs = r.coefficients.filter((c) => c.term !== 'const').slice(0, 25).reverse()
     const nSig = cs.filter((c) => c.p_value != null && c.p_value < 0.05).length
@@ -101,7 +104,12 @@ export function ModelViz({ exp }: { exp: Experiment }) {
   cards.push(...unsupervisedCards(exp))
   if (r.task === 'reduction') cards.push(...reductionCards(exp))
 
-  return <Sections cards={cards} />
+  return (
+    <>
+      <ReportBar exp={exp} onNotify={onNotify} />
+      <Sections cards={cards} />
+    </>
+  )
 }
 
 /** 카드의 section 값으로 묶고, 묶음이 둘 이상이면 바로가기 칩을 단다 */

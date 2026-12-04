@@ -1,4 +1,5 @@
 // 시각화 공통: 색의 의미, 빈 상태, 날짜 표시, 작은 통계 도구
+import { createContext } from 'react'
 
 /** 색의 의미는 모든 그래프에서 같다: 파랑 = 모델·예측, 황동 = 실제값·기준, 빨강 = 오류·위험·기준선, 회색 = 무작위·유의하지 않음 */
 export const C = {
@@ -60,3 +61,8 @@ export function makeStore<T>(init: T) {
 }
 /** 군집 지도에서 마우스를 올린 묶음 (군집 번호 문자열 또는 '이상치'/'정상') */
 export const hoverGroup = makeStore<string | null>(null)
+/** 변수 중요도 막대를 클릭하면 부분의존도 카드가 그 변수로 바뀐다 ('실험 번호:변수') */
+export const pdpPick = makeStore<string | null>(null)
+
+/** 모델 결과 탭의 카드 '헤르메스에게 묻기' — 있으면 카드에 💬 버튼이 생긴다 */
+export const AskCtx = createContext<((msg: string) => void) | null>(null)

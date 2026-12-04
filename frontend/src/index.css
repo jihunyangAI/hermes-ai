@@ -777,3 +777,21 @@ input[type='range'], input[type='checkbox'], input[type='radio'] { accent-color:
 .tbl.at-risk { margin-top: 6px; font-size: var(--fs-xs); }
 .tbl.at-risk th, .tbl.at-risk td { text-align: right; font-variant-numeric: tabular-nums; }
 .tbl.at-risk th:first-child, .tbl.at-risk td:first-child { text-align: left; }
+/* 스크롤 대상용 감싸개: 넓은 카드면 감싸개가 한 줄을 차지 */
+.card-anchor { min-width: 0; display: flex; flex-direction: column; }
+.card-anchor > .card { flex: 1; }
+.card-anchor:has(> .card.wide) { grid-column: 1 / -1; }
+/* 5단계: 리포트 저장 · 헤르메스에게 묻기 · 해설 → 그래프 */
+.report-bar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; margin: 0 0 10px; }
+.report-bar > span { margin-right: auto; font-size: 12.5px; }
+.icon-mini.ask { font-size: 12px; }
+.chart-link { margin-left: 6px; font-size: 12px; white-space: nowrap; }
+.card.flash { animation: card-flash 1.6s ease-out; }
+@keyframes card-flash { 0%, 30% { box-shadow: 0 0 0 3px var(--signal); } 100% { box-shadow: 0 0 0 0 transparent; } }
+@media (prefers-reduced-motion: reduce) { .card.flash { animation: none; outline: 2px solid #3451d1; } }
+.report-bar .btn-soft, .link-btn { font: inherit; cursor: pointer; }
+.report-bar .btn-soft { font-size: var(--fs-sm); padding: 4px 12px; border-radius: 8px; border: 1px solid var(--signal-line); background: var(--signal-soft); color: var(--signal); }
+.report-bar .btn-soft:hover:not(:disabled) { background: var(--signal); color: #fff; border-color: var(--signal); }
+.report-bar .btn-soft:disabled { opacity: .55; cursor: default; }
+.link-btn { background: none; border: 0; padding: 0; color: var(--signal); }
+.link-btn:hover { color: var(--signal-hover); text-decoration: underline; }
