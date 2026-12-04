@@ -376,7 +376,9 @@ input[type='range'], input[type='checkbox'], input[type='radio'] { accent-color:
 .card-help > div, .card-help.open { margin-top: 4px; padding: 7px 10px; background: var(--surface-2); border-left: 3px solid var(--signal-line); border-radius: 4px; }
 
 /* 크게 보기 */
+.modal-back { overscroll-behavior: contain; }
 .chart-modal {
+  overscroll-behavior: contain;
   width: min(1280px, 94vw); max-height: 92vh; overflow: auto; background: var(--surface); border-radius: var(--r-lg);
   box-shadow: 0 20px 60px rgba(20, 26, 47, 0.3); padding: 14px 18px;
 }
@@ -737,3 +739,26 @@ input[type='range'], input[type='checkbox'], input[type='radio'] { accent-color:
 .selection .bar-cell span { display: block; height: 100%; background: var(--signal); }
 .selection .tbl { margin-top: 10px; }
 .selection .tbl.cmp td:nth-child(2), .selection .tbl.cmp th:nth-child(2) { text-align: left; }
+
+/* ================================================================ 데이터 탐색 */
+/* 모든 열 한눈에 보기: 작은 분포 그림 칸 */
+.col-strip { display: grid; grid-template-columns: repeat(auto-fill, minmax(128px, 1fr)); gap: 6px; }
+.col-tile {
+  display: flex; flex-direction: column; align-items: stretch; gap: 3px; padding: 6px 8px 7px; text-align: left; white-space: normal;
+  border: 1px solid var(--line); border-radius: var(--r-md); background: var(--surface); min-width: 0;
+}
+.col-tile:hover:not(:disabled) { border-color: var(--signal); background: var(--signal-soft); color: inherit; box-shadow: 0 1px 4px rgba(52, 81, 209, 0.15); }
+.col-tile.on, .col-tile.on:hover:not(:disabled) { border-color: var(--signal); background: var(--signal-soft); box-shadow: inset 0 0 0 1px var(--signal); }
+.col-tile.target { border-color: var(--brass); box-shadow: inset 0 -3px 0 var(--brass); }
+.col-tile.target.on { box-shadow: inset 0 0 0 1px var(--signal), inset 0 -3px 0 var(--brass); }
+.col-tile.dim { opacity: 0.55; }
+.ct-name { font-weight: 600; font-size: var(--fs-sm); color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ct-meta { display: flex; gap: 3px; flex-wrap: wrap; }
+.spark { width: 100%; height: 28px; display: block; }
+
+.tool-lbl { display: inline-flex; align-items: center; gap: 4px; font-size: var(--fs-xs); color: var(--muted); font-weight: 600; }
+.tool-lbl select { max-width: 130px; }
+.viz-split { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; align-items: start; }
+.bad-text { color: var(--bad); }
+.plot.clickable .nsewdrag, .plot.clickable .bars path { cursor: pointer; }
+.plot-cap { margin: 0 2px 2px; font-size: var(--fs-xs); }

@@ -159,9 +159,9 @@ function ConfusionCard({ exp }: { exp: Experiment; section: Section }) {
       help={<>대각선(파랑) = 맞힌 행, 그 밖(빨강) = 틀린 행입니다. <b>재현율</b> 보기는 실제 클래스(가로줄)마다 몇 %를 맞혔는지, <b>정밀도</b> 보기는 그 클래스로 예측한 것(세로줄) 중 몇 %가 맞았는지를 보여 줍니다.</>}>
       <Plot height={Math.max(260, 120 + labels.length * 44)} data={[
         { type: 'heatmap', name: '맞힘', z: diag, x: xs, y: ys, zmin: 0, zmax: max, colorscale: [[0, '#eef1fd'], [1, C.model]], showscale: false,
-          text: diag.map((r) => r.map((v) => (v == null ? '' : txt(v)))), texttemplate: '%{text}', hovertemplate: `%{y} / %{x}: ${hv}<extra></extra>`, xgap: 2, ygap: 2 },
+          text: diag.map((r) => r.map((v) => (v == null ? '' : txt(v)))), texttemplate: '%{text}', hovertemplate: `%{y} / %{x}: ${hv}<extra></extra>`, xgap: 2, ygap: 2, hoverongaps: false },
         { type: 'heatmap', name: '틀림', z: off, x: xs, y: ys, zmin: 0, zmax: max, colorscale: [[0, '#fdf0f1'], [1, C.bad]], showscale: false,
-          text: off.map((r) => r.map((v) => (v == null ? '' : txt(v)))), texttemplate: '%{text}', hovertemplate: `%{y} / %{x}: ${hv}<extra></extra>`, xgap: 2, ygap: 2 },
+          text: off.map((r) => r.map((v) => (v == null ? '' : txt(v)))), texttemplate: '%{text}', hovertemplate: `%{y} / %{x}: ${hv}<extra></extra>`, xgap: 2, ygap: 2, hoverongaps: false },
       ]} layout={{ yaxis: { autorange: 'reversed', type: 'category' }, xaxis: { type: 'category', side: 'top' }, margin: { l: 90, r: 10, t: 40, b: 20 } }} />
     </ChartCard>
   )

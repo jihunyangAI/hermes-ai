@@ -15,7 +15,7 @@ from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import assistant, codegen, components, console, datasets, hermes, modelio, providers, rcompare, runner, settings, sources, store
+from . import assistant, codegen, components, console, datasets, explore, hermes, modelio, providers, rcompare, runner, settings, sources, store
 from .config import EXPERIMENTS_DIR, FRONTEND_DIST, MAX_UPLOAD_MB
 from .registry import SpecError, get_algorithm, load_registry
 
@@ -129,6 +129,13 @@ async def upload_dataset(file: UploadFile = File(...)):
 @app.get("/api/datasets/{dataset_id}")
 def get_dataset(dataset_id: str):
     return _dataset_payload(_dataset_or_404(dataset_id))
+
+
+@app.get("/api/datasets/{dataset_id}/explore")
+def explore_dataset(dataset_id: str, kind: str, a: str | None = None, b: str | None = None, c: str | None = None):
+    """데이터 탐색 그래프용 집계: association(a=타겟) · relation(a=변수, b=타겟) · pair(a=x, b=y, c=색)
+    · trend(a=날짜, b=값) · matrix(a=타겟) · missing. 화면에만 쓰고 LLM에는 보내지 않는다."""
+    return explore.explore(_dataset_or_404(dataset_id), kind, a or None, b or None, c or None)  # SpecError → 400 (공통 처리기)
 
 
 # ------------------------------------------------------------------ 실험

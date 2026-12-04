@@ -1742,3 +1742,98 @@ def test_survival_edge_cases_match_r():
         bad = [x for x in cmp_["metrics"] + cmp_["coefficients"] if (x["python"] is None) != (x["r"] is None)
                or (x["python"] is not None and abs(x["r"] - x["python"]) > 1e-6 * max(1, abs(x["python"])))]
         assert not bad, (algo, feats, bad)
+
+
+# ---------------------------------------------------------------- 데이터 탐색 집계 (시각화 '데이터 탐색' 탭)
+def _explore(ds_id: str, **q):
+    r = client.get(f"/api/datasets/{ds_id}/explore", params=q)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_explore_profile_extras():
+    prof = client.post("/api/examples/titanic").json()["profile"]
+    cols = {c["name"]: c for c in prof["columns"]}
+    assert cols["fare"]["box"]["outliers"] > 0 and cols["fare"]["box"]["q1"] <= cols["fare"]["box"]["median"] <= cols["fare"]["box"]["q3"]
+    assert [v["value"] for v in cols["pclass"]["values"]] == [1, 2, 3]  # 값 종류가 적은 수치형은 값별 개수
+    assert "hist_log" not in cols["fare"] and "values" not in cols["fare"]  # 0이 있으면 로그 히스토그램 없음
+    pop = next(c for c in client.post("/api/examples/california_housing").json()["profile"]["columns"] if c["name"] == "Population")
+    assert pop["hist_log"]["edges"][0] > 0 and sum(pop["hist_log"]["counts"]) == 20640
+    sales = client.post("/api/examples/store_sales").json()["profile"]
+    assert any(c.get("date_like") for c in sales["columns"])
+
+
+def test_explore_association_and_relation():
+    ds = _load("titanic")
+    a = _explore(ds, kind="association", a="survived")
+    assert a["target_type"] == "categorical" and a["rows"][0]["feature"] == "sex" and a["rows"][0]["method"] == "V"
+    assert all(0 <= r["value"] <= 1 for r in a["rows"]) and all(r["mi"] is not None for r in a["rows"])
+    assert "survived" not in {r["feature"] for r in a["rows"]}
+    rel = _explore(ds, kind="relation", a="sex", b="survived")
+    assert rel["kind"] == "cat_by_class" and sum(map(sum, rel["counts"])) == 891
+    rel = _explore(ds, kind="relation", a="age", b="survived")
+    assert rel["kind"] == "num_by_class" and len(rel["groups"]) == 2
+    assert abs(sum(rel["groups"][0]["density"]) - 1) < 1e-3  # 클래스별 비율 합 = 1
+    rel = _explore(ds, kind="relation", a="age", b="fare")
+    assert rel["kind"] == "num_num" and rel["trend"] and len(rel["points"]["x"]) == rel["n"] <= 2000
+    rel = _explore(ds, kind="relation", a="embarked", b="fare")
+    assert rel["kind"] == "target_by_cat" and all(g["box"]["n"] > 0 for g in rel["groups"])
+    assert client.get(f"/api/datasets/{ds}/explore", params={"kind": "relation", "a": "nope", "b": "survived"}).status_code == 400
+
+
+def test_explore_pair_matrix_missing_trend():
+    ds = _load("california_housing")
+    p = _explore(ds, kind="pair", a="MedInc", b="median_house_value", c="HouseAge")
+    assert p["sampled"] and len(p["points"]["x"]) == 2000 and p["color"]["type"] == "numeric" and p["pearson"] > 0.6
+    m = _explore(ds, kind="matrix", a="median_house_value")
+    k = len(m["columns"])
+    assert m["columns"][0] == "median_house_value" and sorted(m["cluster_order"]) == list(range(k))
+    assert all(m["matrix"][i][i] == 1 for i in range(k)) and m["matrix"][0][1] == m["matrix"][1][0]
+    assert _explore(ds, kind="missing")["columns"] == []
+    t = _load("titanic")
+    mp = _explore(t, kind="missing")
+    assert mp["columns"] == ["age", "embarked"] and sum(x["count"] for x in mp["patterns"]) == 891 and mp["complete_rows"] == 712
+    mx = _explore(t, kind="matrix", a="survived")
+    assert set(mx["methods"][0][1:]) <= {"η", "V", "r"}  # 범주가 끼면 η·V, 수치끼리는 r
+    s = _load("store_sales")
+    date = next(c["name"] for c in client.get(f"/api/datasets/{s}").json()["profile"]["columns"] if c.get("date_like"))
+    tr = _explore(s, kind="trend", a=date, b="sales")
+    assert tr["unit"] and len(tr["x"]) == len(tr["count"]) == len(tr["mean"]) <= 200
+    assert client.get(f"/api/datasets/{s}/explore", params={"kind": "trend", "a": "sales"}).status_code == 400
+
+
+def test_explore_edge_cases():
+    import json
+    import time as _t
+
+    import numpy as np
+    import pandas as pd
+
+    from app import explore as ex
+
+    rng = np.random.default_rng(0)
+    n = 300
+    df = pd.DataFrame({"y": rng.normal(size=n), "x": rng.normal(size=n), "c": rng.choice(list("abc"), n), "flag": rng.random(n) > 0.5})
+    df.loc[3, "x"] = np.inf
+    for tgt in ("y", "c", "flag"):  # inf가 있어도, 불리언 타겟이어도 JSON으로 보낼 수 있어야 함
+        json.dumps(ex.association(df, tgt), allow_nan=False)
+    json.dumps(ex.assoc_matrix(df, "y"), allow_nan=False)
+    with pytest.raises(ex.SpecError):
+        ex.pair(df, "x", "x", None)
+    # 범주가 아주 많은 잡음 열: 편향 보정 η는 0 가까이
+    noise = pd.Series(rng.integers(0, 50, 100).astype(str))
+    assert (ex.correlation_ratio(noise, pd.Series(rng.normal(size=100))) or 0) < 0.4  # 보정 전에는 0.6 안팎
+    # 날짜처럼 보이지만 날짜가 아닌 값들
+    for bad in (["1/2", "3/4", "5/6"], ["1-5", "6-10", "11-15"], ["10.5.1", "2.3.4", "3.1.2"], ["1.2.3"] * 3, ["010-1234-5678"] * 3):
+        assert ex.parse_dates(pd.Series(bad * 10)) is None, bad
+    for good in (["2023-01-05", "2023-02-07"], ["01/05/2023 10:30", "12/31/2024 08:00"], ["2023.1.5", "2024.12.3"]):
+        assert ex.parse_dates(pd.Series(good * 10)) is not None, good
+    # 월별 날짜는 월 단위로 묶임 (일 단위로 묶으면 빈 구간만 늘어남)
+    m = pd.DataFrame({"d": pd.date_range("2023-01-01", periods=6, freq="MS").strftime("%Y-%m-%d"), "v": range(6)})
+    tr = ex.trend(m, "d", "v")
+    assert tr["unit"] == "월" and all(v is not None for v in tr["mean"])
+    # 프로필은 날짜 열 전체를 파싱하지 않는다 (표본만 확인)
+    big = pd.Series(pd.date_range("2020-01-01", periods=100_000, freq="h").strftime("%m/%d/%Y %H:%M"))
+    t0 = _t.perf_counter()
+    assert ex.parse_dates(big, probe_only=True) is not None
+    assert _t.perf_counter() - t0 < 1.0

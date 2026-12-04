@@ -9,9 +9,14 @@ export const PALETTE = ['#3451d1', '#c99a3e', '#1e8a6e', '#c43d4e', '#7a5cd6', '
 /** 크게 보기(모달) 안에서는 그래프 높이를 화면에 맞춰 키운다 */
 export const PlotExpanded = createContext(false)
 
-export function Plot({ data, layout, height: baseHeight = 280 }: { data: AnyObj[]; layout?: AnyObj; height?: number }) {
+/** onPoint: 점·막대를 클릭하면 그 점의 x, y, 계열 이름을 넘긴다 (예: 순위 막대 → 그 변수 보기) */
+export function Plot({ data, layout, height: baseHeight = 280, onPoint }: {
+  data: AnyObj[]; layout?: AnyObj; height?: number; onPoint?: (p: { x: unknown; y: unknown; name: string }) => void
+}) {
   const ref = useRef<HTMLDivElement>(null)
   const expanded = useContext(PlotExpanded)
+  const clickRef = useRef(onPoint)
+  clickRef.current = onPoint
   const height = expanded ? Math.max(baseHeight, Math.round(window.innerHeight * 0.72)) : baseHeight
 
   useEffect(() => {
@@ -40,7 +45,17 @@ export function Plot({ data, layout, height: baseHeight = 280 }: { data: AnyObj[
       modeBarButtonsToRemove: ['lasso2d', 'select2d', 'autoScale2d'],
       toImageButtonOptions: { format: 'png', scale: 2 },
     })
-  }, [data, layout, height])
+    // 클릭 연결: react()는 같은 div를 재사용하므로 이전 처리기를 지우고 다시 단다 (최신 onPoint는 ref로)
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const gd = el as any
+    gd.removeAllListeners?.('plotly_click')
+    if (clickRef.current) {
+      gd.on?.('plotly_click', (ev: { points?: { x: unknown; y: unknown; data?: { name?: string } }[] }) => {
+        const pt = ev.points?.[0]
+        if (pt) clickRef.current?.({ x: pt.x, y: pt.y, name: pt.data?.name ?? '' })
+      })
+    }
+  }, [data, layout, height, !!onPoint]) // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     const el = ref.current
@@ -48,5 +63,5 @@ export function Plot({ data, layout, height: baseHeight = 280 }: { data: AnyObj[
     return () => { if (el) (Plotly as any).purge(el) }
   }, [])
 
-  return <div ref={ref} className="plot" style={{ height }} />
+  return <div ref={ref} className={onPoint ? 'plot clickable' : 'plot'} style={{ height }} />
 }

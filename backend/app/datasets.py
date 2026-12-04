@@ -137,6 +137,8 @@ def _to_py(v):
 
 
 def profile(ds: dict) -> dict:
+    from .explore import box_stats, parse_dates  # explore가 이 모듈을 쓰므로 함수 안에서 가져옴
+
     df = read_dataset(ds)
     n = len(df)
     columns = []
@@ -165,9 +167,19 @@ def profile(ds: dict) -> dict:
             }.items()}
             counts, edges = np.histogram(nonnull.astype(float), bins=min(30, max(5, nunique)))
             col["hist"] = {"counts": counts.tolist(), "edges": [float(e) for e in edges]}
+            col["box"] = box_stats(nonnull)  # 상자그림 띠 · IQR 이상치 개수
+            if nunique <= 15:  # 값 종류가 적으면 구간 대신 값별 막대 (0/1, 별점 등)
+                vc = nonnull.value_counts().sort_index()
+                col["values"] = [{"value": _to_py(k), "count": int(v)} for k, v in vc.items()]
+            x = nonnull.astype(float)
+            if len(x) > 2 and x.min() > 0 and x.skew() > 1:  # 오른쪽 꼬리가 긴 양수 → 로그 구간 히스토그램도
+                lc, le = np.histogram(np.log10(x), bins=30)
+                col["hist_log"] = {"counts": lc.tolist(), "edges": [float(10 ** e) for e in le]}
         else:
             vc = nonnull.astype(str).value_counts().head(20)
             col["top"] = [{"value": k, "count": int(v)} for k, v in vc.items()]
+            if kind == "categorical" and parse_dates(s, probe_only=True) is not None:
+                col["date_like"] = True  # 날짜로 읽히는 문자열 열 → 추세 그래프 후보
         columns.append(col)
 
     num = df.select_dtypes(include="number")

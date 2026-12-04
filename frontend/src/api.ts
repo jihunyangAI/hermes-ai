@@ -61,8 +61,42 @@ export interface Column {
   task: Task
   stats?: { mean: number; std: number; min: number; median: number; max: number }
   hist?: { counts: number[]; edges: number[] }
+  /** 오른쪽 꼬리가 긴 양수 열: 로그 구간 히스토그램 (edges는 원래 단위) */
+  hist_log?: { counts: number[]; edges: number[] }
+  box?: BoxStats | null
+  /** 값 종류가 15개 이하인 수치형: 값별 개수 */
+  values?: { value: number; count: number }[]
   top?: { value: string; count: number }[]
+  date_like?: boolean
 }
+
+/** 상자그림 다섯 숫자 요약 + IQR(1.5배) 밖 개수 */
+export interface BoxStats { n: number; q1: number; median: number; q3: number; mean: number; lowerfence: number; upperfence: number; outliers: number }
+
+// ---------------------------------------------------------------- 데이터 탐색 집계 (/datasets/{id}/explore)
+export interface AssocRow { feature: string; value: number; method: '|r|' | 'η' | 'V'; kind: Column['kind']; mi: number | null }
+export interface Association { target: string; target_type: 'categorical' | 'numeric'; rows: AssocRow[]; n_used: number }
+export type Relation = { x: string; target: string; strength: number | null; method: string } & (
+  | { kind: 'num_by_class'; edges: number[]; groups: { level: string; box: BoxStats | null; density: number[]; n: number }[] }
+  | { kind: 'cat_by_class'; x_levels: string[]; y_levels: string[]; counts: number[][] }
+  | { kind: 'num_num'; points: { x: number[]; y: number[] }; n: number; trend: { x: number[]; y: (number | null)[] } | null; pearson: number | null; spearman: number | null }
+  | { kind: 'target_by_cat'; groups: { level: string; box: BoxStats }[] }
+)
+export interface PairData {
+  x: string; y: string; n: number; sampled: boolean; points: { x: number[]; y: number[] }
+  trend: { x: number[]; y: (number | null)[] } | null; pearson: number | null
+  color?: { name: string; type: 'numeric'; values: (number | null)[] } | { name: string; type: 'categorical'; values: string[]; levels: string[] }
+}
+export interface TrendData { date: string; value: string | null; unit: string; x: string[]; count: number[]; mean?: (number | null)[] }
+export interface AssocMatrix {
+  columns: string[]; kinds: Column['kind'][]; matrix: (number | null)[][]; methods: string[][]; signed: boolean[][]
+  cluster_order: number[]; truncated: boolean
+}
+export interface MissingPattern {
+  columns: string[]; missing: number[]; patterns: { columns: string[]; count: number }[]
+  complete_rows: number; corr: (number | null)[][] | null; n_rows: number
+}
+type ExploreKind = { association: Association; relation: Relation; pair: PairData; trend: TrendData; matrix: AssocMatrix; missing: MissingPattern }
 
 export interface Dataset {
   id: string
@@ -363,6 +397,11 @@ export const api = {
     return request<DatasetPayload>('/datasets', { method: 'POST', body: fd })
   },
   dataset: (id: string) => request<DatasetPayload>(`/datasets/${id}`),
+  explore: <K extends keyof ExploreKind>(id: string, kind: K, args: { a?: string | null; b?: string | null; c?: string | null } = {}) => {
+    const q = new URLSearchParams({ kind })
+    for (const k of ['a', 'b', 'c'] as const) if (args[k]) q.set(k, args[k]!)
+    return request<ExploreKind[K]>(`/datasets/${id}/explore?${q}`)
+  },
   preview: (spec: ExperimentSpec) =>
     request<{ code: { python: string; r: string }; warnings: string[]; task: Task }>('/experiments/preview', json(spec)),
   run: (spec: ExperimentSpec) => request<Experiment>('/experiments', json(spec)),

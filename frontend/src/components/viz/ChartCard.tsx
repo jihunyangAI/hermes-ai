@@ -22,6 +22,8 @@ interface Props {
   note?: ReactNode
   /** 접히는 "읽는 법" */
   help?: ReactNode
+  /** PNG·CSV 버튼을 보일지 (Plotly 그래프가 없는 카드는 false) */
+  exportable?: boolean
   /** CSV 파일 이름 (확장자 없이) */
   name?: string
   children: ReactNode
@@ -51,10 +53,12 @@ export function ChartCard(p: Props) {
     const csv = plotsToCsv(plots())
     if (!csv) return
     const a = document.createElement('a')
-    a.href = URL.createObjectURL(new Blob(['﻿' + csv], { type: 'text/csv;charset=utf-8' }))
+    a.href = URL.createObjectURL(new Blob([String.fromCharCode(0xfeff) + csv], { type: 'text/csv;charset=utf-8' })) // BOM: 엑셀에서 한글이 안 깨지게
     a.download = `${fileName}.csv`
+    document.body.appendChild(a)
     a.click()
-    URL.revokeObjectURL(a.href)
+    a.remove()
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000) // 다운로드가 시작된 뒤에 해제
   }
 
   const head = (inModal: boolean) => (
@@ -65,8 +69,12 @@ export function ChartCard(p: Props) {
           <span key={b.label} className={`chip-badge ${b.tone ?? 'plain'}`}><small>{b.label}</small>{b.value}</span>
         ))}
         {p.tools}
-        <button className="icon-mini" title="그래프 이미지(PNG) 저장" onClick={savePng} aria-label="PNG 저장">⤓</button>
-        <button className="icon-mini" title="그래프에 쓰인 데이터(CSV) 저장" onClick={saveCsv} aria-label="CSV 저장">CSV</button>
+        {p.exportable !== false && (
+          <>
+            <button className="icon-mini" title="그래프 이미지(PNG) 저장" onClick={savePng} aria-label="PNG 저장">⤓</button>
+            <button className="icon-mini" title="그래프에 쓰인 데이터(CSV) 저장" onClick={saveCsv} aria-label="CSV 저장">CSV</button>
+          </>
+        )}
         {inModal
           ? <button className="icon-mini" title="닫기 (Esc)" onClick={() => setBig(false)} aria-label="닫기">✕</button>
           : <button className="icon-mini" title="크게 보기" onClick={() => setBig(true)} aria-label="크게 보기">⛶</button>}
@@ -105,24 +113,37 @@ export function plotsToCsv(els: any[]): string {
   const rows: (string | number | null)[][] = []
   const esc = (v: unknown) => {
     if (v == null) return ''
-    const s = String(v)
-    return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
+    let s = String(v)
+    if (typeof v === 'string' && /^[=+\-@]/.test(s) && Number.isNaN(Number(s))) s = `'${s}` // 엑셀이 수식으로 읽지 않게
+    return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
   }
-  for (const el of els) {
-    for (const [ti, tr] of ((el.data ?? []) as Record<string, unknown>[]).entries()) {
-      const name = (tr.name as string) || `계열 ${ti + 1}`
-      if (Array.isArray(tr.z)) {
-        if (!rows.length || rows[0][0] !== '계열') rows.push(['계열', 'x', 'y', '값'])
-        const xs = (tr.x as unknown[]) ?? [], ys = (tr.y as unknown[]) ?? []
-        ;(tr.z as unknown[][]).forEach((row, i) => row.forEach((v, j) => rows.push([name, String(xs[j] ?? j), String(ys[i] ?? i), v as number])))
-        continue
-      }
-      const xs = tr.x as unknown[] | undefined, ys = tr.y as unknown[] | undefined
-      if (!xs && !ys) continue
-      if (!rows.length) rows.push(['계열', 'x', 'y'])
-      const n = Math.max(xs?.length ?? 0, ys?.length ?? 0)
-      for (let i = 0; i < n; i++) rows.push([name, (xs?.[i] ?? i) as number, (ys?.[i] ?? null) as number])
+  const out = () => rows.map((r) => r.map(esc).join(',')).join('\n')
+  const traces = els.flatMap((el) => (el.data ?? []) as Record<string, unknown>[])
+  // 평행좌표(탐색 결과)는 축(dimensions)마다 한 열
+  const pc = traces.find((t) => t.type === 'parcoords')
+  if (pc) {
+    const dims = (pc.dimensions ?? []) as { label: string; values: number[]; ticktext?: string[] }[]
+    rows.push(dims.map((d) => d.label))
+    const n = Math.max(0, ...dims.map((d) => d.values.length))
+    for (let i = 0; i < n; i++) rows.push(dims.map((d) => (d.ticktext ? d.ticktext[d.values[i]] : d.values[i])))
+    return out()
+  }
+  const hasZ = traces.some((t) => Array.isArray(t.z))
+  rows.push(hasZ ? ['계열', 'x', 'y', '값'] : ['계열', 'x', 'y'])
+  for (const [ti, tr] of traces.entries()) {
+    const name = (tr.name as string) || `계열 ${ti + 1}`
+    if (Array.isArray(tr.z)) {
+      const xs = (tr.x as unknown[]) ?? [], ys = (tr.y as unknown[]) ?? []
+      ;(tr.z as unknown[][]).forEach((row, i) => row.forEach((v, j) => { if (v != null) rows.push([name, String(xs[j] ?? j), String(ys[i] ?? i), v as number]) }))
+      continue
+    }
+    const xs = tr.x as unknown[] | undefined, ys = tr.y as unknown[] | undefined
+    if (!xs && !ys) continue
+    const n = Math.max(xs?.length ?? 0, ys?.length ?? 0)
+    for (let i = 0; i < n; i++) {
+      if (xs?.[i] === null && ys?.[i] === null) continue // 선 끊기용 빈칸
+      rows.push([name, (xs?.[i] ?? i) as number, (ys?.[i] ?? null) as number])
     }
   }
-  return rows.map((r) => r.map(esc).join(',')).join('\n')
+  return rows.length > 1 ? out() : ''
 }
