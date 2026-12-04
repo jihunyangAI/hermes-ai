@@ -81,7 +81,7 @@ function DataViz({ payload, target }: { payload: DatasetPayload | null; target: 
             height={Math.min(520, 120 + corr.columns.length * 26)}
             data={[{
               type: 'heatmap', z: corr.matrix, x: corr.columns, y: corr.columns, zmin: -1, zmax: 1,
-              colorscale: [[0, '#d1495b'], [0.5, '#f7f7f9'], [1, '#3d5afe']],
+              colorscale: [[0, '#c43d4e'], [0.5, '#f7f7f9'], [1, '#3451d1']],
               text: corr.matrix.map((r) => r.map((v) => fmt(v, 2))), texttemplate: corr.columns.length <= 12 ? '%{text}' : '',
               hovertemplate: '%{y} × %{x}<br>r = %{z:.3f}<extra></extra>',
             }]}
@@ -97,7 +97,7 @@ function DataViz({ payload, target }: { payload: DatasetPayload | null; target: 
             data={[{
               type: 'bar', orientation: 'h', y: missing.map((c) => c.name),
               x: missing.map((c) => (c.missing / payload.profile.n_rows) * 100),
-              marker: { color: '#e8a33d' }, hovertemplate: '%{y}: %{x:.1f}%<extra></extra>',
+              marker: { color: '#c99a3e' }, hovertemplate: '%{y}: %{x:.1f}%<extra></extra>',
             }]}
             layout={{ xaxis: { title: { text: '결측 비율 (%)' }, range: [0, 100] }, margin: { l: 100, r: 16, t: 10, b: 44 } }}
           />
@@ -140,7 +140,7 @@ function ModelViz({ exp }: { exp: Experiment }) {
         <div className="card-head"><h3>혼동행렬 (테스트)</h3></div>
         <Plot height={290} data={[{
           type: 'heatmap', z: matrix, x: labels.map((l) => `예측 ${l}`), y: labels.map((l) => `실제 ${l}`),
-          colorscale: [[0, '#f3f4fb'], [1, '#3d5afe']], showscale: false,
+          colorscale: [[0, '#f3f4fb'], [1, '#3451d1']], showscale: false,
           text: matrix, texttemplate: '%{text}', hovertemplate: '%{y} / %{x}: %{z}<extra></extra>',
         }]} layout={{ yaxis: { autorange: 'reversed', type: 'category' }, xaxis: { type: 'category' }, margin: { l: 90, r: 10, t: 10, b: 50 } }} />
       </div>,
@@ -153,7 +153,7 @@ function ModelViz({ exp }: { exp: Experiment }) {
         <div className="card-head"><h3>ROC 곡선 · AUC {fmt(roc.auc, 3)}</h3></div>
         <Plot height={290} data={[
           { type: 'scatter', mode: 'lines', x: roc.fpr, y: roc.tpr, name: `양성 = ${roc.positive_class}`, line: { color: PALETTE[0], width: 2.5 }, fill: 'tozeroy', fillcolor: 'rgba(61,90,254,0.08)' },
-          { type: 'scatter', mode: 'lines', x: [0, 1], y: [0, 1], name: '무작위', line: { dash: 'dash', color: '#9aa0b4' } },
+          { type: 'scatter', mode: 'lines', x: [0, 1], y: [0, 1], name: '무작위', line: { dash: 'dash', color: '#a3a9bb' } },
         ]} layout={{ xaxis: { title: { text: '거짓 양성 비율' }, range: [0, 1] }, yaxis: { title: { text: '참 양성 비율' }, range: [0, 1.02] } }} />
       </div>,
     )
@@ -216,8 +216,8 @@ function ModelViz({ exp }: { exp: Experiment }) {
         <div className="card-head"><h3>계수와 95% 신뢰구간</h3></div>
         <Plot height={Math.max(200, 60 + cs.length * 24)} data={[{
           type: 'scatter', mode: 'markers', y: cs.map((c) => c.term), x: cs.map((c) => c.coef),
-          error_x: { type: 'data', symmetric: false, array: cs.map((c) => c.ci_high! - c.coef), arrayminus: cs.map((c) => c.coef - c.ci_low!), color: '#9aa0b4' },
-          marker: { size: 9, color: cs.map((c) => (c.p_value != null && c.p_value < 0.05 ? PALETTE[0] : '#b8bccb')) },
+          error_x: { type: 'data', symmetric: false, array: cs.map((c) => c.ci_high! - c.coef), arrayminus: cs.map((c) => c.coef - c.ci_low!), color: '#a3a9bb' },
+          marker: { size: 9, color: cs.map((c) => (c.p_value != null && c.p_value < 0.05 ? PALETTE[0] : '#c3c8d5')) },
           hovertemplate: '%{y}<br>계수 %{x:.4g}<extra></extra>',
         }]} layout={{ margin: { l: 120, r: 16, t: 10, b: 36 }, xaxis: { zeroline: true, zerolinecolor: PALETTE[3] }, showlegend: false }} />
         <p className="muted">파란 점 = p &lt; 0.05 (유의), 회색 = 유의하지 않음</p>
@@ -255,11 +255,11 @@ function forecastCards(exp: Experiment): React.ReactNode[] {
     <div className="card wide" key="fc">
       <div className="card-head"><h3>실제 값 · 검증 구간 예측 · 미래 예측 (95% 구간)</h3></div>
       <Plot height={340} data={[
-        { type: 'scatter', mode: 'lines', x: f.x.slice(0, nt + 1), y: f.y.slice(0, nt + 1), name: '학습 구간', line: { color: '#5b6178', width: 1.6 } },
-        { type: 'scatter', mode: 'lines', x: xTest, y: f.y.slice(nt), name: '검증 구간 실제', line: { color: '#1b1f3b', width: 1.8 } },
-        band(xTest, f.test_lo, f.test_hi, 'rgba(232,163,61,0.18)', '검증 예측 구간'),
+        { type: 'scatter', mode: 'lines', x: f.x.slice(0, nt + 1), y: f.y.slice(0, nt + 1), name: '학습 구간', line: { color: '#687089', width: 1.6 } },
+        { type: 'scatter', mode: 'lines', x: xTest, y: f.y.slice(nt), name: '검증 구간 실제', line: { color: '#18213a', width: 1.8 } },
+        band(xTest, f.test_lo, f.test_hi, 'rgba(201,154,62,0.2)', '검증 예측 구간'),
         { type: 'scatter', mode: 'lines', x: xTest, y: f.test_pred, name: '검증 구간 예측', line: { color: PALETTE[1], width: 2.2, dash: 'dot' } },
-        band(f.x_future, f.future_lo, f.future_hi, 'rgba(61,90,254,0.14)', '미래 예측 구간'),
+        band(f.x_future, f.future_lo, f.future_hi, 'rgba(52,81,209,0.14)', '미래 예측 구간'),
         { type: 'scatter', mode: 'lines', x: f.x_future, y: f.future, name: '미래 예측', line: { color: PALETTE[0], width: 2.4 } },
       ]} layout={{ legend: { orientation: 'h', y: 1.1 }, yaxis: { title: { text: exp.target } }, xaxis: { title: { text: exp.group_col ?? '시점' } }, hovermode: 'x unified' }} />
       <p className="muted">
@@ -271,8 +271,8 @@ function forecastCards(exp: Experiment): React.ReactNode[] {
       <div className="card-head"><h3>잔차 자기상관 (ACF)</h3></div>
       <Plot height={280} data={[
         { type: 'bar', x: acfLags, y: f.resid_acf, marker: { color: f.resid_acf.map((v) => (Math.abs(v) > f.acf_bound ? PALETTE[3] : PALETTE[0])) }, hovertemplate: '시차 %{x}: %{y:.3f}<extra></extra>' },
-        { type: 'scatter', mode: 'lines', x: [0.5, acfLags.length + 0.5], y: [f.acf_bound, f.acf_bound], line: { dash: 'dash', color: '#9aa0b4' }, hoverinfo: 'skip' },
-        { type: 'scatter', mode: 'lines', x: [0.5, acfLags.length + 0.5], y: [-f.acf_bound, -f.acf_bound], line: { dash: 'dash', color: '#9aa0b4' }, hoverinfo: 'skip' },
+        { type: 'scatter', mode: 'lines', x: [0.5, acfLags.length + 0.5], y: [f.acf_bound, f.acf_bound], line: { dash: 'dash', color: '#a3a9bb' }, hoverinfo: 'skip' },
+        { type: 'scatter', mode: 'lines', x: [0.5, acfLags.length + 0.5], y: [-f.acf_bound, -f.acf_bound], line: { dash: 'dash', color: '#a3a9bb' }, hoverinfo: 'skip' },
       ]} layout={{ showlegend: false, xaxis: { title: { text: '시차' } }, yaxis: { title: { text: '자기상관' } } }} />
       <p className="muted">점선(±{fmt(f.acf_bound, 3)}) 밖의 빨간 막대 = 잔차에 남은 패턴{f.period > 1 ? ` (시차 ${f.period}의 배수는 계절 패턴)` : ''}. 막대가 대부분 점선 안이면 잘 맞춘 것입니다.</p>
     </div>,
@@ -309,7 +309,7 @@ function survivalCards(exp: Experiment): React.ReactNode[] {
       <Plot height={340} data={traces} layout={{
         legend: { orientation: 'h', y: 1.1 }, xaxis: { title: { text: sv.time_label }, rangemode: 'tozero' },
         yaxis: { title: { text: '생존 확률 (사건이 아직 없을 확률)' }, range: [0, 1.02] },
-        shapes: [{ type: 'line', xref: 'paper', x0: 0, x1: 1, y0: 0.5, y1: 0.5, line: { dash: 'dot', color: '#9aa0b4', width: 1 } }],
+        shapes: [{ type: 'line', xref: 'paper', x0: 0, x1: 1, y0: 0.5, y1: 0.5, line: { dash: 'dot', color: '#a3a9bb', width: 1 } }],
       }} />
       <p className="muted">
         {cox ? 'Cox 모형의 위험 점수로 행을 1/3씩 나눠 그린 곡선입니다. 세 곡선이 잘 벌어질수록 모형이 위험을 잘 구분합니다. '
@@ -326,8 +326,8 @@ function survivalCards(exp: Experiment): React.ReactNode[] {
         <div className="card-head"><h3>위험비와 {cl} 신뢰구간</h3></div>
         <Plot height={Math.max(200, 60 + cs.length * 26)} data={[{
           type: 'scatter', mode: 'markers', y: cs.map((c) => c.term), x: cs.map((c) => c.hazard_ratio),
-          error_x: { type: 'data', symmetric: false, array: cs.map((c) => c.hr_high! - c.hazard_ratio!), arrayminus: cs.map((c) => c.hazard_ratio! - c.hr_low!), color: '#9aa0b4' },
-          marker: { size: 9, color: cs.map((c) => (c.p_value != null && c.p_value < 0.05 ? PALETTE[0] : '#b8bccb')) },
+          error_x: { type: 'data', symmetric: false, array: cs.map((c) => c.hr_high! - c.hazard_ratio!), arrayminus: cs.map((c) => c.hazard_ratio! - c.hr_low!), color: '#a3a9bb' },
+          marker: { size: 9, color: cs.map((c) => (c.p_value != null && c.p_value < 0.05 ? PALETTE[0] : '#c3c8d5')) },
           hovertemplate: '%{y}<br>위험비 %{x:.3f}<extra></extra>',
         }]} layout={{
           margin: { l: 130, r: 16, t: 10, b: 40 }, xaxis: { type: 'log', title: { text: '위험비 (로그 축)' } }, showlegend: false,
@@ -352,7 +352,7 @@ function selectionCards(exp: Experiment): React.ReactNode[] {
       <div className="card-head"><h3>피처 점수 · {sel.score_label}</h3></div>
       <Plot height={Math.max(220, 50 + fs.length * 22)} data={[{
         type: 'bar', orientation: 'h', y: fs.map((f) => f.name), x: fs.map((f) => f.score),
-        marker: { color: fs.map((f) => (f.selected ? PALETTE[0] : '#c3c7d6')) },
+        marker: { color: fs.map((f) => (f.selected ? PALETTE[0] : '#c9cedb')) },
         hovertemplate: '%{y}: %{x:.4g}<extra></extra>',
       }]} layout={{ margin: { l: 140, r: 16, t: 10, b: 36 }, yaxis: { type: 'category' } }} />
       <p className="muted">파란 막대 = 고른 피처 {sel.selected.length}개{sel.features.length > 30 ? ` (상위 30개만 표시, 전체 ${sel.features.length}개)` : ''}. 점수는 학습 데이터만으로 계산했습니다.</p>
@@ -360,7 +360,7 @@ function selectionCards(exp: Experiment): React.ReactNode[] {
     <div className="card" key="sel-cmp">
       <div className="card-head"><h3>전체 피처 vs 고른 피처 (테스트)</h3></div>
       <Plot height={290} data={[
-        { type: 'bar', name: `전체 ${fmt(m.n_features, 0)}개`, x: keys.map((k) => METRIC_LABEL[k] ?? k), y: keys.map((k) => m[`${k}_all`]), marker: { color: '#c3c7d6' }, hovertemplate: '%{x}: %{y:.4f}<extra>전체 피처</extra>' },
+        { type: 'bar', name: `전체 ${fmt(m.n_features, 0)}개`, x: keys.map((k) => METRIC_LABEL[k] ?? k), y: keys.map((k) => m[`${k}_all`]), marker: { color: '#c9cedb' }, hovertemplate: '%{x}: %{y:.4f}<extra>전체 피처</extra>' },
         { type: 'bar', name: `고른 ${fmt(m.n_selected, 0)}개`, x: keys.map((k) => METRIC_LABEL[k] ?? k), y: keys.map((k) => m[k]), marker: { color: PALETTE[0] }, hovertemplate: '%{x}: %{y:.4f}<extra>고른 피처</extra>' },
       ]} layout={{ barmode: 'group', legend: { orientation: 'h', y: 1.12 }, yaxis: { rangemode: 'tozero' } }} />
       <p className="muted">같은 기준 선형 모델({r.task === 'classification' ? '로지스틱, C=1' : 'Ridge, α=1'})을 두 피처 묶음으로 학습해 같은 테스트 행에서 비교했습니다.</p>
@@ -381,7 +381,7 @@ function unsupervisedCards(exp: Experiment): React.ReactNode[] {
     const traces = ids.map((g, i) => {
       const idx = sc.group.map((v, j) => (v === g ? j : -1)).filter((j) => j >= 0)
       const name = anomaly ? (g ? '이상치' : '정상') : g < 0 ? '잡음 (-1)' : `군집 ${g}`
-      const color = anomaly ? (g ? PALETTE[3] : '#b8bccb') : g < 0 ? '#9aa0b4' : PALETTE[i % PALETTE.length]
+      const color = anomaly ? (g ? PALETTE[3] : '#c3c8d5') : g < 0 ? '#a3a9bb' : PALETTE[i % PALETTE.length]
       return {
         type: 'scattergl', mode: 'markers', name, x: idx.map((j) => sc.x[j]), y: idx.map((j) => sc.y[j]),
         text: sc.score ? idx.map((j) => `이상 점수 ${fmt(sc.score![j], 3)}`) : undefined,
@@ -407,7 +407,7 @@ function unsupervisedCards(exp: Experiment): React.ReactNode[] {
         <div className="card-head"><h3>{anomaly ? '이상치 vs 정상' : '군집별 특징'} · 평균의 z값</h3></div>
         <Plot height={Math.max(220, 70 + feats.length * 22)} data={[{
           type: 'heatmap', x: glabels, y: feats.map((f) => f.feature), z: feats.map((f) => f.z),
-          zmid: 0, colorscale: [[0, '#d1495b'], [0.5, '#f7f7f9'], [1, '#3d5afe']],
+          zmid: 0, colorscale: [[0, '#c43d4e'], [0.5, '#f7f7f9'], [1, '#3451d1']],
           text: feats.map((f) => f.z.map((v) => fmt(v, 1))), texttemplate: glabels.length <= 8 ? '%{text}' : '',
           hovertemplate: '%{y} · %{x}<br>z = %{z:.2f}<extra></extra>',
         }]} layout={{ margin: { l: 110, r: 10, t: 10, b: 40 }, yaxis: { autorange: 'reversed' }, xaxis: { type: 'category' } }} />
@@ -419,7 +419,7 @@ function unsupervisedCards(exp: Experiment): React.ReactNode[] {
         <div className="card" key="sizes">
           <div className="card-head"><h3>군집 크기</h3></div>
           <Plot height={240} data={[{
-            type: 'bar', x: glabels, y: prof.sizes, marker: { color: prof.groups.map((g, i) => (g === '-1' ? '#9aa0b4' : PALETTE[i % PALETTE.length])) },
+            type: 'bar', x: glabels, y: prof.sizes, marker: { color: prof.groups.map((g, i) => (g === '-1' ? '#a3a9bb' : PALETTE[i % PALETTE.length])) },
             text: prof.sizes.map(String), textposition: 'auto', hovertemplate: '%{x}: %{y}행<extra></extra>',
           }]} layout={{ xaxis: { type: 'category' }, margin: { l: 44, r: 10, t: 10, b: 40 } }} />
         </div>,
@@ -452,7 +452,7 @@ function unsupervisedCards(exp: Experiment): React.ReactNode[] {
       <div className="card wide" key="dendro">
         <div className="card-head"><h3>덴드로그램 (마지막 30번의 합치기)</h3></div>
         <Plot height={300} data={[
-          ...d.icoord.map((xs, i) => ({ type: 'scatter', mode: 'lines', x: xs, y: d.dcoord[i], line: { color: '#5b6178', width: 1.2 }, hoverinfo: 'skip', showlegend: false })),
+          ...d.icoord.map((xs, i) => ({ type: 'scatter', mode: 'lines', x: xs, y: d.dcoord[i], line: { color: '#687089', width: 1.2 }, hoverinfo: 'skip', showlegend: false })),
         ]} layout={{
           xaxis: { tickvals: d.labels.map((_, i) => 5 + i * 10), ticktext: d.labels, tickangle: -60, tickfont: { size: 9 }, showgrid: false },
           yaxis: { title: { text: '합칠 때의 거리' } },
@@ -523,7 +523,7 @@ function reductionCards(exp: Experiment): React.ReactNode[] {
       const idx = em.group ? em.group.map((v, j) => ((v ?? '(없음)') === g ? j : -1)).filter((j) => j >= 0) : em.x.map((_, j) => j)
       return {
         type: 'scattergl', mode: 'markers', name: g ?? '행', x: idx.map((j) => em.x[j]), y: idx.map((j) => em.y[j]),
-        marker: { size: 5, opacity: 0.7, color: g === '(없음)' ? '#9aa0b4' : g == null ? PALETTE[0] : PALETTE[i % PALETTE.length] },
+        marker: { size: 5, opacity: 0.7, color: g === '(없음)' ? '#a3a9bb' : g == null ? PALETTE[0] : PALETTE[i % PALETTE.length] },
         hovertemplate: `${g ?? ''}<br>${em.axes[0]} %{x:.2f} · ${em.axes[1] ?? ''} %{y:.2f}<extra></extra>`,
       }
     })
@@ -541,7 +541,7 @@ function reductionCards(exp: Experiment): React.ReactNode[] {
         { x: v.x * s, y: v.y * s, ax: 0, ay: 0, xref: 'x', yref: 'y', axref: 'x', ayref: 'y', showarrow: true, text: '',
           arrowhead: 2, arrowsize: 1, arrowwidth: 1.5, arrowcolor: '#3b3f5c' },
         { x: v.x * s * 1.1, y: v.y * s * 1.1, xref: 'x', yref: 'y', showarrow: false, text: v.f,
-          font: { size: 11, color: '#1b1f3b' }, bgcolor: 'rgba(255,255,255,0.75)' },
+          font: { size: 11, color: '#18213a' }, bgcolor: 'rgba(255,255,255,0.75)' },
       ])
     }
     const ref = r.reference?.column
@@ -589,7 +589,7 @@ function reductionCards(exp: Experiment): React.ReactNode[] {
         <div className="card-head"><h3>적재량 · 변수와 {method === 'pca' ? '주성분' : '요인'}의 관계</h3></div>
         <Plot height={Math.max(240, 80 + lo.features.length * 20)} data={[{
           type: 'heatmap', x: lo.components, y: lo.features, z: lo.values, zmid: 0, zmin: -1, zmax: 1,
-          colorscale: [[0, '#d1495b'], [0.5, '#f7f7f9'], [1, '#3d5afe']],
+          colorscale: [[0, '#c43d4e'], [0.5, '#f7f7f9'], [1, '#3451d1']],
           text: lo.values.map((row) => row.map((v) => fmt(v, 2))), texttemplate: lo.components.length <= 8 ? '%{text}' : '',
           hovertemplate: '%{y} · %{x}<br>적재량 %{z:.3f}<extra></extra>',
         }]} layout={{ margin: { l: 120, r: 10, t: 10, b: 40 }, yaxis: { autorange: 'reversed', automargin: true }, xaxis: { type: 'category', side: 'top' } }} />
@@ -640,7 +640,7 @@ function CompareViz({ history, target, task: curTask, algoName, onPick, current 
         <div className="card-head"><h3>실험별 성능 · {unsup ? TASK_LABEL[task] : `타겟 ${target}`}</h3></div>
         <Plot height={380} data={metricKeys.filter((k) => !UNSCALED.includes(k)).map((k, i) => ({
           type: 'bar', name: METRIC_LABEL[k] ?? k, x: labels, y: rows.map((h) => h.metrics?.[k] ?? null),
-          marker: { color: PALETTE[i], line: { width: rows.map((h) => (h.id === current ? 2 : 0)), color: '#1b1f3b' } },
+          marker: { color: PALETTE[i], line: { width: rows.map((h) => (h.id === current ? 2 : 0)), color: '#18213a' } },
           hovertemplate: '%{x}<br>%{fullData.name}: %{y:.4f}<extra></extra>',
         }))} layout={{ barmode: 'group', xaxis: { type: 'category', tickangle: -35, automargin: true, tickfont: { size: 10.5 } } }} />
       </div>
