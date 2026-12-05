@@ -2440,3 +2440,86 @@ def test_outlier_degenerate_inputs(tmp_path):
     if RSCRIPT:
         rr = client.post(f"/api/experiments/{exp['id']}/r").json()
         assert rr["comparison"]["verdict"]["level"] == "match", rr["comparison"]["agreement"]
+
+
+def test_data_quality_check_and_clean():
+    """데이터 점검: 지저분한 예제의 비정상을 모두 찾고, 정리한 사본은 깨끗하며 성능이 오르고, LLM에는 값이 가지 않는다."""
+    from app import assistant
+    body = client.post("/api/examples/customer_churn_raw").json()
+    ds = body["profile"]["dataset"]["id"]
+    assert any("데이터 점검" in p for p in body["hermes"]["points"])
+    assert not any(p == "결측치가 없습니다." for p in body["hermes"]["points"])  # 숨은 결측 표기가 있으면 '없다'고 하지 않음
+    q = client.get(f"/api/datasets/{ds}/explore", params={"kind": "quality", "a": "churn"}).json()
+    found = {(i["id"], tuple(i["columns"])) for i in q["issues"]}
+    for want in [("numeric_text", ("age",)), ("numeric_text", ("plan_fee",)), ("sentinel", ("monthly_income",)), ("sentinel", ("days_since_login",)),
+                 ("hidden_na", ("age",)), ("hidden_na", ("region",)), ("labels", ("gender",)), ("constant", ("data_source",)),
+                 ("duplicates", ()), ("imbalance", ("churn",)), ("leakage", ("cancel_fee_charged",))]:
+        assert want in found, (want, found)
+    assert not any(i["id"] == "leakage" and i["columns"] != ["cancel_fee_charged"] for i in q["issues"])  # 진짜 피처는 누수로 안 잡힘
+    # 타겟 없이도 점검 (불균형·누수만 빠짐)
+    q0 = client.get(f"/api/datasets/{ds}/explore", params={"kind": "quality"}).json()
+    assert not any(i["id"] in ("imbalance", "leakage") for i in q0["issues"]) and any(i["id"] == "sentinel" for i in q0["issues"])
+    # LLM 요약: 종류·열 이름·개수만 (값 예시 '?', '모름', -999 없음)
+    ctx = json.dumps(assistant.build_context(ds, {"target": "churn"}, None)["data_quality"], ensure_ascii=False)
+    assert "sentinel" in ctx and "'?'" not in ctx and "모름" not in ctx and "-999" not in ctx and "Male" not in ctx
+    # 정리한 사본
+    fixes = sorted({i["fix"] for i in q["issues"] if i["fix"]})
+    res = client.post(f"/api/datasets/{ds}/clean", json={"target": "churn", "fixes": fixes, "missing": "impute_flag"})
+    assert res.status_code == 200, res.text
+    new = res.json()
+    assert new["cleaned"]["n_before"] == 2030 and new["cleaned"]["n_after"] == 2000 and len(new["cleaned"]["log"]) >= 6
+    cols = {c["name"]: c for c in new["profile"]["columns"]}
+    assert cols["age"]["kind"] == cols["plan_fee"]["kind"] == "numeric" and "data_source" not in cols and "age_결측" in cols
+    assert all(c["missing"] == 0 for n, c in cols.items() if n != "churn")
+    assert {t["value"] for t in cols["gender"]["top"]} == {"Male", "Female"}
+    q2 = client.get(f"/api/datasets/{new['profile']['dataset']['id']}/explore", params={"kind": "quality", "a": "churn"}).json()
+    assert {i["id"] for i in q2["issues"] if i["level"] != "info"} <= {"imbalance", "leakage", "outliers"}  # 실제 긴 꼬리는 남는 게 맞음
+    # 원본 파일은 그대로
+    assert client.get(f"/api/datasets/{ds}/explore", params={"kind": "quality", "a": "churn"}).json()["issues"] == q["issues"]
+    feats = body["example"]["features"]
+    auc = [client.post("/api/experiments", json={"dataset_id": d, "algorithm_id": "random_forest", "target": "churn", "features": feats,
+                                                  "hyperparams": {"n_estimators": 200}}).json()["result"]["metrics"]["roc_auc"]
+           for d in (ds, new["profile"]["dataset"]["id"])]
+    assert auc[1] > auc[0] + 0.03, auc
+    # 잘못된 요청 · 행이 너무 적게 남는 정리
+    assert client.post(f"/api/datasets/{ds}/clean", json={"fixes": ["rm_rf"], "missing": "keep"}).status_code == 400
+    import pandas as pd
+    small = _upload_df(pd.DataFrame({"a": [1, None] * 8, "b": [None, 2] * 8, "y": [0, 1] * 8}), "small.csv")
+    r = client.post(f"/api/datasets/{small}/clean", json={"target": "y", "fixes": [], "missing": "drop"})
+    assert r.status_code == 400 and "채우기" in r.json()["detail"]
+
+
+def test_data_quality_review_cases():
+    """리뷰 지적: 고른 다중 클래스는 불균형 아님 · 회귀 타겟은 불균형 점검 안 함 · 타겟 특수 코드는 알리기만 ·
+    날짜 열은 ID가 아님 · 바뀌는 게 없는 정리는 400 · 잘못된 입력 400 · 정리 후 설정 유지."""
+    import numpy as np
+    import pandas as pd
+    ds = client.post("/api/examples/digits").json()["profile"]["dataset"]["id"]
+    q = client.get(f"/api/datasets/{ds}/explore", params={"kind": "quality", "a": "digit", "b": "classification"}).json()
+    assert not any(i["id"] == "imbalance" for i in q["issues"])
+    rng = np.random.default_rng(3)
+    n = 300
+    df = pd.DataFrame({"date": pd.date_range("2024-01-01", periods=n).strftime("%Y-%m-%d"), "x": rng.normal(size=n).round(1),
+                       "visits": rng.poisson(1, n).astype(float)})
+    df.loc[:5, "visits"] = -999
+    dsid = _upload_df(df, "reg.csv")
+    q = client.get(f"/api/datasets/{dsid}/explore", params={"kind": "quality", "a": "visits", "b": "regression"}).json()
+    ids = {i["id"] for i in q["issues"]}
+    assert "imbalance" not in ids and "rare_class" not in ids and "duplicates_id" not in ids and "high_card" not in ids
+    sent = next(i for i in q["issues"] if i["id"] == "sentinel")
+    assert sent["columns"] == ["visits"] and sent["fix"] is None  # 타겟은 자동 정리하지 않음
+    r = client.post(f"/api/datasets/{dsid}/clean", json={"target": "visits", "fixes": ["sentinel"], "missing": "keep"})
+    assert r.status_code == 400 and "바뀌는 것이 없습니다" in r.json()["detail"]
+    for bad in ({"target": ["x"], "fixes": []}, {"fixes": "hidden_na"}, {"fixes": [], "missing": None}):
+        assert client.post(f"/api/datasets/{dsid}/clean", json=bad).status_code == 400, bad
+    # 정리 후에도 지금 설정(문제 유형·피처·모델)을 이어 감, 결측 표시 열은 원래 피처를 따라감
+    df2 = pd.DataFrame({"a": rng.normal(size=n), "b": rng.normal(size=n), "y": rng.integers(0, 2, n)})
+    df2.loc[:20, "a"] = np.nan
+    df2["a_결측"] = 7  # 같은 이름 열이 이미 있으면 덮어쓰지 않음
+    d2 = _upload_df(df2, "keep.csv")
+    new = client.post(f"/api/datasets/{d2}/clean", json={"target": "y", "fixes": [], "missing": "impute_flag",
+                                                         "keep": {"task": "classification", "features": ["a", "b"], "algorithm": "logistic_regression"}}).json()
+    cl = new["cleaned"]
+    assert cl["task"] == "classification" and cl["algorithm"] == "logistic_regression" and cl["features"] == ["a", "b", "a_결측2"]
+    cols = {c["name"]: c for c in new["profile"]["columns"]}
+    assert cols["a_결측"]["stats"]["min"] == 7 and cols["a_결측2"]["stats"]["max"] == 1

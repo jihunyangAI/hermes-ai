@@ -1,4 +1,4 @@
-import type { DatasetPayload, Experiment, ExperimentSummary, Task } from '../api'
+import type { CleanKeep, DatasetPayload, Experiment, ExperimentSummary, Task } from '../api'
 import { CompareViz } from './viz/CompareViz'
 import { DataViz } from './viz/DataViz'
 import { ModelViz } from './viz/ModelViz'
@@ -20,6 +20,8 @@ interface Props {
   onPick: (id: number) => void
   onAsk: (msg: string) => void // 카드의 '헤르메스에게 묻기'
   onNotify: (msg: string) => void
+  onDataset: (p: DatasetPayload) => void // 데이터 점검의 '정리한 사본' 불러오기
+  keep: CleanKeep // 정리한 사본에서도 이어 갈 지금 설정
 }
 
 export function VizPanel(p: Props) {
@@ -35,7 +37,7 @@ export function VizPanel(p: Props) {
         </div>
       </header>
       <div className="viz-body">
-        {p.tab === 'data' && <DataViz payload={p.payload} target={p.target} />}
+        {p.tab === 'data' && <DataViz payload={p.payload} target={p.target} keep={p.keep} onDataset={p.onDataset} onNotify={p.onNotify} />}
         {p.tab === 'model' && p.experiment && <AskCtx.Provider value={p.onAsk}><ModelViz exp={p.experiment} onNotify={p.onNotify} /></AskCtx.Provider>}
         {p.tab === 'compare' && <CompareViz history={p.history} target={p.target} task={p.task} algoName={p.algoName} onPick={p.onPick} current={p.experiment?.id} />}
       </div>

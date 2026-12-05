@@ -100,7 +100,19 @@ export interface MissingPattern {
   columns: string[]; missing: number[]; patterns: { columns: string[]; count: number }[]
   complete_rows: number; corr: (number | null)[][] | null; n_rows: number
 }
-type ExploreKind = { association: Association; relation: Relation; pair: PairData; trend: TrendData; matrix: AssocMatrix; missing: MissingPattern }
+// 데이터 점검: 비정상 항목(심각도·설명·관련 열) + 열별 이상치 요약 + 분류 타겟 분포
+export type QualityLevel = 'bad' | 'warn' | 'info'
+export type QualityFix = 'hidden_na' | 'inf' | 'numeric_text' | 'sentinel' | 'labels' | 'constant' | 'duplicates'
+export type MissingMode = 'keep' | 'drop' | 'impute' | 'impute_flag'
+// 정리한 사본에서도 이어 갈 화면 설정
+export interface CleanKeep { task: Task; features: string[]; algorithm: string | null }
+export interface QualityIssue { id: string; level: QualityLevel; title: string; detail: string; columns: string[]; count: number; fix: QualityFix | null; optional?: boolean }
+export interface Quality {
+  n_rows: number; issues: QualityIssue[]; target: string | null
+  outliers: { column: string; n: number; mild: number; extreme: number; log: boolean; lo: number; hi: number }[]
+  target_info: { n_classes: number; minority: string; minority_share: number; majority_share: number; rare: string[] } | null
+}
+type ExploreKind = { association: Association; relation: Relation; pair: PairData; trend: TrendData; matrix: AssocMatrix; missing: MissingPattern; quality: Quality }
 
 export interface Dataset {
   id: string
@@ -142,6 +154,8 @@ export interface DatasetPayload {
   example?: Example
   // 실험 결과로 만든 데이터셋 (차원축소: components = 줄인 차원 열, reference = 정답 비교 열)
   from_experiment?: { id: number; task: Task; column: string; features: string[]; components?: string[]; reference?: string }
+  // 데이터 점검에서 정리한 사본: 무엇을 했는지
+  cleaned?: { from: string; log: string[]; n_before: number; n_after: number; target: string | null; task: Task | null; features: string[]; algorithm: string | null }
 }
 
 export interface Commentary {
@@ -492,6 +506,8 @@ export const api = {
     request<{ path: string }>(`/experiments/${id}/report`, json({ format, charts })),
   saveOutput: (id: number) => request<{ path: string }>(`/experiments/${id}/output/save`, { method: 'POST' }),
   outputDataset: (id: number) => request<DatasetPayload>(`/experiments/${id}/output/dataset`, { method: 'POST' }),
+  cleanDataset: (id: string, body: { target: string | null; fixes: QualityFix[]; missing: MissingMode; keep: CleanKeep }) =>
+    request<DatasetPayload>(`/datasets/${id}/clean`, json(body)),
   runR: (id: number) => request<RRun>(`/experiments/${id}/r`, { method: 'POST' }),
   cancelRun: () => request<{ cancelled: boolean }>('/experiments/cancel', { method: 'POST' }),
   chatHistory: (datasetId: string) =>

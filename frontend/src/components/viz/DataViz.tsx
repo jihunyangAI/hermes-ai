@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useState } from 'react'
-import type { Column, DatasetPayload, PairData, Relation } from '../../api'
+import type { CleanKeep, Column, DatasetPayload, PairData, Relation } from '../../api'
 import { api, fmt } from '../../api'
 import { PALETTE, Plot } from '../../Plot'
 import { ChartCard } from './ChartCard'
 import type { Badge } from './ChartCard'
 import { C, DIVERGING, Empty } from './common'
+import { CleanedNote, QualityCard } from './QualityCard'
 
 // ---------------------------------------------------------------- 데이터 탐색 탭
 // 한눈에 보기(전체 열) → 타겟과 관련 큰 변수 순위 → 고른 변수와 타겟의 관계 · 분포 → 두 변수 산점도 → 날짜 추세 → 연관 행렬 → 결측
@@ -30,7 +31,7 @@ function Loading({ st }: { st: { error: string; loading: boolean } }) {
 
 const KIND_LABEL: Record<Column['kind'], string> = { numeric: '수치', categorical: '범주', boolean: '참/거짓', datetime: '날짜' }
 
-export function DataViz({ payload, target }: { payload: DatasetPayload | null; target: string }) {
+export function DataViz({ payload, target, keep, onDataset, onNotify }: { payload: DatasetPayload | null; target: string; keep?: CleanKeep; onDataset?: (p: DatasetPayload) => void; onNotify?: (m: string) => void }) {
   const cols = useMemo(() => payload?.profile.columns ?? [], [payload])
   const [picked, setPicked] = useState('')
   const id = payload?.profile.dataset.id ?? ''
@@ -39,6 +40,13 @@ export function DataViz({ payload, target }: { payload: DatasetPayload | null; t
   const colName = picked && cols.some((c) => c.name === picked) ? picked
     : cols.find((c) => c.name !== target && !c.id_like)?.name ?? cols[0]?.name ?? ''
   useEffect(() => { setPicked('') }, [id])
+  const qTask = keep && (keep.task === 'classification' || keep.task === 'regression') ? keep.task : null // 회귀면 불균형 점검 안 함
+  const qst = useExplore(id ? () => api.explore(id, 'quality', { a: hasTarget ? target : null, b: qTask }) : null, [id, hasTarget ? target : '', qTask])
+  const flags = useMemo(() => {
+    const m = new Map<string, 'bad' | 'warn'>()
+    for (const i of qst.data?.issues ?? []) if (i.level !== 'info') for (const c of i.columns) if (m.get(c) !== 'bad') m.set(c, i.level as 'bad' | 'warn')
+    return m
+  }, [qst.data])
   if (!payload) return <Empty text="데이터를 불러오면 분포·관계·상관·결측을 바로 볼 수 있습니다." />
 
   const col = cols.find((c) => c.name === colName)
@@ -47,7 +55,10 @@ export function DataViz({ payload, target }: { payload: DatasetPayload | null; t
 
   return (
     <div className="viz-grid">
-      <OverviewCard cols={cols} n={n} target={target} current={colName} onPick={setPicked} />
+      {payload.cleaned && <CleanedNote cleaned={payload.cleaned} />}
+      {qst.data ? <QualityCard q={qst.data} cols={cols} onPick={setPicked} datasetId={id} target={hasTarget ? target : ''} keep={keep} onDataset={onDataset} onNotify={onNotify} />
+        : <ChartCard wide exportable={false} name="데이터_점검" title="데이터에 이상한 곳이 있나"><Loading st={qst} /></ChartCard>}
+      <OverviewCard cols={cols} n={n} target={target} current={colName} onPick={setPicked} flags={flags} />
       {hasTarget && <AssocCard id={id} target={target} current={colName} onPick={setPicked} />}
       {hasTarget && colName && colName !== target && <RelationCard id={id} x={colName} target={target} cols={cols} onPick={setPicked} />}
       {col && <DistributionCard col={col} cols={cols} n={n} onPick={setPicked} />}
@@ -76,7 +87,7 @@ function targetBadges(c: Column): Badge[] {
 }
 
 // ---------------------------------------------------------------- D3 · 모든 열 한눈에 보기 (작은 분포 그림 격자)
-function OverviewCard({ cols, n, target, current, onPick }: { cols: Column[]; n: number; target: string; current: string; onPick: (c: string) => void }) {
+function OverviewCard({ cols, n, target, current, onPick, flags }: { cols: Column[]; n: number; target: string; current: string; onPick: (c: string) => void; flags: Map<string, 'bad' | 'warn'> }) {
   const nMiss = cols.filter((c) => c.missing > 0).length
   return (
     <ChartCard wide exportable={false} name="열_한눈에" title={`어떤 열이 있나 · ${cols.length}개 열, ${n.toLocaleString()}행`}
@@ -93,6 +104,7 @@ function OverviewCard({ cols, n, target, current, onPick }: { cols: Column[]; n:
               <span className="ct-meta">
                 <span className={`badge k-${c.kind}`}>{KIND_LABEL[c.kind]}</span>
                 {c.missing > 0 && <span className="badge miss">결측 {miss < 0.01 ? '<1' : (miss * 100).toFixed(0)}%</span>}
+                {flags.has(c.name) && <span className={`badge qflag ${flags.get(c.name)}`} title="데이터 점검에서 문제가 있는 열 — 맨 위 카드 참고">점검</span>}
               </span>
             </button>
           )

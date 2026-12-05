@@ -808,3 +808,34 @@ input[type='range'], input[type='checkbox'], input[type='radio'] { accent-color:
 .tbl-wrap { max-height: 360px; overflow: auto; margin-top: 8px; }
 .tbl td.left { text-align: left; }
 .tbl-scroll { max-height: 360px; overflow: auto; }
+
+/* ---------------------------------------------------------------- 데이터 점검 카드 */
+.qc-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.qc-item { display: flex; align-items: flex-start; gap: 10px; padding: 8px 10px; border: 1px solid var(--line, #e3e6ee); border-left-width: 3px; border-radius: 6px; background: var(--surface); }
+.qc-item.bad { border-left-color: var(--bad); background: var(--bad-soft); }
+.qc-item.warn { border-left-color: var(--warn); background: var(--warn-soft); }
+.qc-item.info { border-left-color: var(--signal-line); }
+.qc-level { flex: none; font-size: var(--fs-xs); font-weight: 700; padding: 1px 7px; border-radius: 999px; margin-top: 1px; }
+.qc-level.bad { color: var(--bad); border: 1px solid var(--bad-line); background: #fff; }
+.qc-level.warn { color: var(--warn); border: 1px solid var(--warn-line); background: #fff; }
+.qc-level.info { color: var(--signal); border: 1px solid var(--signal-line); background: #fff; }
+.qc-body { flex: 1; min-width: 0; }
+.qc-title { font-weight: 600; }
+.qc-detail { color: var(--ink-2, #555b6e); font-size: var(--fs-sm); margin-top: 2px; line-height: 1.5; }
+.qc-cols { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+.qc-see { flex: none; font-size: var(--fs-xs); padding: 2px 10px; align-self: center; }
+.qc-outliers { margin-top: 14px; }
+.qc-outliers h4 { margin: 0 0 6px; }
+.qc-outliers tr.clickable { cursor: pointer; }
+.qc-outliers tr.clickable:hover td { background: var(--signal-soft); }
+.qc-fix { margin-top: 14px; border: 1px solid var(--signal-line); border-radius: 8px; padding: 8px 12px; background: var(--signal-soft); }
+.qc-fix summary { cursor: pointer; font-weight: 600; color: var(--signal); }
+.qc-fix fieldset { border: 0; padding: 0; margin: 10px 0 0; display: flex; flex-direction: column; gap: 4px; }
+.qc-fix legend { font-weight: 600; margin-bottom: 4px; padding: 0; }
+.qc-fix label.check { display: flex; align-items: center; gap: 6px; font-weight: 400; }
+.qc-fix .primary { margin-top: 10px; }
+.qc-cleaned { grid-column: 1 / -1; border: 1px solid var(--signal-line); border-left: 3px solid var(--signal); border-radius: 8px; padding: 8px 12px; background: var(--signal-soft); }
+.qc-cleaned ul { margin: 4px 0 0; padding-left: 18px; }
+.badge.qflag.bad { background: var(--bad-soft); color: var(--bad); }
+.badge.qflag.warn { background: var(--warn-soft); color: var(--warn); }
+.qc-cols .chip { font-size: var(--fs-xs); padding: 1px 9px; border-radius: 999px; }

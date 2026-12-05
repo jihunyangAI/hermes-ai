@@ -136,6 +136,15 @@
   hyperparams: { contamination: 0.03 }
   description: 설비 센서 2,000회 측정(회전수·온도·진동·압력·전력). 정상 운전이 저부하·고부하 두 모드라 국소 밀도로 보는 LOF가 잘 맞습니다. 실제 고장 라벨(fault)과 비교합니다.
   source: "헤르메스 합성 데이터 (examples/make_examples.py, 시드 고정)"
+- id: customer_churn_raw
+  name: 고객 이탈 — 지저분한 원본 점검
+  file: customer_churn_raw.csv
+  task: classification
+  target: churn
+  features: [age, gender, region, plan_fee, tenure_months, support_calls, monthly_income, days_since_login]
+  algorithm: random_forest
+  description: 고객 2,030행 이탈 데이터(이탈 8.5%)에 실무에서 흔한 비정상을 섞었습니다 — 나이의 '?'·'모름', 요금의 쉼표 숫자(그래서 문자로 읽힘), 소득 -999·접속일 9999 같은 특수 코드, 성별 표기 흔들림, 지역의 '-'·빈칸, 값이 하나뿐인 열, 중복 행 30개, 이탈 뒤에야 생기는 위약금 열(누수). 데이터 탐색 탭 맨 위 '데이터 점검' 카드를 보고 '정리한 사본 만들기'로 고친 뒤 원본과 성능을 비교해 보세요.
+  source: "헤르메스 합성 데이터 (examples/make_examples.py, 시드 고정)"
 - id: health_checkup
   name: 건강검진 입력 오류 찾기
   file: health_checkup.csv

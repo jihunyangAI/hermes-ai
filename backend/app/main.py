@@ -2,6 +2,7 @@
 
 import logging
 import asyncio
+import re
 import json
 import os
 import shutil
@@ -91,18 +92,21 @@ def examples():
     return datasets.example_catalog()
 
 
-def _dataset_payload(ds: dict) -> dict:
+def _dataset_payload(ds: dict, target: str | None = None, task: str | None = None) -> dict:
     prof = datasets.profile(ds)
-    return {"profile": prof, "preview": datasets.preview(ds), "hermes": hermes.dataset_insights(prof)}
+    t = target or prof["suggested_target"]
+    if task is None:  # 화면이 처음 고를 문제 유형과 같게 (분류/회귀)
+        task = next((c["task"] for c in prof["columns"] if c["name"] == t), None)
+    q = explore.explore(ds, "quality", t, task if task in ("classification", "regression") else None)  # 데이터 점검 (화면 카드와 같은 캐시)
+    return {"profile": prof, "preview": datasets.preview(ds), "hermes": hermes.dataset_insights(prof, target, task, q)}
 
 
 @app.post("/api/examples/{example_id}")
 def load_example(example_id: str):
     ds = datasets.load_example(example_id)
-    payload = _dataset_payload(ds)
     ex = next(e for e in datasets.example_catalog() if e["id"] == example_id)
+    payload = _dataset_payload(ds, ex["target"], ex["task"])
     payload["example"] = ex
-    payload["hermes"] = hermes.dataset_insights(payload["profile"], ex["target"], ex["task"])
     return payload
 
 
@@ -120,10 +124,10 @@ async def upload_dataset(file: UploadFile = File(...)):
                 if size > MAX_UPLOAD_MB << 20:
                     raise HTTPException(400, f"파일이 너무 큽니다 (최대 {MAX_UPLOAD_MB}MB).")
                 out.write(chunk)
-        ds = datasets.save_upload(tmp_path, file.filename or "data.csv")
+        ds = await asyncio.to_thread(datasets.save_upload, tmp_path, file.filename or "data.csv")
     finally:
         tmp_path.unlink(missing_ok=True)
-    return _dataset_payload(ds)
+    return await asyncio.to_thread(_dataset_payload, ds)  # 프로파일·데이터 점검은 몇 초 걸릴 수 있어 다른 요청(취소·대화)을 막지 않게
 
 
 @app.get("/api/datasets/{dataset_id}")
@@ -318,6 +322,45 @@ def save_output(exp_id: int):
         dest, i = folder / f"{stem}_{i}.csv", i + 1
     shutil.copyfile(src, dest)
     return {"path": str(dest)}
+
+
+@app.post("/api/datasets/{dataset_id}/clean")
+def clean_dataset(dataset_id: str, body: dict):
+    """데이터 점검에서 고른 정리를 적용한 사본을 새 데이터셋으로 등록해 바로 불러온다 (원본 파일은 그대로).
+    keep: 화면의 지금 설정(타겟·문제 유형·피처·모델) — 새 데이터셋에서도 그대로 이어 간다."""
+    from . import quality
+    ds = _dataset_or_404(dataset_id)
+    target, fixes, missing, keep = body.get("target"), body.get("fixes"), body.get("missing", "keep"), body.get("keep") or {}
+    if target is not None and not isinstance(target, str):
+        raise HTTPException(400, "target은 열 이름(문자열)이어야 합니다.")
+    if not isinstance(fixes, list) or not all(isinstance(f, str) for f in fixes) or not isinstance(missing, str) or not isinstance(keep, dict):
+        raise HTTPException(400, "fixes는 정리 항목 이름 목록, missing은 결측 처리 방식 이름이어야 합니다.")
+    unsup = keep.get("task") in ("clustering", "anomaly", "reduction")
+    src_df = datasets.read_dataset(ds)
+    try:
+        df, log = quality.clean(src_df, fixes, missing, target or None, drop_target_na=not unsup)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from None
+    if not log:
+        raise HTTPException(400, "고른 정리로 바뀌는 것이 없습니다. 원본을 그대로 쓰면 됩니다.")
+    if len(df) < 10:
+        raise HTTPException(400, f"정리하고 나니 행이 {len(df)}개뿐입니다. 빈 칸이 있는 행 지우기 대신 채우기를 골라 보세요.")
+    if df.shape[1] < 2:
+        raise HTTPException(400, "정리하고 나니 열이 하나뿐입니다. '값이 하나뿐인 열 빼기'를 끄고 다시 해 보세요.")
+    stem = re.sub(r"( \(정리\))+$", "", Path(ds["name"]).stem)
+    with tempfile.TemporaryDirectory() as tmp:
+        src = Path(tmp) / "clean.csv"
+        df.to_csv(src, index=False, encoding="utf-8-sig")
+        new = datasets.save_upload(src, f"{stem} (정리).csv")
+    task = keep.get("task") if isinstance(keep.get("task"), str) else None
+    payload = _dataset_payload(new, target if target in df.columns else None, task if task in ("classification", "regression") else None)
+    feats = [f for f in keep.get("features") or [] if isinstance(f, str) and f in df.columns]
+    added = [str(c) for c in df.columns if c not in src_df.columns]  # 정리가 새로 만든 '_결측' 표시 열은 원래 피처를 따라감
+    feats += [c for c in added if any(c.startswith(f"{f}_결측") for f in feats)]
+    payload["cleaned"] = {"from": ds["name"], "log": log, "n_before": int(ds.get("n_rows") or 0), "n_after": int(len(df)),
+                          "target": target if target in df.columns else None, "task": task, "features": feats,
+                          "algorithm": keep.get("algorithm") if isinstance(keep.get("algorithm"), str) else None}
+    return payload
 
 
 @app.post("/api/experiments/{exp_id}/output/dataset")

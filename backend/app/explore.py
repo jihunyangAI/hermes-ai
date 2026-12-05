@@ -454,6 +454,16 @@ def _cached(path: str, mtime: float, kind: str, a: str | None, b: str | None, c:
         return assoc_matrix(df, a or None)
     if kind == "missing":
         return missing_pattern(df)
+    if kind == "quality":  # 데이터 점검 (타겟이 있으면 불균형·누수도)
+        from .quality import check
+        rows = None
+        # 누수 점검용 연관 강도: 타겟 범주가 아주 많거나 열이 아주 많으면 오래 걸려 건너뜀 (업로드가 느려지지 않게)
+        if a and a in df.columns and df[a].nunique() <= 50 and df.shape[1] <= 120:
+            try:
+                rows = explore(ds, "association", a)["rows"]
+            except Exception:  # noqa: BLE001 - 누수 점검은 보조라 연관 계산이 안 돼도 나머지 점검은 보여 준다
+                rows = None
+        return check(df, a, rows, b)
     raise SpecError(f"알 수 없는 탐색 종류: {kind}")
 
 

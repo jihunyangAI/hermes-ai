@@ -290,6 +290,11 @@ def build_context(dataset_id: str, current: dict | None, experiment_id: int | No
         "current_settings": {**(current or {}), "hyperparams": _public_hp((current or {}).get("hyperparams"))} if (current or {}).get("hyperparams") else current or {},
         "algorithms": _algorithms_brief(),
     }
+    try:  # 데이터 점검: 종류·심각도·열 이름·개수만 (값 예시는 보내지 않음)
+        from . import explore, quality
+        ctx["data_quality"] = quality.llm_summary(explore.explore(ds, "quality", (current or {}).get("target") or prof["suggested_target"]))
+    except Exception:  # noqa: BLE001 - 점검 실패가 대화를 막지 않게
+        pass
     if experiment_id:
         exp = store.get_experiment(experiment_id)
         if exp and exp["dataset_id"] == dataset_id:

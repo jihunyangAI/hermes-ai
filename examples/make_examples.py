@@ -466,3 +466,37 @@ for k, i in enumerate(days):
 df = pd.DataFrame({"date": d.strftime("%Y-%m-%d"), "visitors": visits.round(), "incident": incident})
 save(df, "web_traffic.csv")
 print("7단계 예제 저장 완료")
+
+# ================================================================ 8단계: 데이터 점검 예제 (지저분한 원본)
+# 고객 2,000명 이탈 데이터에 흔한 비정상을 일부러 섞음: 빈 값 표기('?', '모름', '-', 빈칸), 쉼표 숫자,
+# 특수 코드(-999, 9999), 범주 표기 흔들림(대소문자·공백), 값이 하나뿐인 열, 중복 행 30개, 이탈 후에야 생기는 누수 열, 이탈 8.5% 불균형
+rng8 = np.random.default_rng(808)
+n = 2000
+age = rng8.integers(19, 75, n)
+tenure = rng8.gamma(2.0, 14, n).round().clip(1, 120)
+calls = rng8.poisson(1.2, n)
+fee = rng8.choice([29000, 39000, 49000, 69000], n, p=[0.3, 0.35, 0.25, 0.1]).astype(float)
+income = rng8.lognormal(np.log(380), 0.45, n).round()
+last_login = rng8.exponential(9, n).round()
+z = -3.2 - 0.03 * tenure + 0.55 * calls + 0.000025 * (fee - 39000) + 0.06 * last_login
+churn = (rng8.random(n) < 1 / (1 + np.exp(-z))).astype(int)
+df = pd.DataFrame({
+    "customer_id": [f"C{i:05d}" for i in range(1, n + 1)],
+    "age": age.astype(object), "gender": rng8.choice(["Male", "Female"], n).astype(object),
+    "region": rng8.choice(["서울", "경기", "부산", "대구", "광주"], n, p=[0.3, 0.3, 0.2, 0.1, 0.1]).astype(object),
+    "plan_fee": fee.astype(object), "tenure_months": tenure, "support_calls": calls,
+    "monthly_income": income, "days_since_login": last_login, "data_source": "crm_export",
+    "cancel_fee_charged": churn * rng8.choice([10000, 15000], n), "churn": churn,
+})
+pick = lambda k: rng8.choice(n, k, replace=False)  # noqa: E731
+df.loc[pick(60), "age"] = rng8.choice(["?", "모름"], 60)
+g = pick(120)
+df.loc[g, "gender"] = [{"Male": rng8.choice(["male", "MALE", "Male "]), "Female": rng8.choice(["female", " Female"])}[v] for v in df.loc[g, "gender"]]
+df.loc[pick(50), "region"] = rng8.choice(["-", " "], 50)
+f = pick(300)
+df.loc[f, "plan_fee"] = [f"{int(v):,}" for v in fee[f]]  # 쉼표 숫자 → 열 전체가 문자로 읽힘
+df.loc[pick(40), "monthly_income"] = -999
+df.loc[pick(25), "days_since_login"] = 9999
+df = pd.concat([df, df.iloc[pick(30)]], ignore_index=True)  # 같은 행 두 번 (중복 내보내기)
+save(df, "customer_churn_raw.csv")
+print("8단계 예제 저장 완료")

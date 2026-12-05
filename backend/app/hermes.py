@@ -13,13 +13,29 @@ def _pct(x: float) -> str:
     return f"{x * 100:.1f}%"
 
 
-def dataset_insights(prof: dict, target: str | None = None, task: str | None = None) -> dict:
+def _quality_points(q: dict | None, with_target: bool) -> list[str]:
+    """데이터 점검 결과 중 심각·주의 항목을 짧게 (제목에는 열 이름과 개수만 들어 있음)."""
+    if not q:
+        return []
+    tgt_ids = {"imbalance", "rare_class", "leakage", "target_missing"}
+    items = [i for i in q["issues"] if i["level"] in ("bad", "warn") and (with_target or i["id"] not in tgt_ids)]
+    if not items:
+        return ["데이터 점검: 눈에 띄는 비정상(숨은 결측 표기·특수 코드·중복 행·표기 흔들림 등)이 없습니다."]
+    bad = sum(i["level"] == "bad" for i in items)
+    head = f"데이터 점검에서 {len(items)}건을 찾았습니다" + (f" (심각 {bad}건)" if bad else "") + ": "
+    shown = "; ".join(i["title"] for i in items[:4]) + (f" 외 {len(items) - 4}건" if len(items) > 4 else "")
+    return [head + shown + ". 데이터 탐색 탭 맨 위 '데이터 점검' 카드에서 자세히 보고, 정리한 사본을 만들 수 있습니다."]
+
+
+def dataset_insights(prof: dict, target: str | None = None, task: str | None = None, quality: dict | None = None) -> dict:
     n, cols = prof["n_rows"], prof["columns"]
     points = [f"{n:,}행 × {prof['n_cols']}열 데이터입니다."]
     missing = sorted((c for c in cols if c["missing"]), key=lambda c: -c["missing"])
     if missing:
         desc = ", ".join(f"`{c['name']}` {_pct(c['missing'] / n)}" for c in missing[:5])
         points.append(f"결측치가 있는 열이 {len(missing)}개 있습니다: {desc}. 머신러닝 모델은 자동으로 대체하고, 통계 모델은 해당 행을 제외합니다.")
+    elif any(i["id"] in ("hidden_na", "sentinel") for i in (quality or {}).get("issues", [])):
+        points.append("빈 칸으로 읽힌 결측은 없지만, 빈 값을 뜻하는 표기나 특수 코드가 있습니다 (아래 데이터 점검 참고).")
     else:
         points.append("결측치가 없습니다.")
     ids = [c["name"] for c in cols if c["id_like"]]
@@ -30,6 +46,7 @@ def dataset_insights(prof: dict, target: str | None = None, task: str | None = N
                 "reduction": "차원축소(여러 변수를 몇 개의 축으로 요약)"}[task]
         points.append(f"예제 설정: 타겟 없이 {what}를 합니다 (비지도학습 — 학습/테스트 분할 없이 전체 행 사용)."
                       + (f" `{target}` 열은 계산에 쓰지 않고, 결과를 실제 값과 맞춰 보는 정답 비교에만 씁니다." if target else ""))
+        points += _quality_points(quality, False)
         return {"points": points, "recommended_algorithm": {"clustering": "kmeans", "anomaly": "isolation_forest", "reduction": "pca"}[task],
                 "suggested_target": target or prof["suggested_target"], "task": task}
     tgt = next(c for c in cols if c["name"] == (target or prof["suggested_target"]))
@@ -38,10 +55,12 @@ def dataset_insights(prof: dict, target: str | None = None, task: str | None = N
         points.append(f"예제 설정에 따라 `{tgt['name']}`을(를) 분석합니다 → {TASK_LABEL[task]}.")
     else:
         points.append(f"타겟 후보로 `{tgt['name']}`을(를) 골랐습니다 → {TASK_LABEL[task]} 문제로 보입니다.")
-    if task == "classification" and tgt.get("top"):
-        counts = [t["count"] for t in tgt["top"]]
-        if len(counts) >= 2 and counts[0] / sum(counts) > 0.8:
-            points.append(f"클래스 불균형이 큽니다 (최다 클래스 {_pct(counts[0] / sum(counts))}). 정확도보다 F1·AUC를 함께 보세요.")
+    with_target = (quality or {}).get("target") == tgt["name"]
+    if task == "classification" and not with_target:  # 점검이 다른 타겟 기준이면 여기서 따로 (수치 0/1 타겟도 values로)
+        counts = sorted([t["count"] for t in (tgt.get("values") or tgt.get("top") or [])], reverse=True)
+        if len(counts) >= 2 and counts[-1] / sum(counts) < 0.25 and tgt["unique"] <= 20:
+            points.append(f"클래스 불균형이 있습니다 (가장 작은 클래스 {_pct(counts[-1] / sum(counts))}). 정확도보다 F1·재현율·AUC를 함께 보세요.")
+    points += _quality_points(quality, with_target)
     rec = "random_forest"
     return {"points": points, "recommended_algorithm": rec, "suggested_target": tgt["name"], "task": task}
 

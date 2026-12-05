@@ -220,15 +220,17 @@ export default function App() {
     setVizTab('data')
     setResTab('summary')
     const ex = p.example
+    const kept = p.cleaned // 데이터 점검의 정리한 사본: 정리 전 화면 설정(타겟·문제 유형·피처·모델)을 이어 감
     const columns = p.profile.columns
-    const t = ex?.target ?? p.hermes.suggested_target
+    const t = ex?.target ?? kept?.target ?? p.hermes.suggested_target
     const col = columns.find((c) => c.name === t)
-    const unsup = isUnsupervised(ex?.task)
+    const task0 = ex?.task ?? kept?.task ?? undefined
+    const unsup = isUnsupervised(task0)
     setTarget(t)
-    setReference(unsup ? ex?.target ?? '' : '')
-    setTask(ex && (ex.task === 'classification' || ex.task === 'regression') ? ex.task : col?.task ?? 'classification')
+    setReference(unsup ? ex?.target ?? kept?.target ?? '' : '')
+    setTask(task0 === 'classification' || task0 === 'regression' ? task0 : col?.task ?? 'classification')
     const derived = ['군집', '군집_확률', '이상치', '이상_점수', '추세', '계절', '나머지', '평소_예상', '로버스트_z', '이상'] // 실험 결과로 붙은 열은 기본 피처에서 뺌
-    setFeatures(ex?.features ?? columns.filter((c) => c.name !== t && !c.id_like && c.name !== ex?.group
+    setFeatures(ex?.features ?? (kept?.features.length ? kept.features : null) ?? columns.filter((c) => c.name !== t && !c.id_like && c.name !== ex?.group
       && !(p.from_experiment && derived.includes(c.name))).map((c) => c.name))
     setGroup(ex?.group ?? null)
     keepExog.current = !!ex?.features && !!allAlgos.find((x) => x.id === ex.algorithm)?.exog // 수요예측 예제가 정한 영향 변수는 그대로
@@ -261,7 +263,7 @@ export default function App() {
       refreshHistory(p.profile.dataset.id)
       return
     }
-    const a = allAlgos.find((x) => x.id === (ex?.algorithm ?? p.hermes.recommended_algorithm))
+    const a = allAlgos.find((x) => x.id === (ex?.algorithm ?? kept?.algorithm ?? p.hermes.recommended_algorithm))
     if (a) {
       selectAlgo(a)
       if (ex?.hyperparams) setHp({ ...defaultsOf(a), ...ex.hyperparams })
@@ -606,7 +608,7 @@ export default function App() {
         />
         <VizPanel
           payload={payload} target={unsupervised ? reference : target} task={effectiveTask} experiment={experiment} history={history} algoName={algoName}
-          tab={vizTab} onTab={setVizTab} onPick={pickExperiment} onAsk={askChart} onNotify={notify}
+          tab={vizTab} onTab={setVizTab} onPick={pickExperiment} onAsk={askChart} onNotify={notify} onDataset={applyDataset} keep={{ task: effectiveTask, features, algorithm: algo?.id ?? null }}
         />
         <ResultPanel
           experiment={experiment} stale={stale} preview={preview} previewError={previewError} warnings={warnings}
