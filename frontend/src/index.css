@@ -839,3 +839,8 @@ input[type='range'], input[type='checkbox'], input[type='radio'] { accent-color:
 .badge.qflag.bad { background: var(--bad-soft); color: var(--bad); }
 .badge.qflag.warn { background: var(--warn-soft); color: var(--warn); }
 .qc-cols .chip { font-size: var(--fs-xs); padding: 1px 9px; border-radius: 999px; }
+
+/* 점검 카드에서 '분포 보기'로 옮겨 온 카드를 잠깐 강조 */
+.card.flash { animation: card-flash 1.6s ease-out; }
+@keyframes card-flash { 0%, 30% { box-shadow: 0 0 0 3px var(--signal); } 100% { box-shadow: 0 0 0 3px transparent; } }
+@media (prefers-reduced-motion: reduce) { .card.flash { animation: none; outline: 3px solid var(--signal); } }

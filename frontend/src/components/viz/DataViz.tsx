@@ -40,6 +40,18 @@ export function DataViz({ payload, target, keep, onDataset, onNotify }: { payloa
   const colName = picked && cols.some((c) => c.name === picked) ? picked
     : cols.find((c) => c.name !== target && !c.id_like)?.name ?? cols[0]?.name ?? ''
   useEffect(() => { setPicked('') }, [id])
+  // 점검 카드의 '분포 보기': 열을 바꾸고 아래쪽 분포 카드까지 스크롤해 잠깐 강조 (그대로 두면 화면 위쪽에선 바뀐 게 안 보임)
+  const showColumn = (c: string) => {
+    setPicked(c)
+    let tries = 0
+    const go = () => {
+      const el = document.querySelector<HTMLElement>(`[data-chart="${CSS.escape(`분포_${c}`)}"]`)
+      if (!el) { if (++tries < 20) setTimeout(go, 50); return }
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+      el.classList.remove('flash'); void el.offsetWidth; el.classList.add('flash')
+    }
+    setTimeout(go, 0)
+  }
   const qTask = keep && (keep.task === 'classification' || keep.task === 'regression') ? keep.task : null // 회귀면 불균형 점검 안 함
   const qst = useExplore(id ? () => api.explore(id, 'quality', { a: hasTarget ? target : null, b: qTask }) : null, [id, hasTarget ? target : '', qTask])
   const flags = useMemo(() => {
@@ -56,7 +68,7 @@ export function DataViz({ payload, target, keep, onDataset, onNotify }: { payloa
   return (
     <div className="viz-grid">
       {payload.cleaned && <CleanedNote cleaned={payload.cleaned} />}
-      {qst.data ? <QualityCard q={qst.data} cols={cols} onPick={setPicked} datasetId={id} target={hasTarget ? target : ''} keep={keep} onDataset={onDataset} onNotify={onNotify} />
+      {qst.data ? <QualityCard q={qst.data} cols={cols} onPick={showColumn} datasetId={id} target={hasTarget ? target : ''} keep={keep} onDataset={onDataset} onNotify={onNotify} />
         : <ChartCard wide exportable={false} name="데이터_점검" title="데이터에 이상한 곳이 있나"><Loading st={qst} /></ChartCard>}
       <OverviewCard cols={cols} n={n} target={target} current={colName} onPick={setPicked} flags={flags} />
       {hasTarget && <AssocCard id={id} target={target} current={colName} onPick={setPicked} />}
