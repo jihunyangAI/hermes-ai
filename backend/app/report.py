@@ -26,7 +26,7 @@ MAX_PNG_BYTES = 8 * 1024 * 1024
 METRIC_LABEL = {
     "accuracy": "정확도", "f1_macro": "F1 (macro)", "roc_auc": "ROC AUC", "rmse": "RMSE", "mae": "MAE", "r2": "R²",
     "silhouette": "실루엣", "calinski_harabasz": "Calinski-Harabasz", "davies_bouldin": "Davies-Bouldin", "ari": "ARI", "nmi": "NMI",
-    "p_value": "p값", "concordance": "C-index", "skill": "단순 예측 대비 개선", "naive_rmse": "단순 예측 RMSE",
+    "p_value": "p값", "concordance": "C-index", "skill": "단순 예측 대비 개선", "naive_rmse": "단순 예측 RMSE", "interval_coverage": "95% 구간 적중률",
     "mape": "MAPE", "wape": "WAPE", "precision_at_k": "정밀도@K", "recall_at_k": "재현율@K", "ndcg_at_k": "NDCG@K", "hit_rate": "적중률",
     "coverage": "커버리지", "ndcg_vs_popularity": "인기 기반 대비 NDCG", "n_users": "사용자 수", "n_items": "상품 수", "n_eval_users": "검증 사용자 수",
     "density": "채워진 칸 비율", "n_rules": "규칙 수", "n_test_ratings": "숨긴 평점 수",

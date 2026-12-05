@@ -394,6 +394,10 @@ export interface TuneR {
   spearman?: number | null
   same_best?: boolean | null
   r_best_index?: number
+  /** 값을 바꿔도 R 모델 코드가 같은 하이퍼파라미터 (R 버전이 쓰지 않음) */
+  r_ignored?: { key: string; label: string }[]
+  /** 후보마다: R 코드가 똑같은 앞쪽 후보 번호 (0부터, 없으면 null) */
+  r_same_as?: (number | null)[]
   runtime_sec: number
   log: string
 }
@@ -740,6 +744,7 @@ export const METRIC_LABEL: Record<string, string> = {
   wape: 'WAPE (전체 수요 대비 오차)',
   naive_rmse: 'RMSE (단순 예측)',
   skill: '단순 예측 대비 개선',
+  interval_coverage: '95% 구간 적중률 (검증)',
   ljung_box_p: '잔차 자기상관 p',
   aic: 'AIC',
   n: '분석 행 수',

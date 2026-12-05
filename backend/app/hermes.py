@@ -702,6 +702,18 @@ def _forecast_points(algo_id: str, r: dict, hp: dict):
         else:
             issues.append({"issue": f"단순 예측({naive})보다 오차가 {-sk:.0%} 큽니다 → 모형이 패턴을 잘못 잡았거나 검증 구간에 구조 변화가 있습니다.",
                            "fix": "계절 주기·차분·로그 변환 설정을 바꾸거나, 다른 시계열 모델과 비교하세요"})
+    cov, sc = m.get("interval_coverage"), fc.get("interval_scale") or {}
+    if algo_id == "prophet" and sc and max(sc.get("test", 1), sc.get("future", 1)) > 1.01:
+        points.append(f"Prophet 자체 예측 구간은 좁게 나오기 쉬워, 실제 오차에 맞게 넓혔습니다: 검증 구간 ×{sc.get('test', 1):.2f} "
+                      f"(학습 구간 안 예비 검증 기준), 미래 예측 ×{sc.get('future', 1):.2f} (검증 구간 기준).")
+    if cov is not None and n_test >= 10:
+        inside = round(cov * n_test)
+        if cov < 0.8:
+            issues.append({"issue": f"검증 구간에서 실제 값이 95% 예측 구간 안에 든 비율이 {cov:.0%} ({inside}/{n_test}시점)뿐입니다 → 구간이 실제 불확실성보다 좁습니다.",
+                           "fix": "미래 예측 구간도 이만큼 낙관적일 수 있으니 넓게 해석하거나, 로그 변환·계절 방식을 바꿔 오차를 줄여 보세요"})
+        else:
+            points.append(f"검증 구간에서 실제 값이 95% 예측 구간 안에 든 비율 {cov:.0%} ({inside}/{n_test}시점)"
+                          + (" → 구간 폭이 실제 오차와 잘 맞습니다." if cov < 1 else " → 구간이 다소 넉넉할 수 있습니다."))
     lb = m.get("ljung_box_p")
     if lb is not None:
         if lb < 0.05:

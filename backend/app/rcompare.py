@@ -21,6 +21,7 @@ LABEL = {"precision_at_k": "정밀도@K", "recall_at_k": "재현율@K", "ndcg_at
          "relative_error": "재구성 오차 비율", "sparsity": "희소성", "accuracy_all": "정확도 (전체 피처)", "f1_macro_all": "F1 (전체 피처)",
          "r2_all": "R² (전체 피처)", "rmse_all": "RMSE (전체 피처)", "n_selected": "고른 피처 수", "n_features": "전체 피처 수",
          "mape": "MAPE (평균 백분율 오차)", "naive_rmse": "RMSE (단순 예측)", "skill": "단순 예측 대비 개선", "aic": "AIC",
+         "interval_coverage": "95% 구간 적중률 (검증)",
          "ljung_box_p": "잔차 자기상관 p (Ljung-Box)", "n": "분석 행 수", "n_events": "사건 수", "median_survival": "중앙 생존시간",
          "logrank_chi2": "로그순위 카이제곱", "concordance": "일치도 (C-index)", "lr_chi2": "우도비 카이제곱", "lr_p_value": "우도비 검정 p"}
 
@@ -215,6 +216,11 @@ def compare(algo: dict, py: dict, r: dict, same_split: bool, labels: dict | None
 
 
 def _verdict(algo: dict, metrics: list[dict], coefs: list[dict], same_split: bool, agr: dict | None = None) -> dict:
+    # 구간 적중률은 1/검증 시점 수 단위로 움직여, 구간 끝에 걸린 한 시점만으로도 크게 갈림 → 판정은 예측값(forecast_rel_diff)으로
+    metrics = [m for m in metrics if m["key"] != "interval_coverage"]
+    if algo["id"] == "prophet":
+        # 변화점 수는 0.01 경계에서 하나씩 갈릴 수 있어 판정에서 뺌
+        coefs = [c for c in coefs if c["key"] != "changepoints_used"]
     pairs = [(m["python"], m["r"]) for m in metrics + coefs if m["python"] is not None and m["r"] is not None]
     missing = [c["label"] for c in coefs if c["python"] is None or c["r"] is None]
     exact = bool(pairs) and all(_close(a, b, 1e-6) for a, b in pairs) and not missing
@@ -276,6 +282,9 @@ def _verdict(algo: dict, metrics: list[dict], coefs: list[dict], same_split: boo
             points.append(f"예측값의 최대 상대 차이 **{fd:.2e}**"
                           + (" — 두 언어의 예측이 사실상 같습니다." if fd < 1e-3 else " — 예측이 조금 다릅니다." if fd < 0.02 else " — 예측이 꽤 다릅니다.")
                           + ("" if agr["same_order"] else " 자동 탐색이 고른 차수가 서로 다릅니다 (AIC가 비슷한 후보가 여럿)."))
+        if algo["id"] == "prophet":
+            points.append("Prophet은 Python(cmdstanpy)과 R(rstan)의 최적화 경로가 조금 달라 예측이 0.1% 안팎 다를 수 있습니다. "
+                          "예측 구간은 난수 표본으로 만들어 언어마다 조금 다르고, 변화점 수는 판정에서 뺐습니다.")
     elif algo["input_mode"] == "unsupervised" or algo["template"] == "ts_anomaly":
         points.append("시계열 이상 탐지는 검증 구간 없이 **두 언어 모두 같은 전체 시점**을 분해했습니다." if algo["template"] == "ts_anomaly"
                       else "비지도학습은 데이터를 나누지 않고 **두 언어 모두 같은 전체 행**으로 실행했습니다.")

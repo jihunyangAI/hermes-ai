@@ -762,11 +762,37 @@ def test_tuning_rerun_in_r():
     assert len(both) == len(out["rows"])  # 로지스틱 후보 모두 R에서도 학습됨 (elasticnet 수렴 포함)
     assert all(abs(x["python"] - x["r"]) < 0.02 for x in both), out["rows"]  # 같은 조각 · 같은 대체 규칙 → 거의 같은 점수
     assert out["same_best"] is not None and out["spearman"] is not None
+    assert out["r_ignored"] == [] and len(out["r_same_as"]) == len(out["rows"])  # glmnet은 탐색한 값을 모두 씀
     # 결과는 실험의 탐색 기록에 저장
     assert client.get(f"/api/experiments/{e['id']}").json()["tuning"]["r"]["status"] == "success"
     # 탐색 없이 실행한 실험은 거절
     plain = client.post("/api/experiments", json={"dataset_id": ds, "algorithm_id": "linear_model", "target": "survived", "features": TITANIC}).json()
     assert client.post(f"/api/experiments/{plain['id']}/r/tune").status_code == 400
+
+
+def test_r_tune_ignored_hyperparams():
+    """값을 바꿔도 R 모델 코드가 같은 하이퍼파라미터를 찾고, R에서 같은 모델이 되는 후보를 묶는다."""
+    ds = _load("titanic")
+    spec = codegen.build_spec({"dataset_id": ds, "algorithm_id": "mlp", "target": "survived", "features": TITANIC, "hyperparams": {}})
+    cands = [{"params": {"hidden_layers": "32", "learning_rate_init": 0.001}},
+             {"params": {"hidden_layers": "32", "learning_rate_init": 0.01}},  # 학습률만 다름 → R(nnet)에서는 후보 1과 같은 모델
+             {"params": {"hidden_layers": "64", "learning_rate_init": 0.001}}]
+    out = codegen.r_tune_ignored(spec, cands)
+    assert [g["key"] for g in out["r_ignored"]] == ["learning_rate_init"] and out["r_same_as"] == [None, 0, None]
+    spec = codegen.build_spec({"dataset_id": ds, "algorithm_id": "random_forest", "target": "survived", "features": TITANIC, "hyperparams": {}})
+    out = codegen.r_tune_ignored(spec, [{"params": {"n_estimators": 100, "max_depth": 5}}, {"params": {"n_estimators": 200, "max_depth": 10}}])
+    assert out["r_ignored"] == [] and out["r_same_as"] == [None, None]
+
+
+def test_tabnet_small_data_warning():
+    ds = _load("iris")
+    r = client.post("/api/experiments/preview", json={"dataset_id": ds, "algorithm_id": "tabnet", "target": "species",
+                                                      "features": IRIS, "hyperparams": {}})
+    assert r.status_code == 200, r.text
+    assert any("TabNet" in w and "150행" in w for w in r.json()["warnings"])
+    r = client.post("/api/experiments/preview", json={"dataset_id": ds, "algorithm_id": "random_forest", "target": "species",
+                                                      "features": IRIS, "hyperparams": {}})
+    assert not any("TabNet" in w for w in r.json()["warnings"])
 
 
 def test_tuning_review_fixes():
@@ -1318,8 +1344,17 @@ def test_prophet_forecast():
     assert len(res["forecast"]["future"]) == 12 and all(lo <= f <= hi for lo, f, hi in
                                                          zip(res["forecast"]["future_lo"], res["forecast"]["future"], res["forecast"]["future_hi"]))
     assert {c["term"] for c in res["coefficients"]} == {"trend_slope", "changepoints_used"}
-    assert any("추세" in p for p in exp["hermes"]["points"]) and "Python 전용" in exp["code_r"]
-    assert client.post(f"/api/experiments/{exp['id']}/r").status_code == 400
+    assert any("추세" in p for p in exp["hermes"]["points"]) and "library(prophet)" in exp["code_r"]
+    # 구간 보정: 배율은 1 이상이고, 검증 구간 적중률이 지표로 나옴
+    sc = res["forecast"]["interval_scale"]
+    assert sc["test"] >= 1 and sc["future"] >= 1 and 0 <= res["metrics"]["interval_coverage"] <= 1
+    if not RSCRIPT:
+        return
+    rr = client.post(f"/api/experiments/{exp['id']}/r").json()
+    assert rr["status"] == "success", f"{rr['error']}\n{rr['log'][-3000:]}"
+    cmp_ = rr["comparison"]
+    assert cmp_["agreement"]["forecast_rel_diff"] < 0.01, cmp_["agreement"]
+    assert cmp_["verdict"]["level"] in ("match", "close"), cmp_["verdict"]
 
 
 # ---------------------------------------------------------------- 1단계 코드 리뷰 반영
@@ -1842,7 +1877,7 @@ def test_forecast_examples(example):
     assert exp["status"] == "success", exp.get("error", "") + "\n" + exp.get("log", "")[-3000:]
     r, m = exp["result"], exp["result"]["metrics"]
     f = r["forecast"]
-    assert r["task"] == "forecast" and {"rmse", "mae", "naive_rmse", "skill"} <= set(m)
+    assert r["task"] == "forecast" and {"rmse", "mae", "naive_rmse", "skill", "interval_coverage"} <= set(m)
     n = len(f["y"])
     assert len(f["x"]) == n and f["n_train"] + r["n_test"] == n and len(f["test_pred"]) == r["n_test"]
     h = (ex.get("hyperparams") or {}).get("horizon", 12)

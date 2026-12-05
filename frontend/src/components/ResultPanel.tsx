@@ -696,23 +696,35 @@ function TuneRView({ t, r }: { t: Tuning; r: TuneR }) {
       : { tone: 'warn', text: 'R은 다른 후보를 최적으로 골랐습니다 — 상위 후보끼리 점수 차가 작으면 구현 차이(난수·알고리즘 세부)로 순서가 바뀔 수 있습니다' }
   const rVals = r.rows.map((x) => x.r).filter((v): v is number => v != null)
   const ties = rVals.length - new Set(rVals.map((v) => v.toFixed(10))).size
+  const ignored = r.r_ignored ?? []
+  const sameAs = r.r_same_as ?? []
+  const nSame = sameAs.filter((s) => s != null).length
   return (
     <div className="tune-r-body">
       <p className={`small ${verdict.tone === 'good' ? 'good-text' : 'warn-text'}`}>
         {verdict.text}. 순위 상관(스피어만) {rho == null ? '—' : fmt(rho, 3)}{rho != null && (rho >= 0.8 ? ' (순위가 거의 같음)' : rho >= 0.5 ? ' (대체로 비슷)' : ' (순위가 꽤 다름)')}
         {' '}· R {r.runtime_sec}초{!r.same_folds && t.method !== 'halving' && ' · 조각 정보가 없어 R이 조각을 새로 나눴습니다'}
         {t.method === 'halving' && ' · Halving은 Python 점수가 마지막 단계 행 수 기준이고 R은 학습 데이터 전체 기준입니다'}
-        {ties > 0 && ` · R 점수가 똑같은 후보가 ${ties + 1}개 이상 — R 버전이 일부 하이퍼파라미터(예: 학습률·활성화 함수)를 쓰지 않아 같은 모델이 됐을 수 있습니다`}
+        {ties > 0 && nSame === 0 && ignored.length === 0 && ` · R 점수가 똑같은 후보가 ${ties + 1}개 이상 있습니다`}
       </p>
+      {ignored.length > 0 && (
+        <p className="small muted">
+          R 버전이 쓰지 않는 하이퍼파라미터: {ignored.map((g) => `${g.label}(${g.key})`).join(', ')} — 값을 바꿔도 R 모델 코드가 같습니다.
+          {' '}이 값만 다른 후보는 R에서 같은 모델이라 점수가 똑같고, Python과 순위가 갈리는 원인이 됩니다.
+          {nSame > 0 && ` 후보 ${r.rows.length}개 중 ${nSame}개가 앞쪽 후보와 R에서 같은 모델입니다 (표의 '= 후보 N').`}
+        </p>
+      )}
       <table className="tbl cmp">
         <thead><tr><th>후보</th><th>Python CV</th><th>R CV (± 표준편차)</th>{keys.map((k) => <th key={k}>{k}</th>)}</tr></thead>
         <tbody>
           {r.rows.map((x, i) => (
             <tr key={i} className={i === r.r_best_index ? 'sig' : x.current ? 'cur' : ''}>
-              <td>{i + 1}{i === pyBest ? ' Py 최적' : ''}{i === r.r_best_index ? ' R 최적' : ''}{x.current ? ' (현재)' : ''}</td>
+              <td>{i + 1}{i === pyBest ? ' Py 최적' : ''}{i === r.r_best_index ? ' R 최적' : ''}{x.current ? ' (현재)' : ''}
+                {sameAs[i] != null && <span className="muted" title="R 모델 코드가 이 후보와 똑같습니다"> = 후보 {sameAs[i]! + 1}</span>}</td>
               <td>{fmt(x.python)}</td>
               <td>{x.r == null ? '학습 실패' : <>{fmt(x.r)} ± {fmt(x.r_sd)}</>}</td>
-              {keys.map((k) => <td key={k} className="muted">{typeof x.params[k] === 'number' ? fmt(x.params[k] as number, 4) : String(x.params[k] ?? '')}</td>)}
+              {keys.map((k) => <td key={k} className="muted" style={ignored.some((g) => g.key === k) ? { textDecoration: 'line-through' } : undefined}
+                title={ignored.some((g) => g.key === k) ? 'R 버전은 이 값을 쓰지 않습니다' : undefined}>{typeof x.params[k] === 'number' ? fmt(x.params[k] as number, 4) : String(x.params[k] ?? '')}</td>)}
             </tr>
           ))}
         </tbody>

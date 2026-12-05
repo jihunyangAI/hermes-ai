@@ -54,7 +54,8 @@ local({
   res <- list(metrics = result_metrics, n_train = n_train, n_test = N_TEST,
               coefficients = lapply(seq_len(nrow(coef_table)), function(i) as.list(coef_table[i, ])),
               forecast = list(test_pred = pred, test_lo = lo, test_hi = hi, future = future, future_lo = future_lo, future_hi = future_hi{% if algo.id == "arima" %},
-                              order = ORDER, seasonal_order = SEASONAL_ORDER{% endif %}))
+                              order = ORDER, seasonal_order = SEASONAL_ORDER{% elif algo.id == "prophet" %},
+                              interval_scale = list(test = SCALE_TEST, future = SCALE_FUTURE){% endif %}))
 {% elif algo.template == "ts_anomaly" %}
   res <- list(metrics = result_metrics, n_rows = n)
   writeLines(paste(as.integer(flag), format(score, digits = 10)), file.path(dirname(Sys.getenv("HERMES_RESULT")), "labels.txt"))

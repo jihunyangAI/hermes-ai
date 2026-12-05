@@ -237,7 +237,11 @@ def run_r_tune(exp_id: int):
     if out["status"] == "success":
         r = run.result["tune_r"]
         rows = [{**c, "r": r["mean"][i], "r_sd": r["sd"][i]} for i, c in enumerate(cands)]
-        out.update(rows=rows, **_rank_agreement(rows))
+        try:  # 설명용 부가 정보라 실패해도 R 결과는 저장
+            extra = codegen.r_tune_ignored(spec, cands)
+        except Exception:  # noqa: BLE001
+            extra = {}
+        out.update(rows=rows, **_rank_agreement(rows), **extra)
     elif not out["error"]:
         out["error"] = "R 결과가 없습니다."
     store.set_tuning(exp_id, {**t, "r": out, "code_r": code})

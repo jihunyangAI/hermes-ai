@@ -158,6 +158,10 @@ def build_spec(payload: dict) -> Spec:
             leaky = corr[corr > 0.99].index.tolist()
             if leaky:
                 warnings.append(f"타겟과 거의 같은 피처가 있습니다 (데이터 누수 의심): {', '.join(map(str, leaky))}")
+        n_rows = int(y.notna().sum())
+        if algo["id"] == "tabnet" and n_rows < 1000:
+            warnings.append(f"데이터가 {n_rows:,}행으로 작습니다. TabNet은 수천 행 이상에서 힘을 쓰는 모델이라, 이 크기에서는 "
+                            "랜덤포레스트·LightGBM 같은 트리 모델이 더 정확하고 빠를 가능성이 큽니다. 함께 실행해 비교해 보세요.")
 
     if task == "test":
         cv_folds = 0  # 가설검정은 학습/평가가 없어 교차검증 대상이 아님
@@ -917,7 +921,7 @@ def _packages(spec: Spec) -> tuple[str, list[str]]:
     if spec.algo["template"] == "select":
         return "pandas numpy scipy scikit-learn", ["glmnet"] + (["ranger"] if a == "permutation_select" else [])
     if spec.algo["template"] == "timeseries":
-        return "pandas numpy scipy statsmodels" + (" prophet" if a == "prophet" else ""), []
+        return "pandas numpy scipy statsmodels" + (" prophet" if a == "prophet" else ""), ["prophet"] if a == "prophet" else []
     if spec.algo["template"] == "ts_anomaly":
         return "pandas numpy statsmodels", []
     if spec.algo["template"] == "demand":
@@ -1152,27 +1156,68 @@ def r_tune_candidates(tuning: dict) -> list[dict]:
     return [{"params": t["params"], "python": t.get("mean"), "current": bool(t.get("current"))} for t in top]
 
 
-def generate_r_tune(spec: Spec, candidates: list[dict], scoring: str, folds: int = 5) -> str:
-    """Python이 시험한 후보를 R로 같은 교차검증 조각에서 다시 평가하는 코드. 후보마다 제어판과 똑같은 R 모델 코드를 쓴다
-    (ml.R.j2를 후보 값으로 그린 뒤 '4. 모델 학습'~평가 함수 부분을 떼어 후보 함수로 감쌈)."""
+def _r_tune_block(spec: Spec, params: dict) -> tuple[str, str]:
+    """후보 값으로 그린 R 코드를 (앞부분, '4. 모델 학습'~평가 함수 부분)으로 나눔."""
     from dataclasses import replace
 
     from .registry import resolve_hyperparams
 
+    START, MID = "# 4. 모델 학습", "# 5. 평가"
+    ENDS = ("# 변수 중요도 (순열", 'cat("[테스트 성능]')
+    hp = resolve_hyperparams(spec.algo, spec.task, {**spec.hyperparams, **params})
+    r = generate(replace(spec, hyperparams=hp, cv_folds=0, deep=False), 0)["r"]
+    a, b = r.index(START), r.index(MID)
+    e = min(i for i in (r.find(x, b) for x in ENDS) if i > 0)
+    return r[:a], r[a:e].rstrip()
+
+
+def _r_code_only(block: str) -> str:
+    """주석을 뺀 R 코드 (주석에만 값이 적힌 하이퍼파라미터는 모델에 영향이 없음)."""
+    lines = (re.sub(r"""\s+#[^"']*$""", "", x).rstrip() for x in block.splitlines() if not x.lstrip().startswith("#"))
+    return "\n".join(x for x in lines if x)
+
+
+def r_tune_ignored(spec: Spec, candidates: list[dict]) -> dict:
+    """R 버전이 쓰지 않는 하이퍼파라미터(값을 바꿔도 R 모델 코드가 같음)와, R에서 같은 모델이 되는 후보.
+    r_same_as[i] = 앞쪽 후보 중 R 코드가 똑같은 첫 후보 번호 (없으면 None)."""
+    try:
+        codes = [_r_code_only(_r_tune_block(spec, c["params"])[1]) for c in candidates]
+    except (ValueError, KeyError):
+        return {"r_ignored": [], "r_same_as": [None] * len(candidates)}
+    first: dict[str, int] = {}
+    same_as = [first.setdefault(code, i) for i, code in enumerate(codes)]
+    labels = {h["key"]: h.get("label", h["key"]) for h in spec.algo.get("hyperparameters", [])}
+    ignored = []
+    # 다른 값에 따라 쓰이는 값(예: penalty가 elasticnet일 때만 쓰는 l1_ratio)이 있어, 후보 여러 개(최대 5개)를 기준으로 삼아
+    # 어느 기준에서도 값을 바꿔 R 코드가 달라지지 않을 때만 'R이 쓰지 않음'으로 봄
+    for k in dict.fromkeys(k for c in candidates for k in c["params"]):
+        checked, used = 0, False
+        for bi, base in enumerate(c["params"] for c in candidates[:5]):
+            alts = list({repr(v): v for c in candidates if (v := c["params"].get(k)) != base.get(k)}.values())[:3]
+            try:
+                if any(_r_code_only(_r_tune_block(spec, {**base, k: v})[1]) != codes[bi] for v in alts):
+                    used = True
+                    break
+                checked += bool(alts)
+            except (ValueError, KeyError):  # 이 값 조합이 규칙에 맞지 않으면 이 기준으로는 판단하지 않음
+                continue
+        if checked and not used:
+            ignored.append({"key": k, "label": labels.get(k, k)})
+    return {"r_ignored": ignored, "r_same_as": [None if s == i else s for i, s in enumerate(same_as)]}
+
+
+def generate_r_tune(spec: Spec, candidates: list[dict], scoring: str, folds: int = 5) -> str:
+    """Python이 시험한 후보를 R로 같은 교차검증 조각에서 다시 평가하는 코드. 후보마다 제어판과 똑같은 R 모델 코드를 쓴다
+    (ml.R.j2를 후보 값으로 그린 뒤 '4. 모델 학습'~평가 함수 부분을 떼어 후보 함수로 감쌈)."""
     if spec.algo["template"] != "ml" or not spec.algo.get("r_support", True):
         raise SpecError("R 자동 탐색은 R 버전이 있는 머신러닝 모델에서만 쓸 수 있습니다.")
     if not candidates:
         raise SpecError("R로 다시 평가할 후보가 없습니다.")
-    START, MID = "# 4. 모델 학습", "# 5. 평가"
-    ENDS = ("# 변수 중요도 (순열", 'cat("[테스트 성능]')
     blocks, prefix = [], None
     for c in candidates:
-        hp = resolve_hyperparams(spec.algo, spec.task, {**spec.hyperparams, **c["params"]})
-        r = generate(replace(spec, hyperparams=hp, cv_folds=0, deep=False), 0)["r"]
-        a, b = r.index(START), r.index(MID)
-        e = min(i for i in (r.find(x, b) for x in ENDS) if i > 0)
-        prefix = prefix if prefix is not None else r[:a]
-        blocks.append(r[a:e].rstrip())
+        pre, blk = _r_tune_block(spec, c["params"])
+        prefix = prefix if prefix is not None else pre
+        blocks.append(blk)
     is_clf = spec.task == "classification"
     lines = [prefix.rstrip(), "",
              f"# ---- 자동 탐색 (R): Python이 시험한 후보 {len(candidates)}개를 같은 학습 데이터 {'층화 ' if is_clf else ''}교차검증으로 다시 평가 ----",

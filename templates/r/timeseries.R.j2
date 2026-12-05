@@ -9,6 +9,13 @@ LOG <- {{ hp.log|r }}  # 로그 변환
 ORDER <- c({{ hp.p }}, {{ hp.d }}, {{ hp.q }})  # (p, d, q)
 SEASONAL_ORDER <- c({{ hp.P if seasonal else 0 }}, {{ hp.D if seasonal else 0 }}, {{ hp.Q if seasonal else 0 }})  # (P, D, Q)
 AUTO <- {{ hp.auto|r }}  # 차수 자동 탐색 (AIC)
+{% elif m == "prophet" %}
+CHANGEPOINT_SCALE <- {{ hp.changepoint_prior_scale }}  # 추세가 꺾이는 정도의 사전 크기 (클수록 추세가 자주·크게 꺾임)
+SEASON_SCALE <- {{ hp.seasonality_prior_scale }}  # 계절 모양의 사전 크기 (클수록 계절 진폭이 자유로움)
+MODE <- {{ hp.seasonality_mode|r }}  # 계절이 더해지는지(additive) 곱해지는지(multiplicative)
+FOURIER <- {{ [hp.fourier_order, (hp.period // 2) or 1]|min }}  # 계절 모양을 그리는 사인·코사인 쌍 수 (주기의 절반까지)
+N_CHANGEPOINTS <- {{ hp.n_changepoints }}  # 추세가 꺾일 수 있는 후보 시점 수 (학습 구간 앞 80%에 고르게)
+SEED <- {{ seed }}  # 예측 구간 표본의 난수 시드
 {% else %}
 TREND <- {{ hp.trend|r }}  # 추세 포함
 {% endif %}
@@ -59,6 +66,56 @@ pred_z <- as.numeric(fc$pred); se_z <- as.numeric(fc$se)
 skip <- ORDER[2] + SEASONAL_ORDER[2] * PERIOD  # 차분 때문에 첫 시점들의 잔차는 의미가 없어 뺌
 resid <- as.numeric(residuals(model))[(skip + 1):n_train]
 fitdf <- ORDER[1] + ORDER[3] + SEASONAL_ORDER[1] + SEASONAL_ORDER[3]
+{% elif m == "prophet" %}
+# 3. Prophet 적합: 값 = 추세(꺾이는 직선) + 계절(사인·코사인 합) + 잡음, Stan으로 사후 최빈값(MAP)을 구함
+# 시점 하나를 하루로 바꿔 넣고(1시점 = 1일), 계절은 PERIOD시점짜리 하나만 둔다 → 월별·분기별·정수 시간 모두 같은 방식
+suppressMessages(library(prophet))
+DAY0 <- as.Date("2000-01-01")
+frame <- function(k0, k1) data.frame(ds = DAY0 + (k0:(k1 - 1)))
+
+fit_prophet <- function(series) {
+  m <- prophet(changepoint.prior.scale = CHANGEPOINT_SCALE, seasonality.prior.scale = SEASON_SCALE, seasonality.mode = MODE,
+               n.changepoints = min(N_CHANGEPOINTS, max(0, floor(0.8 * length(series)) - 1)),
+               yearly.seasonality = FALSE, weekly.seasonality = FALSE, daily.seasonality = FALSE,
+               interval.width = 0.95, uncertainty.samples = 1000, fit = FALSE)
+  if (PERIOD > 1) m <- add_seasonality(m, name = "season", period = PERIOD, fourier.order = FOURIER)
+  d <- frame(0, length(series)); d$y <- series
+  suppressMessages(fit.prophet(m, d))
+}
+
+point <- function(m, k0, k1) {  # 구간 없이 예측값·추세만 (불확실성 표본 추출을 건너뜀)
+  m$uncertainty.samples <- 0
+  predict(m, frame(k0, k1))
+}
+
+forecast_p <- function(m, k0, k1) {
+  # k0~k1-1 시점 예측과, 95% 예측 구간 폭을 정규분포 표준오차로 바꾼 값 (구간은 추세 변화·잡음 표본 1000개로 만든 것)
+  set.seed(SEED)
+  f <- predict(m, frame(k0, k1))
+  list(pred = f$yhat, se = (f$yhat_upper - f$yhat_lower) / (2 * qnorm(0.975)))
+}
+
+widen <- function(actual, fc) {  # 구간 보정 배율 (1보다 작으면 넓히지 않고, 10배까지만)
+  r <- (actual - fc$pred) / fc$se
+  r <- r[is.finite(r)]  # 구간 폭이 0인 시점은 뺌
+  if (length(r) == 0) 1 else min(10, max(1, sqrt(mean(r^2))))
+}
+
+cat("[진행 20%] 모형 적합\n"); flush.console()
+model <- fit_prophet(z[1:n_train])
+fc <- forecast_p(model, n_train, n)
+pred_z <- fc$pred
+# 예측 구간 보정: Prophet 구간은 추세·계절 추정의 불확실성을 빼고 만들어 실제보다 좁게 나오기 쉬움
+# → 학습 구간 안에서 마지막 {{ hp.n_test }}시점을 한 번 더 떼어 예측해 보고, 실제 오차에 맞게 구간을 넓힘 (검증 구간은 보지 않음)
+k_in <- n_train - N_TEST
+SCALE_TEST <- 1
+if (k_in >= max(2 * PERIOD, 10)) {
+  SCALE_TEST <- widen(z[(k_in + 1):n_train], forecast_p(fit_prophet(z[1:k_in]), k_in, n_train))
+  cat(sprintf("예측 구간 보정 배율 (학습 구간 안 예비 검증): %.3f\n", SCALE_TEST))
+}
+se_z <- fc$se * SCALE_TEST
+resid <- z[1:n_train] - point(model, 0, n_train)$yhat
+fitdf <- 0
 {% else %}
 # 3. 홀트-윈터스 적합: 시작값은 처음 구간({{ "처음 두 주기를 decompose로 분해" if seasonal else "처음 값들" }})으로 정하고, α·β·γ는 한 시점 앞 예측 오차 제곱합 최소
 fit_hw <- function(series) {
@@ -88,6 +145,7 @@ result_metrics <- list(rmse = sqrt(mean(err^2)), mae = mean(abs(err)))
 if (all(truth > 0)) result_metrics$mape <- mean(abs(err) / truth)
 result_metrics$naive_rmse <- sqrt(mean((truth - naive)^2))
 if (result_metrics$naive_rmse > 0) result_metrics$skill <- 1 - result_metrics$rmse / result_metrics$naive_rmse
+result_metrics$interval_coverage <- mean(truth >= lo & truth <= hi)  # 실제 값이 95% 구간 안에 든 비율 (0.95에 가까울수록 구간이 정직함)
 {% if m == "arima" %}
 result_metrics$aic <- model$aic
 {% endif %}
@@ -107,6 +165,16 @@ zval <- est / se
 coef_table <- data.frame(term = names(est), coef = est, std_err = se, p_value = 2 * pnorm(-abs(zval)),
                          ci_low = est - Z * se, ci_high = est + Z * se, row.names = NULL)
 print(coef_table, digits = 4)
+{% elif m == "prophet" %}
+final <- fit_prophet(z)
+ffc <- forecast_p(final, n, n + HORIZON)
+SCALE_FUTURE <- widen(z[(n_train + 1):n], fc)  # 미래 구간 배율: 검증 구간에서 실제 오차와 (보정 전) 구간을 견줘 정함
+cat(sprintf("예측 구간 보정 배율 (검증 구간 기준, 미래 예측에 적용): %.3f\n", SCALE_FUTURE))
+fz <- ffc$pred; fse <- ffc$se * SCALE_FUTURE
+last <- point(final, n - 1, n + 1)$trend
+coef_table <- data.frame(term = c("trend_slope", "changepoints_used"),  # 마지막 추세 기울기(시점당)와 실제로 꺾인 변화점 수
+                         coef = c(last[2] - last[1], sum(abs(final$params$delta) > 0.01)), std_err = NA, p_value = NA, ci_low = NA, ci_high = NA)
+print(coef_table[, 1:2], digits = 4)
 {% else %}
 final <- fit_hw(z)
 fprm <- c(alpha = unname(final$alpha), beta = if (TREND) unname(final$beta) else 0, gamma = {{ "unname(final$gamma)" if seasonal else "0" }})
