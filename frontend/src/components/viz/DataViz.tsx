@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { CleanKeep, Column, DatasetPayload, PairData, Relation } from '../../api'
-import { api, fmt } from '../../api'
+import { api, fmt, isUnsupervised } from '../../api'
 import { PALETTE, Plot } from '../../Plot'
 import { ChartCard } from './ChartCard'
 import type { Badge } from './ChartCard'
@@ -31,7 +31,7 @@ function Loading({ st }: { st: { error: string; loading: boolean } }) {
 
 const KIND_LABEL: Record<Column['kind'], string> = { numeric: '수치', categorical: '범주', boolean: '참/거짓', datetime: '날짜' }
 
-export function DataViz({ payload, target, keep, onDataset, onNotify }: { payload: DatasetPayload | null; target: string; keep?: CleanKeep; onDataset?: (p: DatasetPayload) => void; onNotify?: (m: string) => void }) {
+export function DataViz({ payload, target, keep, onDataset, onNotify, onDropFeature }: { payload: DatasetPayload | null; target: string; keep?: CleanKeep; onDataset?: (p: DatasetPayload) => void; onNotify?: (m: string) => void; onDropFeature?: (c: string) => void }) {
   const cols = useMemo(() => payload?.profile.columns ?? [], [payload])
   const [picked, setPicked] = useState('')
   const id = payload?.profile.dataset.id ?? ''
@@ -52,7 +52,8 @@ export function DataViz({ payload, target, keep, onDataset, onNotify }: { payloa
     }
     setTimeout(go, 0)
   }
-  const qTask = keep && (keep.task === 'classification' || keep.task === 'regression') ? keep.task : null // 회귀면 불균형 점검 안 함
+  // 회귀면 불균형 점검 안 함 · 시계열·생존 등은 그대로 넘겨 맞지 않는 점검(결측-타겟·누수)을 건너뜀 · 비지도는 정답 비교 열이라 타겟 유형 없이
+  const qTask = !keep || isUnsupervised(keep.task) ? null : keep.task
   const qst = useExplore(id ? () => api.explore(id, 'quality', { a: hasTarget ? target : null, b: qTask }) : null, [id, hasTarget ? target : '', qTask])
   const flags = useMemo(() => {
     const m = new Map<string, 'bad' | 'warn'>()
@@ -68,7 +69,7 @@ export function DataViz({ payload, target, keep, onDataset, onNotify }: { payloa
   return (
     <div className="viz-grid">
       {payload.cleaned && <CleanedNote cleaned={payload.cleaned} />}
-      {qst.data ? <QualityCard q={qst.data} cols={cols} onPick={showColumn} datasetId={id} target={hasTarget ? target : ''} keep={keep} onDataset={onDataset} onNotify={onNotify} />
+      {qst.data ? <QualityCard q={qst.data} cols={cols} onPick={showColumn} datasetId={id} target={hasTarget ? target : ''} keep={keep} onDataset={onDataset} onNotify={onNotify} onDropFeature={onDropFeature} />
         : <ChartCard wide exportable={false} name="데이터_점검" title="데이터에 이상한 곳이 있나"><Loading st={qst} /></ChartCard>}
       <OverviewCard cols={cols} n={n} target={target} current={colName} onPick={setPicked} flags={flags} />
       {hasTarget && <AssocCard id={id} target={target} current={colName} onPick={setPicked} />}

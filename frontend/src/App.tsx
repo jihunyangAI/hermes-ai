@@ -53,6 +53,7 @@ export default function App() {
   const [showSettings, setShowSettings] = useState(false)
 
   const datasetRef = useRef<string | null>(null) // 현재 데이터셋 (늦게 도착한 응답 무시용)
+  const leakChecked = useRef<Set<string>>(new Set()) // 누수 의심 열 자동 제외를 이미 한 '데이터|타겟'
   const previewSeq = useRef(0)
 
   const allAlgos = useMemo(() => parts.flatMap((p) => p.algorithms), [parts])
@@ -227,6 +228,7 @@ export default function App() {
     const task0 = ex?.task ?? kept?.task ?? undefined
     const unsup = isUnsupervised(task0)
     setTarget(t)
+    if (kept || p.from_experiment || ex?.features) leakChecked.current.add(`${p.profile.dataset.id}|${t}`)
     setReference(unsup ? ex?.target ?? kept?.target ?? '' : '')
     setTask(task0 === 'classification' || task0 === 'regression' ? task0 : col?.task ?? 'classification')
     const derived = ['군집', '군집_확률', '이상치', '이상_점수', '추세', '계절', '나머지', '평소_예상', '로버스트_z', '이상'] // 실험 결과로 붙은 열은 기본 피처에서 뺌
@@ -448,6 +450,29 @@ export default function App() {
   const targetUnique = cols.find((c) => c.name === target)?.unique ?? 0
   const tuneKind: TuneKind = effectiveTask === 'regression' ? 'regression' : targetUnique === 2 ? 'binary' : 'multiclass'
 
+  // 누수 의심 열(타겟과 거의 똑같이 움직임)은 데이터·타겟마다 한 번 피처에서 자동으로 뺀다. 사용자가 다시 넣으면 그대로 둔다.
+  const featuresRef = useRef(features)
+  featuresRef.current = features
+  const datasetId = payload?.profile.dataset.id ?? null
+  const predictive = !!datasetId && !!target && !unsupervised && !tsMode && !svMode && !recMode
+    && (effectiveTask === 'classification' || effectiveTask === 'regression')
+  useEffect(() => {
+    if (!predictive || !datasetId) return
+    const key = `${datasetId}|${target}`
+    if (leakChecked.current.has(key)) return
+    let alive = true
+    api.explore(datasetId, 'quality', { a: target, b: effectiveTask }).then((q) => {
+      if (!alive || datasetRef.current !== datasetId) return
+      leakChecked.current.add(key)
+      const leak = new Set(q.issues.filter((i) => (i.id === 'leakage' || i.id === 'missing_target') && i.level === 'bad').flatMap((i) => i.columns))
+      const drop = featuresRef.current.filter((f) => leak.has(f)) // 응답이 온 시점의 피처 기준
+      if (!drop.length) return
+      setFeatures((fs) => fs.filter((f) => !leak.has(f)))
+      notify(`누수 의심 열을 피처에서 뺐습니다: ${drop.join(', ')} — 정답(타겟 '${target}')을 알고 나서야 생기는 값으로 보입니다. 예측 시점에 알 수 있는 값이 확실하면 피처에 다시 넣으세요.`)
+    }).catch(() => { /* 점검 실패는 무시 (데이터 탐색 카드가 따로 알려 줌) */ })
+    return () => { alive = false }
+  }, [predictive, datasetId, target, effectiveTask])
+
   const closeSettings = useCallback(() => setShowSettings(false), [])
   const algoName = (id: string) => allAlgos.find((a) => a.id === id)?.name ?? id
 
@@ -612,6 +637,7 @@ export default function App() {
         <VizPanel
           payload={payload} target={unsupervised ? reference : target} task={effectiveTask} experiment={experiment} history={history} algoName={algoName}
           tab={vizTab} onTab={setVizTab} onPick={pickExperiment} onAsk={askChart} onNotify={notify} onDataset={applyDataset} keep={{ task: effectiveTask, features, algorithm: algo?.id ?? null }}
+          onDropFeature={predictive ? (c) => setFeatures((fs) => fs.filter((f) => f !== c)) : undefined}
         />
         <ResultPanel
           experiment={experiment} stale={stale} preview={preview} previewError={previewError} warnings={warnings}

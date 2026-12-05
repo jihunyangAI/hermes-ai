@@ -30,10 +30,13 @@ function ticks(s: string): ReactNode[] {
   return s.split('`').map((part, i) => (i % 2 ? <code key={i}>{part}</code> : part))
 }
 
-export function QualityCard({ q, cols, onPick, datasetId, target, keep, onDataset, onNotify }: {
+const FEATURE_RISK = (i: Quality['issues'][number]) => (i.id === 'leakage' || i.id === 'missing_target') && i.level === 'bad'
+
+export function QualityCard({ q, cols, onPick, datasetId, target, keep, onDataset, onNotify, onDropFeature }: {
   q: Quality; cols: Column[]; onPick: (c: string) => void; datasetId: string; target: string; keep?: CleanKeep
-  onDataset?: (p: DatasetPayload) => void; onNotify?: (m: string) => void
+  onDataset?: (p: DatasetPayload) => void; onNotify?: (m: string) => void; onDropFeature?: (c: string) => void
 }) {
+  const missingLinked = q.issues.some((i) => i.id === 'missing_target' && i.level === 'warn')
   const fixable = useMemo(() => FIX_ORDER.filter((f) => q.issues.some((i) => i.fix === f)), [q])
   const hasMissing = cols.some((c) => c.missing > 0) || fixable.some((f) => f !== 'labels' && f !== 'constant' && f !== 'duplicates')
   // 진짜 값을 잃을 수 있는 정리(숫자로 못 읽는 값이 많은 열 변환 · ID 없는 데이터의 중복 행)는 기본으로 체크하지 않음
@@ -61,7 +64,7 @@ export function QualityCard({ q, cols, onPick, datasetId, target, keep, onDatase
   }
   return (
     <ChartCard wide exportable={false} name="데이터_점검" title="데이터에 이상한 곳이 있나" badges={badges}
-      help="올린 데이터를 자동으로 점검합니다: 빈 값을 뜻하는 표기('?', '-', 빈칸), 숫자 열이 문자로 읽힘, 특수 코드(-999 등), 있을 수 없는 음수, 같은 범주의 다른 표기, 값이 하나뿐인 열, 중복 행, 극단값, 결측이 많은 열, 그리고 타겟을 고르면 클래스 불균형과 누수 의심까지. 열 이름을 누르면 아래 분포 그래프가 그 열로 바뀝니다. 고칠 수 있는 항목은 '정리한 사본 만들기'로 새 데이터셋을 만들 수 있고, 원본 파일은 바뀌지 않습니다.">
+      help="올린 데이터를 자동으로 점검합니다: 빈 값을 뜻하는 표기('?', '-', 빈칸), 숫자 열이 문자로 읽힘, 특수 코드(-999 등), 있을 수 없는 음수, 같은 범주의 다른 표기, 값이 하나뿐인 열, 중복 행, 극단값, 결측이 많은 열, 그리고 타겟을 고르면 클래스 불균형, 누수 의심, 결측이 타겟과 관련 있는지(무작위 결측인지)까지. 누수 의심 열은 피처에서 자동으로 뺍니다. 열 이름을 누르면 아래 분포 그래프가 그 열로 바뀝니다. 고칠 수 있는 항목은 '정리한 사본 만들기'로 새 데이터셋을 만들 수 있고, 원본 파일은 바뀌지 않습니다.">
       {q.issues.length === 0 ? <Empty text="눈에 띄는 비정상이 없습니다 ✓ (숨은 결측 표기·특수 코드·중복 행·표기 흔들림·극단값 모두 점검)" /> : (
         <ul className="qc-list">
           {q.issues.map((i, k) => (
@@ -77,7 +80,12 @@ export function QualityCard({ q, cols, onPick, datasetId, target, keep, onDatase
                 )}
               </div>
               {i.columns.length === 1 && known.has(i.columns[0]) && (
-                <button className="qc-see" onClick={() => onPick(i.columns[0])} title="이 열의 분포 보기">분포 보기</button>
+                <div className="qc-actions">
+                  <button className="qc-see" onClick={() => onPick(i.columns[0])} title="이 열의 분포 보기">분포 보기</button>
+                  {FEATURE_RISK(i) && onDropFeature && keep && (keep.features.includes(i.columns[0])
+                    ? <button className="qc-see qc-drop" onClick={() => { onDropFeature(i.columns[0]); onNotify?.(`'${i.columns[0]}'을(를) 피처에서 뺐습니다.`) }}>피처에서 빼기</button>
+                    : <span className="qc-out" title="지금 모델 피처에 들어 있지 않습니다">피처에서 빠짐 ✓</span>)}
+                </div>
               )}
             </li>
           ))}
@@ -120,7 +128,7 @@ export function QualityCard({ q, cols, onPick, datasetId, target, keep, onDatase
             {(Object.keys(MISSING_LABEL) as MissingMode[]).map((m) => (
               <label key={m} className="check">
                 <input type="radio" name={radio} checked={missing === m} onChange={() => setMissing(m)} />
-                {MISSING_LABEL[m]}
+                {MISSING_LABEL[m]}{m === 'impute_flag' && missingLinked && onDropFeature && <b className="qc-rec"> (권장 — 비어 있는 행의 타겟이 다름)</b>}
               </label>
             ))}
             <p className="muted">채우기는 데이터 전체의 중앙값·최빈값을 쓰므로 테스트 행 정보가 아주 조금 섞입니다. 비교용으로 쓰고, 모델이 학습 구간만으로 채우는 '그대로 두기'가 기본입니다.

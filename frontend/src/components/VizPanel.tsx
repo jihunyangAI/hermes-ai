@@ -22,6 +22,7 @@ interface Props {
   onNotify: (msg: string) => void
   onDataset: (p: DatasetPayload) => void // 데이터 점검의 '정리한 사본' 불러오기
   keep: CleanKeep // 정리한 사본에서도 이어 갈 지금 설정
+  onDropFeature?: (c: string) => void // 데이터 점검의 '피처에서 빼기' (지도학습일 때만)
 }
 
 export function VizPanel(p: Props) {
@@ -37,7 +38,7 @@ export function VizPanel(p: Props) {
         </div>
       </header>
       <div className="viz-body">
-        {p.tab === 'data' && <DataViz payload={p.payload} target={p.target} keep={p.keep} onDataset={p.onDataset} onNotify={p.onNotify} />}
+        {p.tab === 'data' && <DataViz payload={p.payload} target={p.target} keep={p.keep} onDataset={p.onDataset} onNotify={p.onNotify} onDropFeature={p.onDropFeature} />}
         {p.tab === 'model' && p.experiment && <AskCtx.Provider value={p.onAsk}><ModelViz exp={p.experiment} onNotify={p.onNotify} /></AskCtx.Provider>}
         {p.tab === 'compare' && <CompareViz history={p.history} target={p.target} task={p.task} algoName={p.algoName} onPick={p.onPick} current={p.experiment?.id} />}
       </div>

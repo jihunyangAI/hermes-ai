@@ -19,7 +19,7 @@ def _quality_points(q: dict | None, with_target: bool) -> list[str]:
     """데이터 점검 결과 중 심각·주의 항목을 짧게 (제목에는 열 이름과 개수만 들어 있음)."""
     if not q:
         return []
-    tgt_ids = {"imbalance", "rare_class", "leakage", "target_missing"}
+    tgt_ids = {"imbalance", "rare_class", "leakage", "target_missing", "missing_target"}
     items = [i for i in q["issues"] if i["level"] in ("bad", "warn") and (with_target or i["id"] not in tgt_ids)]
     if not items:
         return ["데이터 점검: 눈에 띄는 비정상(숨은 결측 표기·특수 코드·중복 행·표기 흔들림 등)이 없습니다."]
@@ -63,6 +63,12 @@ def dataset_insights(prof: dict, target: str | None = None, task: str | None = N
         if len(counts) >= 2 and counts[-1] / sum(counts) < 0.25 and tgt["unique"] <= 20:
             points.append(f"클래스 불균형이 있습니다 (가장 작은 클래스 {_pct(counts[-1] / sum(counts))}). 정확도보다 F1·재현율·AUC를 함께 보세요.")
     points += _quality_points(quality, with_target)
+    # 화면(App.tsx)과 같은 기준: 분류·회귀에서 '심각' 누수·결측 누수만 기본 제외
+    leak = [i["columns"][0] for i in (quality or {}).get("issues", [])
+            if i["id"] in ("leakage", "missing_target") and i["level"] == "bad" and i["columns"]]
+    if leak and with_target and task in ("classification", "regression"):
+        points.append(f"누수 의심 열은 피처에서 기본 제외했습니다: {', '.join(f'`{c}`' for c in leak)} "
+                      "(예측 시점에 알 수 있는 값이 확실하면 다시 넣으세요)")
     rec = "random_forest"
     return {"points": points, "recommended_algorithm": rec, "suggested_target": tgt["name"], "task": task}
 

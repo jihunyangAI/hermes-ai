@@ -26,6 +26,12 @@ NONNEG_TOKENS = {"age", "height", "weight", "price", "income", "salary", "length
                  "visits", "visitors", "bmi"}
 NONNEG_KO = ("나이", "연령", "신장", "체중", "몸무게", "가격", "소득", "급여", "면적", "거리", "방문")
 LEVEL_ORDER = {"bad": 0, "warn": 1, "info": 2}
+MISS_MIN = 10  # 결측-타겟 점검: 빈 행·채워진 행이 각각 이만큼은 있어야 비교
+MISS_P = 0.01  # 유의수준 (열이 많아 우연히 걸리는 것을 줄이려고 엄격하게)
+MISS_V, MISS_GAP, MISS_D = 0.1, 0.08, 0.3  # 효과 크기 하한: 분류 Cramér's V 또는 클래스 비율 차이 8%p, 회귀 표준화 평균 차이 (작은 차이는 행이 많으면 유의해도 무시)
+MISS_LEAK_V = 0.8  # 이진 분류: 비어 있는지만으로 타겟이 거의 정해짐 → 사후 기록(누수) 의심 (다중 분류·회귀는 '주의'까지만)
+MISS_MAX_COLS = 300  # 열이 아주 많으면 결측이 많은 순으로 이만큼만 (업로드가 느려지지 않게)
+LEAK_R = 0.995  # 회귀 타겟의 누수 의심: |r|이 이 이상이어도 추세·물리량일 수 있어 '주의'로만 (자동 제외 안 함)
 
 
 def _is_text(s: pd.Series) -> bool:
@@ -290,14 +296,106 @@ def check(df: pd.DataFrame, target: str | None = None, association_rows: list[di
             if tinfo["rare"]:
                 issues.append(_issue("rare_class", "warn", f"행이 5개 미만인 클래스 {len(tinfo['rare'])}개",
                                      "학습/테스트 층화 분할과 교차검증에서 이 클래스가 한쪽에 아예 없을 수 있습니다. 다른 클래스와 묶는 것을 고려하세요.", [target], len(tinfo["rare"])))
-        for r in association_rows or []:
-            if r.get("value") is not None and r["value"] >= 0.97 and r["feature"] != target:
+        if task in (None, "classification", "regression"):  # 생존·시계열 타겟(중도절단·시간 순서)에는 맞지 않는 비교
+            issues.extend(_missing_vs_target(df, target, yt, task, id_like, hidden))
+        for r in (association_rows or []) if task in (None, "classification", "regression") else []:
+            v = r.get("value")
+            if v is None or r["feature"] == target:
+                continue
+            if r.get("method") == "|r|":  # 수치 타겟과 수치 열의 직선 상관: 연도·누적값처럼 정당한 예측 변수도 높게 나옴
+                if v >= LEAK_R:
+                    issues.append(_issue("leakage", "warn", f"`{r['feature']}`: 타겟과 거의 일직선 (누수인지 확인)",
+                                         f"타겟 `{target}`과의 상관이 {v:.4f}입니다. 타겟을 계산해서 만든 열(합계·비율·사후 기록)이면 피처에서 빼야 하지만, "
+                                         "연도·누적값처럼 원래 함께 움직이는 정당한 변수일 수도 있어 자동으로 빼지는 않습니다.", [r["feature"]], 1))
+            elif v >= 0.97:
                 issues.append(_issue("leakage", "bad", f"`{r['feature']}`: 타겟과 거의 똑같이 움직임 (누수 의심)",
-                                     f"타겟 `{target}`과의 연관 강도가 {r['value']:.3f}입니다. 정답을 알고 나서야 생기는 값(결과·사후 기록)이라면 "
-                                     "예측 시점에 쓸 수 없으니 피처에서 빼야 합니다. 테스트 성능이 비현실적으로 높게 나오는 흔한 원인입니다.", [r["feature"]], 1))
+                                     f"타겟 `{target}`과의 연관 강도가 {v:.3f}입니다. 정답을 알고 나서야 생기는 값(결과·사후 기록)이라면 "
+                                     "예측 시점에 쓸 수 없으니 피처에서 빼야 합니다. 테스트 성능이 비현실적으로 높게 나오는 흔한 원인입니다. "
+                                     "그래서 피처에서 기본으로 뺍니다.", [r["feature"]], 1))
 
     issues.sort(key=lambda i: LEVEL_ORDER[i["level"]])
     return {"n_rows": n, "issues": issues, "outliers": sorted(outliers, key=lambda o: -o["mild"]), "target": target, "target_info": tinfo, "task": task}
+
+
+def _missing_vs_target(df: pd.DataFrame, target: str, yt: pd.Series, task: str | None, skip: set[str],
+                       hidden: dict[str, int] | None = None) -> list[dict]:
+    """결측이 타겟과 관련 있나: 열마다 '빈 행'과 '채워진 행'의 타겟 분포를 비교한다 (숨은 결측 표기도 빈 칸으로 봄).
+    관련이 있으면 결측이 무작위가 아니다 → 행을 지우면 데이터가 치우치고, 단순 채우기는 '비어 있었다'는 정보를 버린다."""
+    from scipy import stats
+
+    ok = yt.notna()
+    if ok.sum() < 2 * MISS_MIN:
+        return []
+    # 비교할 열: 빈 칸(숨은 표기 포함)이 MISS_MIN 이상인 열만, 많으면 결측 많은 순으로 MISS_MAX_COLS개
+    miss = df.isna().sum()
+    cand = [c for c in df.columns if str(c) != target and str(c) not in skip
+            and miss[c] + (hidden or {}).get(str(c), 0) >= MISS_MIN]
+    if not cand:
+        return []
+    cand = sorted(cand, key=lambda c: -(miss[c] + (hidden or {}).get(str(c), 0)))[:MISS_MAX_COLS]
+    idx = ok[ok].index
+    if len(idx) > 20000:  # 큰 데이터는 표본으로 (검정 결과는 충분히 안정적) — 행 번호부터 뽑아 전체 복사를 피함
+        idx = pd.Series(idx).sample(20000, random_state=0).values
+    d = df.loc[idx, cand]
+    y = yt.loc[idx]
+    yn = pd.to_numeric(y, errors="coerce")
+    regression = task == "regression" or (task is None and yn.notna().all() and y.nunique() > 20)
+    if not regression:
+        y = y.astype(str)
+        classes = sorted(y.unique())
+        if len(classes) < 2 or len(classes) > 50:
+            return []
+    out = []
+    for c in d.columns:
+        name = str(c)
+        m = d[c].isna() | (_hidden_mask(d[c]) if (hidden or {}).get(name) else False)
+        k = int(m.sum())
+        if k < MISS_MIN or len(m) - k < MISS_MIN:
+            continue
+        if regression:
+            a, b = yn[m].dropna(), yn[~m].dropna()
+            if len(a) < MISS_MIN or len(b) < MISS_MIN:
+                continue
+            sd = float(yn.std())
+            if not sd > 0:
+                continue
+            eff = abs(a.mean() - b.mean()) / sd
+            p = float(stats.mannwhitneyu(a, b).pvalue)
+            if p >= MISS_P or eff < MISS_D:
+                continue
+            leak = False  # 평균 차이가 커도 타겟이 '정해진' 것은 아님 (작고 극단적인 그룹) → 주의까지만
+            desc = f"`{name}`이(가) 빈 행의 `{target}` 평균 {fmt_num(a.mean())} vs 채워진 행 {fmt_num(b.mean())} (차이 {eff:.2f} 표준편차)"
+        else:
+            tab = pd.crosstab(m, y)
+            if tab.shape[0] < 2 or tab.shape[1] < 2:
+                continue
+            if tab.shape[1] > 2:  # 기대 빈도가 5 미만인 드문 클래스는 '(기타)'로 묶어 카이제곱이 부풀지 않게
+                expected_missing = tab.sum(axis=0) * k / len(m)
+                small = expected_missing[expected_missing < 5].index
+                if len(small):
+                    tab = pd.concat([tab.drop(columns=small), tab[small].sum(axis=1).rename("(기타)")], axis=1)
+                    tab = tab.loc[:, tab.sum(axis=0) > 0]
+                if tab.shape[1] < 2 or (tab.sum(axis=0) * k / len(m) < 5).any():
+                    continue
+            chi2, p, _, _ = stats.chi2_contingency(tab, correction=False)
+            eff = float(np.sqrt(chi2 / tab.values.sum()))  # 2×k 표의 Cramér's V
+            rate = tab.div(tab.sum(axis=1), axis=0)
+            gap = float((rate.loc[True] - rate.loc[False]).abs().max())
+            if p >= MISS_P or (eff < MISS_V and gap < MISS_GAP):
+                continue
+            leak = len(classes) == 2 and eff >= MISS_LEAK_V
+            pos = classes[1] if len(classes) == 2 else (rate.loc[True] - rate.loc[False]).abs().idxmax()  # 이진: 정렬 뒤 두 번째 값 (엔진 _ml_prep의 양성 클래스와 같은 규칙)
+            desc = (f"`{name}`이(가) 빈 행의 `{target}`={pos} 비율 {rate.loc[True, pos]:.1%} vs 채워진 행 {rate.loc[False, pos]:.1%}"
+                    f" (Cramér's V {eff:.2f})")
+        if leak:
+            out.append(_issue("missing_target", "bad", f"`{name}`: 비어 있는지만 봐도 타겟이 거의 정해짐",
+                              desc + ". 결과가 나온 뒤에만 기록되는 열(예: 해지 사유·처리 일자)일 가능성이 커서 피처에서 기본으로 뺍니다. "
+                              "예측 시점에 알 수 있는 값이 확실하면 다시 넣으세요 — 그때는 '비어 있음' 자체가 매우 강한 예측 신호입니다.", [name], k))
+        else:
+            out.append(_issue("missing_target", "warn", f"`{name}`: 비어 있는 행은 타겟이 다름 (무작위 결측 아님)",
+                              desc + ". 빈 행을 지우면 남은 데이터가 한쪽으로 치우치고, 중앙값으로 채우기만 하면 '비어 있었다'는 정보가 사라집니다. "
+                              "정리한 사본에서 \"채우기 + '_결측' 표시 열\"을 쓰면 모델이 이 정보를 쓸 수 있습니다.", [name], k))
+    return sorted(out, key=lambda i: (LEVEL_ORDER[i["level"]], -i["count"]))[:8]
 
 
 def fmt_num(v: float) -> str:

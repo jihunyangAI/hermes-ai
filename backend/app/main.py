@@ -97,7 +97,7 @@ def _dataset_payload(ds: dict, target: str | None = None, task: str | None = Non
     t = target or prof["suggested_target"]
     if task is None:  # 화면이 처음 고를 문제 유형과 같게 (분류/회귀)
         task = next((c["task"] for c in prof["columns"] if c["name"] == t), None)
-    q = explore.explore(ds, "quality", t, task if task in ("classification", "regression") else None)  # 데이터 점검 (화면 카드와 같은 캐시)
+    q = explore.explore(ds, "quality", t, task)  # 데이터 점검 (분류·회귀면 화면 카드와 같은 캐시)
     return {"profile": prof, "preview": datasets.preview(ds), "hermes": hermes.dataset_insights(prof, target, task, q)}
 
 

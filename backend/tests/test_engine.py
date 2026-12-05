@@ -2561,6 +2561,50 @@ def test_data_quality_check_and_clean():
     assert r.status_code == 400 and "채우기" in r.json()["detail"]
 
 
+def test_missing_vs_target_and_leakage_default():
+    import numpy as np
+    import pandas as pd
+    from app import quality
+    rng = np.random.default_rng(3)
+    n = 1000
+    y = rng.integers(0, 2, n)
+    df = pd.DataFrame({"y": np.where(y == 1, "yes", "no"), "x": rng.normal(size=n),
+                       "income": rng.normal(50, 10, n), "noise": rng.normal(size=n), "closed_at": "2024-01-01"})
+    df.loc[(y == 1) & (rng.random(n) < 0.4), "income"] = np.nan  # 이탈한 사람이 소득을 더 많이 비움 (무작위 결측 아님)
+    df.loc[rng.random(n) < 0.2, "noise"] = np.nan  # 무작위 결측
+    df.loc[y == 0, "closed_at"] = np.nan  # 결과가 나온 뒤에만 채워지는 열
+    issues = {i["columns"][0]: i for i in quality.check(df, "y", None, "classification")["issues"] if i["id"] == "missing_target"}
+    assert issues["income"]["level"] == "warn" and "yes" in issues["income"]["detail"]
+    assert issues["closed_at"]["level"] == "bad"
+    assert "noise" not in issues
+    # 회귀: 결측 행의 타겟 평균이 크게 다름
+    df2 = pd.DataFrame({"t": rng.normal(size=n), "a": rng.normal(size=n)})
+    df2.loc[df2["t"] > 0.5, "a"] = np.nan
+    assert any(i["id"] == "missing_target" for i in quality.check(df2, "t", None, "regression")["issues"])
+    # 리뷰 반영: 회귀의 극단적인 작은 그룹은 '주의'까지만, 다중 분류의 드문 클래스 결측은 '심각'으로 보지 않음, 생존 분석은 건너뜀
+    df3 = pd.DataFrame({"t": np.sort(rng.lognormal(0, 1, n)), "a": rng.normal(size=n)})
+    df3.loc[df3.index[-12:], "a"] = np.nan
+    lv = [i["level"] for i in quality.check(df3, "t", None, "regression")["issues"] if i["id"] == "missing_target"]
+    assert lv == [] or lv == ["warn"]
+    y3 = rng.choice(["a", "b", "c"], n, p=[0.49, 0.49, 0.02])
+    df4 = pd.DataFrame({"y": y3, "x": np.where(y3 == "c", np.nan, 1.0)})
+    assert all(i["level"] != "bad" for i in quality.check(df4, "y", None, "classification")["issues"] if i["id"] == "missing_target")
+    assert not [i for i in quality.check(df2, "t", None, "survival")["issues"] if i["id"] in ("missing_target", "leakage")]
+    # 회귀 타겟과 거의 일직선인 연도 열: 누수 '주의'(자동 제외 대상 아님)
+    yr = np.arange(1950, 2050)
+    df5 = pd.DataFrame({"year": yr, "pop": 1e6 * 1.02 ** (yr - 1950), "z": rng.normal(size=len(yr))})
+    rows = [{"feature": "year", "value": 0.996, "method": "|r|"}]
+    lk = [i for i in quality.check(df5, "pop", rows, "regression")["issues"] if i["id"] == "leakage"]
+    assert lk and lk[0]["level"] == "warn"
+    # LLM 요약에는 클래스 값이 들어가지 않음
+    assert "yes" not in str(quality.llm_summary(quality.check(df, "y", None, "classification")))
+    # 누수 의심 열: 헤르메스가 기본 제외를 알림 (customer_churn_raw의 사후 기록 열)
+    p = client.post("/api/examples/customer_churn_raw").json()
+    q = client.get(f"/api/datasets/{p['profile']['dataset']['id']}/explore", params={"kind": "quality", "a": "churn", "b": "classification"}).json()
+    assert any(i["id"] == "leakage" and i["columns"] == ["cancel_fee_charged"] for i in q["issues"])
+    assert any("누수 의심 열은 피처에서 기본 제외" in x and "cancel_fee_charged" in x for x in p["hermes"]["points"])
+
+
 def test_data_quality_review_cases():
     """리뷰 지적: 고른 다중 클래스는 불균형 아님 · 회귀 타겟은 불균형 점검 안 함 · 타겟 특수 코드는 알리기만 ·
     날짜 열은 ID가 아님 · 바뀌는 게 없는 정리는 400 · 잘못된 입력 400 · 정리 후 설정 유지."""
