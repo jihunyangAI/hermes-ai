@@ -15,6 +15,17 @@ from statsmodels.tsa.seasonal import STL
 from statsmodels.tsa.stattools import acf, pacf
 {% if m == "arima" %}
 from statsmodels.tsa.arima.model import ARIMA
+{% elif m == "prophet" %}
+import glob
+import logging
+
+import prophet
+from prophet import Prophet
+
+logging.getLogger("cmdstanpy").setLevel(logging.WARNING)  # Stan 진행 메시지 숨김
+# Windows: cmdstanpy가 tbb.dll을 찾는 명령(where.exe)의 한글 '못 찾음' 메시지에서 멈추지 않도록, Prophet에 들어 있는 TBB 폴더를 PATH에 먼저 넣음
+for _tbb in glob.glob(os.path.join(os.path.dirname(prophet.__file__), "stan_model", "cmdstan-*", "stan", "lib", "stan_math", "lib", "tbb")):
+    os.environ["PATH"] = _tbb + os.pathsep + os.environ.get("PATH", "")
 {% else %}
 from scipy import optimize
 {% endif %}
@@ -28,6 +39,13 @@ LOG = {{ hp.log|py }}  # 로그 변환
 ORDER = ({{ hp.p }}, {{ hp.d }}, {{ hp.q }})  # (p, d, q)
 SEASONAL_ORDER = ({{ hp.P if seasonal else 0 }}, {{ hp.D if seasonal else 0 }}, {{ hp.Q if seasonal else 0 }})  # (P, D, Q)
 AUTO = {{ hp.auto|py }}  # 차수 자동 탐색 (AIC)
+{% elif m == "prophet" %}
+CHANGEPOINT_SCALE = {{ hp.changepoint_prior_scale }}  # 추세가 꺾이는 정도의 사전 크기 (클수록 추세가 자주·크게 꺾임)
+SEASON_SCALE = {{ hp.seasonality_prior_scale }}  # 계절 모양의 사전 크기 (클수록 계절 진폭이 자유로움)
+MODE = {{ hp.seasonality_mode|py }}  # 계절이 더해지는지(additive) 곱해지는지(multiplicative)
+FOURIER = {{ [hp.fourier_order, (hp.period // 2) or 1]|min }}  # 계절 모양을 그리는 사인·코사인 쌍 수 (주기의 절반까지)
+N_CHANGEPOINTS = {{ hp.n_changepoints }}  # 추세가 꺾일 수 있는 후보 시점 수 (학습 구간 앞 80%에 고르게)
+SEED = {{ seed }}  # 예측 구간 표본의 난수 시드
 {% else %}
 TREND = {{ hp.trend|py }}  # 추세 포함
 {% endif %}
@@ -99,7 +117,7 @@ pred_z, se_z = np.asarray(fc.predicted_mean), np.asarray(fc.se_mean)
 skip = ORDER[1] + SEASONAL_ORDER[1] * PERIOD  # 차분 때문에 첫 시점들의 잔차는 의미가 없어 뺌
 resid = np.asarray(model.resid)[skip:]
 fitdf = ORDER[0] + ORDER[2] + SEASONAL_ORDER[0] + SEASONAL_ORDER[2]
-{% else %}
+{% elif m == "holt_winters" %}
 
 # 3. 홀트-윈터스 적합 (R HoltWinters와 같은 식을 그대로 구현: 시작값은 처음 구간으로 정하고, α·β·γ는 한 시점 앞 예측 오차 제곱합 최소)
 def start_values(series):
@@ -184,6 +202,50 @@ print("평활 계수: " + ", ".join(f"{k} = {v:.4f}" for k, v in prm.items() if 
 pred_z, se_z = forecast(model, N_TEST), interval_se(model, prm, N_TEST)
 resid = model["resid"]
 fitdf = 0
+{% elif m == "prophet" %}
+# 3. Prophet 적합: 값 = 추세(꺾이는 직선) + 계절(사인·코사인 합) + 잡음, Stan으로 사후 최빈값(MAP)을 구함
+# 시점 하나를 하루로 바꿔 넣고(1시점 = 1일), 계절은 PERIOD시점짜리 하나만 둔다 → 월별·분기별·정수 시간 모두 같은 방식
+DAY0 = pd.Timestamp("2000-01-01")
+
+
+def frame(k0, k1):
+    return pd.DataFrame({"ds": DAY0 + pd.to_timedelta(np.arange(k0, k1), unit="D")})
+
+
+def fit(series):
+    m = Prophet(changepoint_prior_scale=CHANGEPOINT_SCALE, seasonality_prior_scale=SEASON_SCALE, seasonality_mode=MODE,
+                n_changepoints=min(N_CHANGEPOINTS, max(0, int(0.8 * len(series)) - 1)),
+                yearly_seasonality=False, weekly_seasonality=False, daily_seasonality=False, interval_width=0.95, uncertainty_samples=1000)
+    if PERIOD > 1:
+        m.add_seasonality("season", period=PERIOD, fourier_order=FOURIER)
+    d = frame(0, len(series))
+    d["y"] = series
+    return m.fit(d)
+
+
+def point(m, k0, k1):
+    """구간 없이 예측값·추세만 (불확실성 표본 추출을 건너뜀)."""
+    n_samples, m.uncertainty_samples = m.uncertainty_samples, 0
+    try:
+        return m.predict(frame(k0, k1))
+    finally:
+        m.uncertainty_samples = n_samples
+
+
+def forecast(m, k0, k1):
+    """k0~k1-1 시점 예측과, 95% 예측 구간 폭을 정규분포 표준오차로 바꾼 값 (구간은 추세 변화·잡음 표본 1000개로 만든 것).
+    Prophet 구간은 비대칭일 수 있지만 다른 모델과 같은 방식(예측 ± Z·표준오차)으로 그리려고 폭만 쓴 근사입니다."""
+    np.random.seed(SEED)
+    f = m.predict(frame(k0, k1))
+    return f["yhat"].to_numpy(), ((f["yhat_upper"] - f["yhat_lower"]) / (2 * stats.norm.ppf(0.975))).to_numpy()
+
+
+print("[진행 20%] 모형 적합", flush=True)
+model = fit(z[:n_train])
+pred_z, se_z = forecast(model, n_train, n)
+fitted = point(model, 0, n_train)["yhat"].to_numpy()
+resid = z[:n_train] - fitted
+fitdf = 0
 {% endif %}
 
 # 4. 검증: 마지막 {{ hp.n_test }}시점을 예측해 실제 값과 비교 (원래 단위)
@@ -220,6 +282,15 @@ terms = param_names(final)
 ci = np.asarray(final.conf_int())
 coefficients = [{"term": t, "coef": float(c), "std_err": float(s), "p_value": float(p), "ci_low": float(a), "ci_high": float(b)}
                 for t, c, s, p, (a, b) in zip(terms, final.params, final.bse, final.pvalues, ci) if t != "sigma2"]
+{% elif m == "prophet" %}
+final = fit(z)
+fz, fse = forecast(final, n, n + HORIZON)
+delta = np.asarray(final.params["delta"]).mean(axis=0)
+last = point(final, n - 1, n + 1)["trend"].to_numpy()
+coefficients = [  # 마지막 추세 기울기(시점당 — 미래 예측이 이 기울기로 이어짐)와 실제로 꺾인 변화점 수
+    {"term": "trend_slope", "coef": float(last[1] - last[0]), "std_err": None, "p_value": None, "ci_low": None, "ci_high": None},
+    {"term": "changepoints_used", "coef": int((np.abs(delta) > 0.01).sum()), "std_err": None, "p_value": None, "ci_low": None, "ci_high": None},
+]
 {% else %}
 final, fprm = fit(z)
 fz, fse = forecast(final, HORIZON), interval_se(final, fprm, HORIZON)
@@ -280,7 +351,7 @@ result = {
         "order": list(ORDER), "seasonal_order": list(SEASONAL_ORDER),
 {% endif %}
     },
-    "versions": {"python": sys.version.split()[0], "statsmodels": statsmodels.__version__, "pandas": pd.__version__},
+    "versions": {"python": sys.version.split()[0], "statsmodels": statsmodels.__version__, "pandas": pd.__version__{% if m == "prophet" %}, "prophet": prophet.__version__{% endif %}},
 }
 print("[진행 95%] 결과 정리", flush=True)
 

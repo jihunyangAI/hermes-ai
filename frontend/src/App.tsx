@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { Algorithm, ChatAction, DatasetPayload, Example, Experiment, ExperimentSpec, ExperimentSummary, Part, RRun, Task, TuneKind, TuneOptions } from './api'
+import type { Algorithm, ChatAction, DatasetPayload, Example, Experiment, ExperimentSpec, ExperimentSummary, ImputeMethod, Part, RRun, Task, TuneKind, TuneOptions, TuneR } from './api'
 import { TASK_LABEL, api, fmt, isUnsupervised } from './api'
 import { DataPanel } from './components/DataPanel'
 import { ModelPanel } from './components/ModelPanel'
@@ -34,6 +34,8 @@ export default function App() {
   const [seed, setSeed] = useState(42)
   const [cvFolds, setCvFolds] = useState(0)
   const [deep, setDeep] = useState(false) // 심화 진단: 기본 끔 (실행 시간이 2~5배)
+  const [impute, setImpute] = useState<ImputeMethod>('median') // 수치형 결측 대체 (머신러닝)
+  const [missingFlag, setMissingFlag] = useState(false) // 결측 표시 열 추가
 
   const [partId, setPartId] = useState('machine_learning')
   const [algoId, setAlgoId] = useState('random_forest')
@@ -206,6 +208,9 @@ export default function App() {
   const onRRun = useCallback((expId: number, r_run: RRun) => {
     setExperiment((e) => (e && e.id === expId ? { ...e, r_run } : e)) // 그 사이 다른 실험을 열었으면 무시
   }, [])
+  const onTuneR = useCallback((expId: number, r: TuneR) => {
+    setExperiment((e) => (e && e.id === expId && e.tuning ? { ...e, tuning: { ...e.tuning, r } } : e))
+  }, [])
 
   const refreshHistory = useCallback((datasetId: string) => {
     api.experiments(datasetId)
@@ -328,8 +333,9 @@ export default function App() {
       features: groupMode || (tsMode && !exogMode && !seriesMode) ? [] : exogMode || seriesMode ? features.filter((f) => f !== target && f !== group) : recMode ? features.filter((f) => f !== target && f !== group).slice(0, 1) : features, group: groupMode || tsMode || svMode || recMode ? group : null, hyperparams: hp, test_size: testSize, seed,
       cv_folds: unsupervised || tsMode || svMode || recMode ? 0 : cvFolds,
       deep_diagnostics: algo.template === 'ml' && deep,
+      impute: algo.template === 'ml' ? impute : 'median', missing_flag: algo.template === 'ml' && missingFlag,
     }
-  }, [payload, target, reference, algo, unsupervised, tsMode, exogMode, seriesMode, svMode, recMode, effectiveTask, groupMode, features, group, hp, testSize, seed, cvFolds, deep])
+  }, [payload, target, reference, algo, unsupervised, tsMode, exogMode, seriesMode, svMode, recMode, effectiveTask, groupMode, features, group, hp, testSize, seed, cvFolds, deep, impute, missingFlag])
   const chat = useChat(payload?.profile.dataset.id ?? null, experiment?.id ?? null, spec ?? {})
   const advice = useMemo(() => latestAdvice(chat.msgs), [chat.msgs])
   const specKey = spec ? JSON.stringify(spec) : ''
@@ -405,7 +411,9 @@ export default function App() {
     setTestSize(exp.test_size)
     setSeed(exp.seed)
     setCvFolds(exp.cv_folds ?? 0)
-    if (allAlgos.find((a) => a.id === exp.algorithm_id)?.template === 'ml') setDeep(!!exp.deep) // 예전 실험(NULL) = 심화 진단 없이 실행
+    const isMl = allAlgos.find((a) => a.id === exp.algorithm_id)?.template === 'ml'
+    const [expImpute, expFlag] = [(exp.impute ?? 'median').split('+')[0] as ImputeMethod, (exp.impute ?? '').includes('+flag')]
+    if (isMl) { setDeep(!!exp.deep); setImpute(expImpute); setMissingFlag(expFlag) } // 예전 실험(NULL) = 심화 진단 없이 · 중앙값
     setExperiment(exp)
     setExpSpecKey(JSON.stringify({
       dataset_id: exp.dataset_id, algorithm_id: exp.algorithm_id, target: exp.target, task: exp.task,
@@ -413,6 +421,7 @@ export default function App() {
       group: exp.task === 'test' || exp.task === 'forecast' || exp.task === 'survival' || exp.task === 'recommend' ? exp.group_col : null,
       hyperparams: exp.hyperparams, test_size: exp.test_size, seed: exp.seed, cv_folds: exp.cv_folds ?? 0,
       deep_diagnostics: !!exp.deep,
+      impute: isMl ? expImpute : 'median', missing_flag: isMl && expFlag,
     }))
     setVizTab('model')
   }
@@ -535,6 +544,7 @@ export default function App() {
         features: isGroup && !exogTs ? [] : feats, group: isGroup || isSv ? a.group ?? null : null, hyperparams: nextHp,
         test_size: testSize, seed, cv_folds: isUnsup || isSv || al.input_mode === 'timeseries' ? 0 : a.cv_folds ?? 0,
         deep_diagnostics: al.template === 'ml' && deep,
+        impute: al.template === 'ml' ? impute : 'median', missing_flag: al.template === 'ml' && missingFlag,
       })
     } else {
       notify(`시나리오 '${a.title}' 설정을 적용했습니다. ▶ 실행으로 결과를 확인하세요.`)
@@ -623,7 +633,9 @@ export default function App() {
           unsupTask={unsupervised ? effectiveTask : null} reference={reference}
           onReference={(r) => { setReference(r); if (r) setFeatures((fs) => fs.filter((f) => f !== r)) }}
           features={features} onFeatures={setFeatures}
-          testSize={testSize} onTestSize={setTestSize} seed={seed} onSeed={setSeed} cvFolds={cvFolds} onCvFolds={setCvFolds} deep={deep} onDeep={setDeep} deepAvailable={algo?.template === 'ml'} groupLevels={algo?.group_levels ?? [2, 2]}
+          testSize={testSize} onTestSize={setTestSize} seed={seed} onSeed={setSeed} cvFolds={cvFolds} onCvFolds={setCvFolds} deep={deep} onDeep={setDeep} deepAvailable={algo?.template === 'ml'}
+          impute={impute} onImpute={setImpute} missingFlag={missingFlag} onMissingFlag={setMissingFlag}
+          hasMissing={!!payload?.profile.columns.some((c) => features.includes(c.name) && c.missing > 0)} groupLevels={algo?.group_levels ?? [2, 2]}
           goalChat={
             <ChatPanel compact chat={chat} datasetReady={!!payload} algoName={algoName} onApply={applyAction}
               onScenario={applyScenario} running={running} />
@@ -644,7 +656,7 @@ export default function App() {
           algo={algo} running={running} tab={resTab} onTab={setResTab}
           datasetId={payload?.profile.dataset.id ?? null} chat={chat} algoName={algoName}
           onApply={applyAction} onScenario={applyScenario} onAskReferences={askReferences} onShowChart={showChart}
-          onRRun={onRRun} onNotify={notify} tuning={tuning} onDataset={applyDataset} onSelectFeatures={applySelection}
+          onRRun={onRRun} onTuneR={onTuneR} onNotify={notify} tuning={tuning} onDataset={applyDataset} onSelectFeatures={applySelection}
         />
       </main>
 

@@ -72,6 +72,8 @@ class Spec:
     cv_folds: int = 0  # 0 = 교차검증 안 함
     num_features: list[str] | None = None  # 비지도학습: 수치형으로 다룰 피처 (Python·R이 같은 열을 같은 방식으로 처리하도록 엔진이 정함)
     deep: bool = False  # 심화 진단 (순열 중요도 · 부분의존도 · 데이터 크기별 학습 곡선) — 머신러닝 템플릿만, 기본 끔 (위치 인자 순서를 바꾸지 않도록 맨 끝)
+    impute: str = "median"  # 수치형 결측 대체: median · knn · iterative (머신러닝 템플릿만)
+    flag_cols: list[str] = field(default_factory=list)  # 결측 표시 열을 붙일 피처 (데이터에 빈 칸이 있는 피처, '결측 표시'를 켰을 때만)
 
 
 def build_spec(payload: dict) -> Spec:
@@ -182,7 +184,30 @@ def build_spec(payload: dict) -> Spec:
             warnings.append("특성 선택은 교차검증 없이 학습/테스트 한 번으로 '전체 피처 vs 고른 피처'를 비교합니다 (교차검증 설정은 쓰지 않음).")
         cv_folds = 0  # 특성 선택은 학습/테스트 한 번으로 '전체 피처 vs 고른 피처'를 비교 (교차검증 없음)
     deep = bool(payload.get("deep_diagnostics")) and algo["template"] == "ml"
-    return Spec(ds, algo, task, target, features, group, hp, test_size, seed, warnings, cv_folds, deep=deep)
+    impute, flag_cols = _impute_settings(payload, algo, df, target, features)
+    if payload.get("missing_flag") and algo["template"] == "ml" and not flag_cols:
+        warnings.append("고른 피처에 빈 칸이 없어 결측 표시 열을 붙이지 않았습니다.")
+    return Spec(ds, algo, task, target, features, group, hp, test_size, seed, warnings, cv_folds, deep=deep, impute=impute, flag_cols=flag_cols)
+
+
+IMPUTE_METHODS = ("median", "knn", "iterative")
+
+
+def _impute_settings(payload: dict, algo: dict, df: pd.DataFrame, target: str, features: list[str]) -> tuple[str, list[str]]:
+    """결측 대체 방식 + 결측 표시 열. 머신러닝 템플릿에서만 (다른 모델은 각자 방식: 통계 모델은 결측 행 제외 등).
+    표시 열은 생성 코드가 아니라 여기서 정한다 → Python·R·교차검증 조각마다 같은 열 구성."""
+    impute = payload.get("impute") or "median"
+    if impute not in IMPUTE_METHODS:
+        raise SpecError(f"알 수 없는 결측 대체 방식입니다: {impute} (가능: {', '.join(IMPUTE_METHODS)})")
+    if algo["template"] != "ml":
+        return "median", []
+    if not payload.get("missing_flag"):
+        return impute, []
+    clash = [f for f in features if f"missingindicator_{f}" in df.columns]
+    if clash:
+        raise SpecError(f"`missingindicator_{clash[0]}` 열이 이미 있어 결측 표시 열 이름이 겹칩니다. 결측 표시를 끄거나 열 이름을 바꾸세요.")
+    rows = df[df[target].notna()]
+    return impute, [f for f in features if rows[f].isna().any()]
 
 
 def _check_select(algo: dict, df: pd.DataFrame, task: str, target: str, features: list[str], hp: dict, test_size: float,
@@ -869,8 +894,8 @@ def _check_reduction(algo: dict, df: pd.DataFrame, features: list[str], num_feat
     return warnings
 
 
-SCALED = {"svm", "knn", "linear_model", "mlp", "torch_mlp"}  # 수치형 피처를 표준화하는 모델 (거리·여백·계수·경사 기반)
-PERMUTATION = {"svm", "knn", "naive_bayes", "mlp", "torch_mlp"}  # 자체 변수 중요도가 없어 순열 중요도를 쓰는 모델
+SCALED = {"svm", "knn", "linear_model", "mlp", "torch_mlp", "tabnet"}  # 수치형 피처를 표준화하는 모델 (거리·여백·계수·경사 기반)
+PERMUTATION = {"svm", "knn", "naive_bayes", "mlp", "torch_mlp", "tabnet"}  # 자체 변수 중요도가 없어 순열 중요도를 쓰는 모델
 COEF = {"linear_model"}  # 계수 절댓값을 변수 중요도로 쓰는 모델
 
 
@@ -892,7 +917,7 @@ def _packages(spec: Spec) -> tuple[str, list[str]]:
     if spec.algo["template"] == "select":
         return "pandas numpy scipy scikit-learn", ["glmnet"] + (["ranger"] if a == "permutation_select" else [])
     if spec.algo["template"] == "timeseries":
-        return "pandas numpy scipy statsmodels", []
+        return "pandas numpy scipy statsmodels" + (" prophet" if a == "prophet" else ""), []
     if spec.algo["template"] == "ts_anomaly":
         return "pandas numpy statsmodels", []
     if spec.algo["template"] == "demand":
@@ -903,10 +928,10 @@ def _packages(spec: Spec) -> tuple[str, list[str]]:
         return "pandas numpy" + (" lightgbm" if a == "lgbm_global" else ""), ["lightgbm"] if a == "lgbm_global" else []
     if spec.algo["template"] in ("recommend", "rating"):
         return "pandas numpy scipy" + (" scikit-learn" if a == "content_based" else ""), ["Matrix"] if spec.algo["template"] == "recommend" else []
-    py = "pandas numpy scikit-learn matplotlib" + {"xgboost": " xgboost", "lightgbm": " lightgbm", "torch_mlp": " torch"}.get(a, "")
+    py = "pandas numpy scikit-learn matplotlib" + {"xgboost": " xgboost", "lightgbm": " lightgbm", "torch_mlp": " torch", "tabnet": " torch pytorch-tabnet"}.get(a, "")
     r = {"decision_tree": ["rpart"], "random_forest": ["ranger"], "xgboost": ["xgboost"], "lightgbm": ["lightgbm"],
          "svm": ["e1071"], "knn": ["kknn"], "linear_model": ["glmnet"], "extra_trees": ["ranger"], "gradient_boosting": ["gbm"],
-         "adaboost": ["rpart", "adabag"], "naive_bayes": ["e1071"], "mlp": ["nnet"], "torch_mlp": []}[a]
+         "adaboost": ["rpart", "adabag"], "naive_bayes": ["e1071"], "mlp": ["nnet"], "torch_mlp": [], "tabnet": []}[a]
     return py, r
 
 
@@ -931,6 +956,8 @@ def generate(spec: Spec, exp_no: int) -> dict[str, str]:
         "seed": spec.seed,
         "cv_folds": spec.cv_folds,
         "deep": spec.deep,
+        "impute": spec.impute,
+        "flag_cols": spec.flag_cols,
         "scaled": spec.algo["id"] in SCALED,
         "permutation": spec.algo["id"] in PERMUTATION,
         "coef": spec.algo["id"] in COEF,
@@ -982,15 +1009,31 @@ def tune_scoring(spec: Spec, requested: str | None = None) -> str:
     return requested
 
 
-def tune_space(spec: Spec, search: dict) -> dict:
+def _zero_special(h: dict) -> bool:
+    """'0 = 제한 없음/자동' 같은 특수값이 있는 하이퍼파라미터 — 범위 탐색에서도 후보 목록으로 (화면 ModelPanel.zeroSpecial과 같은 규칙)."""
+    return 0 in (h.get("search") or []) and (h["type"] == "int" or bool(re.search(r"0\s?=", str(h.get("label", "")))))
+
+
+OVERRIDE_LIST_MAX = 50
+
+
+def tune_space(spec: Spec, search: dict, ranges: dict | None = None) -> dict:
     """범위 탐색(Optuna)용 공간: 수치는 후보 목록의 최소~최대(지금 값이 밖이면 넓힘, 10배 이상 차이면 로그 눈금),
     범주·'0 = 제한 없음/자동' 같은 특수값이 있는 정수는 후보 목록 그대로."""
     space = {}
     hps = {h["key"]: h for h in spec.algo["hyperparameters"]}
     for k, vals in search.items():
         h, cur = hps[k], spec.hyperparams.get(k)
+        if ranges and k in ranges:  # 사용자가 정한 최소~최대 (첫 시험 = 현재 설정이 들어가도록 현재 값까지는 넓힘)
+            lo, hi = ranges[k]
+            if isinstance(cur, (int, float)) and not isinstance(cur, bool):
+                lo, hi = min(lo, cur), max(hi, cur)
+            kind = "int" if h["type"] == "int" else "float"
+            space[k] = {"kind": kind, "low": int(lo) if kind == "int" else float(lo), "high": int(hi) if kind == "int" else float(hi),
+                        "log": bool(lo > 0 and hi / lo >= 10)}
+            continue
         numeric = all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in vals)
-        zero_special = 0 in vals and (h["type"] == "int" or "0 =" in str(h.get("label", "")) or "0=" in str(h.get("label", "")))
+        zero_special = _zero_special(h)
         if not numeric or h["type"] not in ("int", "float") or zero_special:
             choices = list(vals) + ([cur] if cur is not None and cur not in vals else [])
             space[k] = {"kind": "cat", "choices": choices}
@@ -1022,7 +1065,178 @@ def search_space(spec: Spec) -> dict:
     return space
 
 
-def generate_tune(spec: Spec, n_iter: int, method: str = "random", prune: bool = False, scoring: str | None = None) -> str:
+def apply_search_override(spec: Spec, space: dict, override: dict | None, method: str) -> tuple[dict, dict]:
+    """사용자가 고친 탐색 범위. 목록 방식은 {키: [값…]}, 범위 방식(Optuna)은 수치 키에 {키: {"low", "high"}}도 받는다.
+    값마다 제어판과 같은 검사(타입·허용 범위·선택지)를 거친다. 반환: (후보 목록, 범위 지정)."""
+    if not override:
+        return space, {}
+    if not isinstance(override, dict):
+        raise SpecError("탐색 범위는 {하이퍼파라미터: 값 목록 또는 범위} 형식이어야 합니다.")
+    from .registry import resolve_hyperparams
+
+    hps = {h["key"]: h for h in spec.algo["hyperparameters"]}
+
+    def check(k, v):
+        t = hps[k]["type"]
+        if t in ("int", "float") and (isinstance(v, bool) or not isinstance(v, (int, float))):
+            raise SpecError(f"탐색 범위 `{k}`: 숫자만 쓸 수 있습니다.")
+        if t == "int" and float(v) != int(v):
+            raise SpecError(f"탐색 범위 `{k}`: 정수만 쓸 수 있습니다.")
+        if t == "bool" and not isinstance(v, bool):
+            raise SpecError(f"탐색 범위 `{k}`: 참/거짓 값이어야 합니다.")
+        try:
+            return resolve_hyperparams(spec.algo, spec.task, {**spec.hyperparams, k: v})[k]
+        except SpecError as e:
+            raise SpecError(f"탐색 범위 `{k}`: {e}") from None
+
+    space, ranges = dict(space), {}
+    for k, o in override.items():
+        if k not in space:
+            raise SpecError(f"`{k}`은(는) 이 모델에서 탐색할 수 있는 하이퍼파라미터가 아닙니다.")
+        if isinstance(o, dict):
+            if method not in OPTUNA_METHODS:
+                raise SpecError(f"`{k}`: 최소~최대 범위는 범위 탐색 방식(준난수·TPE·가우시안 프로세스·CMA-ES)에서만 쓸 수 있습니다.")
+            if _zero_special(hps[k]) or hps[k]["type"] not in ("int", "float"):
+                raise SpecError(f"`{k}`: 0 같은 특수값이 있거나 수치가 아니라 범위 대신 후보 목록으로 정하세요.")
+            lo, hi = check(k, o.get("low")), check(k, o.get("high"))
+            if not isinstance(lo, (int, float)) or isinstance(lo, bool) or not lo < hi:
+                raise SpecError(f"탐색 범위 `{k}`: 최솟값이 최댓값보다 작은 숫자여야 합니다.")
+            ranges[k] = (lo, hi)
+        elif isinstance(o, list):
+            if len(o) > OVERRIDE_LIST_MAX:
+                raise SpecError(f"탐색 범위 `{k}`: 후보는 {OVERRIDE_LIST_MAX}개까지 넣을 수 있습니다.")
+            vals = []
+            for v in o:
+                v = check(k, v)
+                if v not in vals:
+                    vals.append(v)
+            if len(vals) < 2:
+                raise SpecError(f"탐색 범위 `{k}`: 서로 다른 값을 2개 이상 넣으세요 (하나로 고정하려면 제어판에서 값을 정하고 탐색 목록에서 빼면 됩니다).")
+            space[k] = vals
+        else:
+            raise SpecError(f"탐색 범위 `{k}`: 값 목록 또는 최소~최대여야 합니다.")
+    return space, ranges
+
+
+R_TUNE_MAX = 20  # R로 다시 평가할 후보 수 (Python 순위 상위 + 현재 설정)
+
+R_SCORE = r"""score_of <- function(data, m, pred_of, proba_of) {
+  truth <- data[[TARGET]]
+  if (SCORING %in% c("roc_auc", "average_precision")) {
+    pos <- proba_of(data, m)[, 2]; y <- as.integer(as.character(truth) == classes[2])
+    if (SCORING == "roc_auc") { r <- rank(pos); return((sum(r[y == 1]) - sum(y) * (sum(y) + 1) / 2) / (sum(y) * sum(1 - y))) }
+    o <- order(-pos); ps <- pos[o]; tp <- cumsum(y[o]); fp <- cumsum(1 - y[o])  # 평균 정밀도: 점수가 같은 행은 한 문턱으로 (scikit-learn과 같게)
+    last <- c(which(diff(ps) != 0), length(ps)); tp <- tp[last]; fp <- fp[last]
+    return(sum(diff(c(0, tp / sum(y))) * tp / (tp + fp)))
+  }
+  pred <- pred_of(data, m)
+  if (is.numeric(truth) && !is.factor(truth)) {
+    e <- truth - as.numeric(pred)
+    return(switch(SCORING, r2 = 1 - sum(e^2) / sum((truth - mean(truth))^2),
+                  neg_root_mean_squared_error = -sqrt(mean(e^2)), neg_mean_absolute_error = -mean(abs(e))))
+  }
+  p <- as.character(pred); t <- as.character(truth)
+  f1_of <- function(k) { tp <- sum(p == k & t == k); if (tp == 0) 0 else 2 * tp / (2 * tp + sum(p == k & t != k) + sum(p != k & t == k)) }
+  switch(SCORING, accuracy = mean(p == t), balanced_accuracy = mean(sapply(unique(t), function(k) mean(p[t == k] == k))),
+         f1 = f1_of(classes[2]), f1_macro = mean(sapply(sort(union(unique(t), unique(p))), f1_of)))
+}"""
+
+
+def r_tune_candidates(tuning: dict) -> list[dict]:
+    """R로 다시 평가할 후보: Python 순위 상위(학습 성공) + 현재 설정. 각 항목 {params, python}."""
+    ok = [t for t in tuning.get("trials", []) if t.get("mean") is not None and (tuning.get("method") != "halving" or t.get("survived"))]
+    top = ok[:R_TUNE_MAX]
+    cur = next((t for t in tuning.get("trials", []) if t.get("current")), None)
+    if cur is not None and cur not in top:
+        top = top[:R_TUNE_MAX - 1] + [cur]
+    return [{"params": t["params"], "python": t.get("mean"), "current": bool(t.get("current"))} for t in top]
+
+
+def generate_r_tune(spec: Spec, candidates: list[dict], scoring: str, folds: int = 5) -> str:
+    """Python이 시험한 후보를 R로 같은 교차검증 조각에서 다시 평가하는 코드. 후보마다 제어판과 똑같은 R 모델 코드를 쓴다
+    (ml.R.j2를 후보 값으로 그린 뒤 '4. 모델 학습'~평가 함수 부분을 떼어 후보 함수로 감쌈)."""
+    from dataclasses import replace
+
+    from .registry import resolve_hyperparams
+
+    if spec.algo["template"] != "ml" or not spec.algo.get("r_support", True):
+        raise SpecError("R 자동 탐색은 R 버전이 있는 머신러닝 모델에서만 쓸 수 있습니다.")
+    if not candidates:
+        raise SpecError("R로 다시 평가할 후보가 없습니다.")
+    START, MID = "# 4. 모델 학습", "# 5. 평가"
+    ENDS = ("# 변수 중요도 (순열", 'cat("[테스트 성능]')
+    blocks, prefix = [], None
+    for c in candidates:
+        hp = resolve_hyperparams(spec.algo, spec.task, {**spec.hyperparams, **c["params"]})
+        r = generate(replace(spec, hyperparams=hp, cv_folds=0, deep=False), 0)["r"]
+        a, b = r.index(START), r.index(MID)
+        e = min(i for i in (r.find(x, b) for x in ENDS) if i > 0)
+        prefix = prefix if prefix is not None else r[:a]
+        blocks.append(r[a:e].rstrip())
+    is_clf = spec.task == "classification"
+    lines = [prefix.rstrip(), "",
+             f"# ---- 자동 탐색 (R): Python이 시험한 후보 {len(candidates)}개를 같은 학습 데이터 {'층화 ' if is_clf else ''}교차검증으로 다시 평가 ----",
+             "# 후보마다 아래 함수 안에 그 후보 값으로 쓴 모델 코드가 들어 있습니다 (제어판으로 만든 R 코드와 같은 내용).",
+             f"SCORING <- {r_literal(scoring)}  # 클수록 좋은 점수 (오차는 음수)",
+             f"TUNE_FOLDS <- {int(folds)}",
+             "train_raw <- df[match(rownames(train), rownames(df)), ]  # 결측 대체 전 학습 행 (조각마다 다시 대체)",
+             "set.seed(SEED)"]
+    if is_clf:
+        lines += ["tune_fold <- integer(nrow(train_raw))",
+                  "for (cls in unique(as.character(train_raw[[TARGET]]))) {",
+                  "  idx <- which(as.character(train_raw[[TARGET]]) == cls)",
+                  "  tune_fold[idx] <- sample(rep(seq_len(TUNE_FOLDS), length.out = length(idx)))",
+                  "}"]
+    else:
+        lines += ["tune_fold <- sample(rep(seq_len(TUNE_FOLDS), length.out = nrow(train_raw)))"]
+    lines += ["# 헤르메스 앱의 [R로 다시 평가]에서는 Python 탐색과 같은 조각을 쓴다 (직접 실행 시 무시됨)",
+              "SAME_FOLDS <- FALSE",
+              'if (nzchar(Sys.getenv("HERMES_CV_FOLDS"))) {',
+              '  f <- read.table(Sys.getenv("HERMES_CV_FOLDS"))',
+              "  f2 <- f$V2[match(rownames(train_raw), as.character(f$V1))]",
+              "  if (!anyNA(f2)) { tune_fold <- f2; SAME_FOLDS <- TRUE }  # 학습 행이 하나라도 안 맞으면 쓰지 않음 (R이 나눈 조각 그대로)",
+              "}",
+              R_SCORE,
+              "tune_cv <- function(fit_model, pred_of, proba_of) {",
+              "  sapply(sort(unique(tune_fold)), function(k) {",
+              "    s <- prep(train_raw[tune_fold != k, ], train_raw[tune_fold == k, ])  # 결측 대체도 조각마다 학습 부분 기준으로",
+              "    tryCatch(score_of(s$test, fit_model(s$train), pred_of, proba_of), error = function(e) NA_real_)",
+              "  })",
+              "}",
+              "CANDIDATES <- list("]
+    for i, (c, blk) in enumerate(zip(candidates, blocks)):
+        desc = ", ".join(f"{k}={v}" for k, v in c["params"].items())
+        lines += [f"  # 후보 {i + 1}{' (현재 설정)' if c.get('current') else ''}: {desc}",
+                  "  function() {",
+                  "    invisible(capture.output({",
+                  *("      " + x if x.strip() else "" for x in blk.splitlines()),
+                  "    }))",
+                  '    tune_cv(fit_model, pred_of, if (exists("proba_of", inherits = FALSE)) proba_of else NULL)',
+                  "  }" + ("," if i < len(candidates) - 1 else "")]
+    lines += [")",
+              "tune_scores <- lapply(seq_along(CANDIDATES), function(i) {",
+              '  cat("[진행 ", 10 + (85 * (i - 1)) %/% length(CANDIDATES), "%] 후보 ", i, "/", length(CANDIDATES), "\\n", sep = ""); flush.console()',
+              "  set.seed(SEED)",
+              "  tryCatch(CANDIDATES[[i]](), error = function(e) {  # R에서 학습이 실패한 후보는 빼고 계속",
+              '    cat("  후보 ", i, " 실패: ", conditionMessage(e), "\\n", sep = ""); rep(NA_real_, length(unique(tune_fold)))',
+              "  })",
+              "})",
+              "tune_mean <- sapply(tune_scores, function(s) if (any(is.na(s))) NA else mean(s))",
+              "tune_sd <- sapply(tune_scores, function(s) if (any(is.na(s))) NA else sd(s))",
+              'cat("[자동 탐색 (R)] 교차검증 ", SCORING, "\\n", sep = "")',
+              "print(round(data.frame(후보 = seq_along(tune_mean), 평균 = tune_mean, 표준편차 = tune_sd), 4))",
+              'cat("R 기준 최적 후보: ", which.max(tune_mean), "\\n", sep = "")',
+              'if (nzchar(Sys.getenv("HERMES_RESULT"))) {  # 헤르메스 앱에서 실행할 때만',
+              '  num <- function(v) paste0("[", paste(ifelse(is.finite(v), format(v, digits = 15, scientific = NA), "null"), collapse = ","), "]")',
+              '  folds <- paste0("[", paste(vapply(tune_scores, num, ""), collapse = ","), "]")',
+              '  writeLines(paste0("{\\"tune_r\\":{\\"mean\\":", num(tune_mean), ",\\"sd\\":", num(tune_sd), ",\\"folds\\":", folds, ",\\"same_folds\\":", if (SAME_FOLDS) "true" else "false", "}}"),',
+              '             Sys.getenv("HERMES_RESULT"), useBytes = TRUE)',
+              "}"]
+    return "\n".join(lines) + "\n"
+
+
+def generate_tune(spec: Spec, n_iter: int, method: str = "random", prune: bool = False, scoring: str | None = None,
+                  override: dict | None = None) -> str:
     if spec.algo["template"] != "ml":
         raise SpecError("자동 탐색은 머신러닝 모델에서만 쓸 수 있습니다. 통계 모델은 하이퍼파라미터보다 모형 설정(변수·링크 함수 등)이 중요합니다.")
     if n_iter not in TUNE_ITERS:
@@ -1032,6 +1246,7 @@ def generate_tune(spec: Spec, n_iter: int, method: str = "random", prune: bool =
     space = search_space(spec)
     if not space:
         raise SpecError(f"{spec.algo['name']}에는 탐색할 하이퍼파라미터가 없습니다.")
+    space, ranges = apply_search_override(spec, space, override, method)
     if method == "grid":
         n_grid = 1
         for v in space.values():
@@ -1056,7 +1271,8 @@ def generate_tune(spec: Spec, n_iter: int, method: str = "random", prune: bool =
         "permutation": spec.algo["id"] in PERMUTATION, "coef": spec.algo["id"] in COEF, "progress": {"fit": 5, "eval": 95},
         "created": datetime.now().strftime("%Y-%m-%d %H:%M"), "pip_packages": pip_packages, "r_packages": r_packages,
         "search": space, "n_iter": n_iter, "folds": folds, "scoring": tune_scoring(spec, scoring), "grid_max": GRID_MAX,
-        "method": method, "prune": prune, "space": tune_space(spec, space) if method in OPTUNA_METHODS else {},
+        "method": method, "prune": prune, "space": tune_space(spec, space, ranges) if method in OPTUNA_METHODS else {},
+        "impute": spec.impute, "flag_cols": spec.flag_cols,
     }
     return _env.get_template("python/tune.py.j2").render(ctx)
 

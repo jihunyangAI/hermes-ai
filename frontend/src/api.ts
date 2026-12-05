@@ -317,6 +317,7 @@ export interface Experiment {
   seed: number
   cv_folds?: number | null
   deep?: number | null
+  impute?: string | null // 'knn', 'iterative+flag' … (NULL = 예전 실험 = 중앙값)
   status: 'success' | 'error'
   error: string | null
   result: ExperimentResult | null
@@ -332,11 +333,12 @@ export interface Experiment {
   tuning?: Tuning | null
 }
 
-type HPVal = number | string | boolean
+export type HPVal = number | string | boolean
 /** 하이퍼파라미터 자동 탐색 결과 (학습 데이터 교차검증으로 비교한 후보 조합) */
 export type TuneMethod = 'random' | 'grid' | 'halving' | 'sobol' | 'tpe' | 'gp' | 'cmaes'
 export type TuneKind = 'binary' | 'multiclass' | 'regression'
-export interface TuneOptions { nIter: number; method: TuneMethod; scoring: string; prune: boolean }
+export type SearchOverride = Record<string, HPVal[] | { low: number; high: number }>
+export interface TuneOptions { nIter: number; method: TuneMethod; scoring: string; prune: boolean; override?: SearchOverride }
 export const TUNE_METHODS: { id: TuneMethod; label: string; help: string; range?: boolean }[] = [
   { id: 'random', label: '무작위 탐색', help: '후보 목록에서 조합을 무작위로 뽑아 비교합니다. 빠르고 무난한 기본값.' },
   { id: 'grid', label: '격자 탐색 (모든 조합)', help: '후보 목록의 모든 조합을 시험합니다. 조합 수는 고정이고, 하이퍼파라미터가 많으면 오래 걸립니다.' },
@@ -375,9 +377,25 @@ export interface Tuning {
   importance?: Record<string, number> | null
   halving_note?: string | null
   history?: { order: number; mean: number | null; state: TuneState; partial: number | null; folds_done: number; stage: number | null; n_rows: number | null }[]
-  trials: { params: Record<string, HPVal>; mean: number | null; std: number | null; current: boolean; order?: number; state?: TuneState; stage?: number; n_rows?: number; survived?: boolean }[]
+  trials: { params: Record<string, HPVal>; mean: number | null; std: number | null; current: boolean; order?: number; state?: TuneState; stage?: number; n_rows?: number; survived?: boolean; rechecked?: boolean }[]
   runtime_sec: number
   code: string
+  /** 같은 후보를 R로 다시 평가하는 코드 (R 버전이 있는 모델만) */
+  code_r?: string
+  n_requested?: number
+  r?: TuneR
+}
+/** R로 같은 후보를 같은 교차검증 조각에서 다시 평가한 결과 */
+export interface TuneR {
+  status: 'success' | 'error'
+  error: string | null
+  same_folds: boolean
+  rows?: { params: Record<string, HPVal>; python: number | null; r: number | null; r_sd: number | null; current: boolean }[]
+  spearman?: number | null
+  same_best?: boolean | null
+  r_best_index?: number
+  runtime_sec: number
+  log: string
 }
 
 export type RunProgress =
@@ -451,7 +469,11 @@ export interface ExperimentSpec {
   cv_folds: number
   /** 심화 진단 (순열 중요도 · 부분의존도 · 데이터 크기별 학습 곡선) — 머신러닝만, 기본 끔 */
   deep_diagnostics: boolean
+  /** 수치형 결측 대체 방식 + 결측 표시 열 — 머신러닝만 (다른 모델은 median·false로 고정) */
+  impute: ImputeMethod
+  missing_flag: boolean
 }
+export type ImputeMethod = 'median' | 'knn' | 'iterative'
 
 export interface Prediction {
   n_rows: number
@@ -511,7 +533,7 @@ export const api = {
     request<{ code: { python: string; r: string }; warnings: string[]; task: Task }>('/experiments/preview', json(spec)),
   run: (spec: ExperimentSpec) => request<Experiment>('/experiments', json(spec)),
   tune: (spec: ExperimentSpec, o: TuneOptions) =>
-    request<Experiment>('/experiments/tune', json({ ...spec, n_iter: o.nIter, method: o.method, scoring: o.scoring, prune: o.prune })),
+    request<Experiment>('/experiments/tune', json({ ...spec, n_iter: o.nIter, method: o.method, scoring: o.scoring, prune: o.prune, search_override: o.override ?? null })),
   experiments: (datasetId: string) => request<ExperimentSummary[]>(`/experiments?dataset_id=${encodeURIComponent(datasetId)}`),
   experiment: (id: number) => request<Experiment>(`/experiments/${id}`),
   codeUrl: (id: number, lang: 'python' | 'r') => `/api/experiments/${id}/code/${lang}`,
@@ -537,9 +559,10 @@ export const api = {
     request<{ path: string }>(`/experiments/${id}/report`, json({ format, charts })),
   saveOutput: (id: number) => request<{ path: string }>(`/experiments/${id}/output/save`, { method: 'POST' }),
   outputDataset: (id: number) => request<DatasetPayload>(`/experiments/${id}/output/dataset`, { method: 'POST' }),
-  cleanDataset: (id: string, body: { target: string | null; fixes: QualityFix[]; missing: MissingMode; keep: CleanKeep }) =>
+  cleanDataset: (id: string, body: { target: string | null; fixes: QualityFix[]; missing: MissingMode; keep: CleanKeep; recode?: Record<string, Record<string, string>> }) =>
     request<DatasetPayload>(`/datasets/${id}/clean`, json(body)),
   runR: (id: number) => request<RRun>(`/experiments/${id}/r`, { method: 'POST' }),
+  runRTune: (id: number) => request<TuneR>(`/experiments/${id}/r/tune`, { method: 'POST' }),
   cancelRun: () => request<{ cancelled: boolean }>('/experiments/cancel', { method: 'POST' }),
   chatHistory: (datasetId: string) =>
     request<{ session_id: string | null; messages: ChatRecord[]; other_provider?: string }>(`/assistant/history?dataset_id=${encodeURIComponent(datasetId)}`),

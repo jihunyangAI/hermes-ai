@@ -71,7 +71,7 @@ export function DataViz({ payload, target, keep, onDataset, onNotify, onDropFeat
       {payload.cleaned && <CleanedNote cleaned={payload.cleaned} />}
       {qst.data ? <QualityCard q={qst.data} cols={cols} onPick={showColumn} datasetId={id} target={hasTarget ? target : ''} keep={keep} onDataset={onDataset} onNotify={onNotify} onDropFeature={onDropFeature} />
         : <ChartCard wide exportable={false} name="데이터_점검" title="데이터에 이상한 곳이 있나"><Loading st={qst} /></ChartCard>}
-      <OverviewCard cols={cols} n={n} target={target} current={colName} onPick={setPicked} flags={flags} />
+      <OverviewCard cols={cols} n={n} target={target} current={colName} onPick={showColumn} flags={flags} />
       {hasTarget && <AssocCard id={id} target={target} current={colName} onPick={setPicked} />}
       {hasTarget && colName && colName !== target && <RelationCard id={id} x={colName} target={target} cols={cols} onPick={setPicked} />}
       {col && <DistributionCard col={col} cols={cols} n={n} onPick={setPicked} />}

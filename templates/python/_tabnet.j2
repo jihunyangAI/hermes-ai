@@ -1,0 +1,102 @@
+
+
+# ---- TabNet(주의 집중으로 피처를 골라 쓰는 표 데이터용 신경망)을 scikit-learn 모델처럼 쓰는 래퍼 ----
+# HERMES-TABNET-BEGIN
+class HermesTabNet(BaseEstimator):
+    """pytorch-tabnet의 TabNetClassifier/Regressor를 감싼 모델. 학습 데이터의 10%로 검증 손실을 보며 조기 종료."""
+
+    def __init__(self, task="classification", n_d=8, n_steps=3, gamma=1.3, lambda_sparse=0.001, lr=0.02,
+                 batch_size=256, epochs=100, patience=15, seed=42):
+        self.task = task
+        self.n_d = n_d
+        self.n_steps = n_steps
+        self.gamma = gamma
+        self.lambda_sparse = lambda_sparse
+        self.lr = lr
+        self.batch_size = batch_size
+        self.epochs = epochs
+        self.patience = patience
+        self.seed = seed
+
+    def __sklearn_tags__(self):
+        from sklearn.utils import ClassifierTags, RegressorTags
+
+        tags = super().__sklearn_tags__()
+        tags.target_tags.required = True
+        if self.task == "classification":
+            tags.estimator_type, tags.classifier_tags = "classifier", ClassifierTags()
+        else:
+            tags.estimator_type, tags.regressor_tags = "regressor", RegressorTags()
+        return tags
+
+    @staticmethod
+    def _dense(X):
+        X = X.toarray() if hasattr(X, "toarray") else np.asarray(X)  # 원-핫 결과가 희소 행렬일 수 있음
+        return np.asarray(X, dtype=np.float32)
+
+    def fit(self, X, y):
+        import contextlib
+        import io
+        import warnings
+
+        from pytorch_tabnet.tab_model import TabNetClassifier, TabNetRegressor
+
+        X, y = self._dense(X), np.asarray(y)
+        if self.task == "classification":
+            self.classes_ = np.unique(y)
+            yt = np.searchsorted(self.classes_, y)
+        else:
+            self.y_mean_, self.y_std_ = float(y.mean()), float(y.std()) or 1.0
+            yt = ((y - self.y_mean_) / self.y_std_).reshape(-1, 1)  # 타겟 표준화
+        # 조기 종료용 검증 데이터: 학습 데이터의 10% (분류는 클래스 비율을 유지, 학습 쪽에 클래스마다 한 행 이상). 10행이 안 되면 조기 종료 끔
+        rng = np.random.default_rng(self.seed)
+        n_val = len(X) // 10 if self.patience > 0 else 0
+        if n_val and self.task == "classification":
+            # 검증 손실(logloss)은 모든 클래스가 검증 쪽에도 있어야 계산되므로 드문 클래스도 한 행은 넣는다
+            val = np.concatenate([rng.permutation(idx)[:min(len(idx) - 1, max(1, round(n_val * len(idx) / len(X))))]
+                                  for idx in (np.flatnonzero(yt == k) for k in range(len(self.classes_)))])
+            if len(np.unique(yt[val])) < len(self.classes_):  # 한 행뿐인 클래스가 있으면 조기 종료 없이 학습
+                val = val[:0]
+        else:
+            val = rng.permutation(len(X))[:n_val]
+        if len(val) < 10:
+            val = val[:0]
+        tr = np.setdiff1d(np.arange(len(X)), val)
+        bs = min(self.batch_size, len(tr))
+        kw = dict(n_d=self.n_d, n_a=self.n_d, n_steps=self.n_steps, gamma=self.gamma, lambda_sparse=self.lambda_sparse,
+                  optimizer_params={"lr": self.lr}, seed=self.seed, device_name="cpu", verbose=0)
+        self.net_ = TabNetClassifier(**kw) if self.task == "classification" else TabNetRegressor(**kw)
+        fit_kw = dict(max_epochs=self.epochs, patience=self.patience if len(val) else 0, batch_size=bs,
+                      virtual_batch_size=min(128, bs),  # 고스트 배치 정규화 크기
+                      drop_last=len(tr) % bs == 1)  # 배치 정규화는 2행 이상 필요 — 마지막 배치가 1행이면 버림
+        if len(val):
+            fit_kw.update(eval_set=[(X[val], yt[val])], eval_name=["val"], eval_metric=["accuracy", "logloss"] if self.task == "classification" else ["mse"])  # 조기 종료는 마지막 지표(손실)로
+        with contextlib.redirect_stdout(io.StringIO()), warnings.catch_warnings():  # TabNet 자체 안내문은 숨김
+            warnings.simplefilter("ignore", UserWarning)
+            self.net_.fit(X[tr], yt[tr], **fit_kw)  # 조기 종료하면 검증 손실이 가장 낮았던 시점의 가중치로 되돌림
+        h = self.net_.history.history
+        self.loss_curve_ = [float(v) for v in h["loss"]]
+        self.validation_scores_ = None
+        if len(val):  # 학습 곡선 표시용 점수: 분류는 정확도, 회귀는 R² (표준화된 타겟)
+            if self.task == "classification":
+                self.validation_scores_ = [float(v) for v in h["val_accuracy"]]
+            else:
+                var = float(np.var(yt[val])) or 1.0
+                self.validation_scores_ = [1.0 - float(v) / var for v in h["val_mse"]]
+        self.n_iter_ = len(self.loss_curve_)
+        self.feature_importances_ = self.net_.feature_importances_
+        return self
+
+    def predict_proba(self, X):
+        return self.net_.predict_proba(self._dense(X))
+
+    def predict(self, X):
+        if self.task == "classification":
+            return self.classes_[self.predict_proba(X).argmax(1)]
+        return self.net_.predict(self._dense(X)).ravel() * self.y_std_ + self.y_mean_
+
+    def score(self, X, y):
+        from sklearn.metrics import accuracy_score, r2_score
+
+        return accuracy_score(y, self.predict(X)) if self.task == "classification" else r2_score(y, self.predict(X))
+# HERMES-TABNET-END

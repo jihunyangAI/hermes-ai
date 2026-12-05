@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import type { Algorithm, ChatAction, DatasetPayload, Experiment, ExperimentResult, RRun, Tuning } from '../api'
+import type { Algorithm, ChatAction, DatasetPayload, Experiment, ExperimentResult, RRun, TuneR, Tuning } from '../api'
 import type { Chat } from '../useChat'
 import { METRIC_LABEL, TUNE_METHODS, TUNE_SCORE_LABEL, api, fmt, isUnsupervised } from '../api'
 import { highlight } from '../highlight'
@@ -28,6 +28,7 @@ interface Props {
   onAskReferences: () => void
   onShowChart: (name: string) => void // 해설 문장 → 근거 그래프
   onRRun: (expId: number, r: RRun) => void
+  onTuneR: (expId: number, r: TuneR) => void
   onNotify: (msg: string) => void
   tuning: boolean
   onDataset: (p: DatasetPayload) => void // 결과 데이터를 새 데이터셋으로 불러오기
@@ -75,7 +76,8 @@ export function ResultPanel(p: Props) {
           running={p.running} hidden={p.tab !== 'chat'}
         />
         {p.running && p.tab !== 'chat' && <RunProgress label={p.tuning ? '헤르메스가 하이퍼파라미터를 탐색하고 있습니다 (끝나면 최적값으로 실험을 실행합니다)' : '헤르메스가 실험 중입니다'} />}
-        {!p.running && p.tab === 'summary' && <Summary exp={exp} onNotify={p.onNotify} onDataset={p.onDataset} onSelectFeatures={p.onSelectFeatures} />}
+        {!p.running && p.tab === 'summary' && <Summary exp={exp} onNotify={p.onNotify} onDataset={p.onDataset} onSelectFeatures={p.onSelectFeatures}
+          rSupport={p.algo?.r_support !== false || exp?.algorithm_id !== p.algo?.id} busy={rRunning !== null} onTuneR={p.onTuneR} />}
         {!p.running && p.tab === 'summary' && exp && !p.stale && !isUnsupervised(exp.task) && exp.task !== 'forecast' && exp.task !== 'survival' && exp.task !== 'recommend' && !exp.result?.selection && <ModelPredict key={exp.id} exp={exp} running={p.running} onNotify={p.onNotify} />}
         {!p.running && (p.tab === 'python' || p.tab === 'r') && (
           <CodeView lang={p.tab} code={code?.[p.tab] ?? null} expId={showPreview || (p.tab === 'r' && pyOnly) ? undefined : exp?.id} error={showPreview ? p.previewError : null} isPreview={showPreview} onNotify={p.onNotify} />
@@ -92,7 +94,10 @@ export function ResultPanel(p: Props) {
   )
 }
 
-function Summary({ exp, onNotify, onDataset, onSelectFeatures }: { exp: Experiment | null; onNotify: (m: string) => void; onDataset: (p: DatasetPayload) => void; onSelectFeatures: (f: string[]) => void }) {
+function Summary({ exp, onNotify, onDataset, onSelectFeatures, rSupport, busy, onTuneR }: {
+  exp: Experiment | null; onNotify: (m: string) => void; onDataset: (p: DatasetPayload) => void; onSelectFeatures: (f: string[]) => void
+  rSupport: boolean; busy: boolean; onTuneR: (expId: number, r: TuneR) => void
+}) {
   if (!exp) return <div className="empty">설정을 마치고 <b>▶ 실행</b>을 누르면 결과가 여기에 나타납니다. 실행 전에도 Python/R 탭에서 생성될 코드를 미리 볼 수 있습니다.</div>
   if (exp.status !== 'success' || !exp.result) {
     return <div className="error-box"><b>실행 실패</b><p>{exp.error}</p><p className="muted">헤르메스 해설과 로그 탭에서 원인을 확인하세요.</p></div>
@@ -127,7 +132,7 @@ function Summary({ exp, onNotify, onDataset, onSelectFeatures }: { exp: Experime
 
       {r.selection && <SelectionView r={r} onApply={onSelectFeatures} />}
 
-      {exp?.tuning && <TuningView t={exp.tuning} />}
+      {exp?.tuning && <TuningView t={exp.tuning} expId={exp.id} rSupport={rSupport} busy={busy} onTuneR={(r) => onTuneR(exp.id, r)} onError={onNotify} />}
 
       {r.cv && <CvTable cv={r.cv} test={r.metrics} />}
 
@@ -333,7 +338,14 @@ function Unsupervised({ exp, r, onNotify, onDataset }: { exp: Experiment; r: Exp
 const SCORE_LABEL = TUNE_SCORE_LABEL
 const STATE_TEXT = { pruned: '조기 중단', failed: '학습 실패', eliminated: '적은 행에서 학습 실패', complete: '' } as const
 
-function TuningView({ t }: { t: Tuning }) {
+function TuningView({ t, expId, rSupport, busy, onTuneR, onError }: {
+  t: Tuning; expId: number; rSupport: boolean; busy: boolean; onTuneR: (r: TuneR) => void; onError: (m: string) => void
+}) {
+  const [rBusy, setRBusy] = useState(false)
+  const runRTune = async () => {
+    setRBusy(true)
+    try { onTuneR(await api.runRTune(expId)) } catch (e) { onError((e as Error).message) } finally { setRBusy(false) }
+  }
   const cur = t.trials.find((x) => x.current)?.params ?? {}
   const keys = Object.keys(t.search)
   const top = t.trials.slice(0, 10)
@@ -368,10 +380,26 @@ function TuningView({ t }: { t: Tuning }) {
           {curRank > 10 && <tr className="cur"><td colSpan={2 + keys.length}>{t.current == null ? curMissing : `현재 설정은 ${curRank}위 (${fmt(t.current)})`}</td></tr>}
         </tbody>
       </table>
+      {rSupport && t.code_r && (
+        <div className="tune-r">
+          <div className="tune-r-head">
+            <b>R로 같은 후보 다시 평가</b>
+            <span className="muted small"> — Python이 시험한 후보 중 상위 {Math.min(20, t.n_candidates)}개(+현재 설정)를 R의 같은 모델 코드로, 같은 교차검증 조각에서 다시 채점해 순위가 같은지 봅니다.</span>
+            <button onClick={runRTune} disabled={rBusy || busy}>{rBusy ? 'R 실행 중…' : t.r ? 'R로 다시 실행' : 'R로 다시 평가'}</button>
+          </div>
+          {t.r && <TuneRView t={t} r={t.r} />}
+        </div>
+      )}
       <details className="tune-code">
         <summary>탐색 코드 보기 (Python)</summary>
         <pre className="code"><code dangerouslySetInnerHTML={{ __html: highlight(t.code, 'python') }} /></pre>
       </details>
+      {t.code_r && (
+        <details className="tune-code">
+          <summary>탐색 코드 보기 (R — 같은 후보 다시 평가)</summary>
+          <pre className="code"><code dangerouslySetInnerHTML={{ __html: highlight(t.code_r, 'r') }} /></pre>
+        </details>
+      )}
     </div>
   )
 }
@@ -652,4 +680,43 @@ function RefsView({ algo, onAsk, canAsk }: { algo: Algorithm | undefined; onAsk:
 function md(s: string): string {
   const esc = s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
   return esc.replace(/`([^`]+)`/g, '<code>$1</code>').replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>')
+}
+
+function TuneRView({ t, r }: { t: Tuning; r: TuneR }) {
+  if (r.status !== 'success' || !r.rows) {
+    return <div className="bad-text small">R 실행 실패: {r.error ?? '결과가 없습니다'}<details><summary>로그</summary><pre className="code">{r.log}</pre></details></div>
+  }
+  const keys = Object.keys(t.search)
+  const pyBest = r.rows.reduce((b, x, i) => (x.python != null && (b < 0 || x.python > (r.rows![b].python ?? -Infinity)) ? i : b), -1)
+  const rho = r.spearman
+  const verdict = r.same_best == null
+    ? { tone: 'warn', text: '두 언어 모두 점수가 나온 후보가 2개 미만이라 순위를 비교할 수 없습니다' }
+    : r.same_best
+      ? { tone: 'good', text: 'R도 같은 후보를 최적으로 골랐습니다' }
+      : { tone: 'warn', text: 'R은 다른 후보를 최적으로 골랐습니다 — 상위 후보끼리 점수 차가 작으면 구현 차이(난수·알고리즘 세부)로 순서가 바뀔 수 있습니다' }
+  const rVals = r.rows.map((x) => x.r).filter((v): v is number => v != null)
+  const ties = rVals.length - new Set(rVals.map((v) => v.toFixed(10))).size
+  return (
+    <div className="tune-r-body">
+      <p className={`small ${verdict.tone === 'good' ? 'good-text' : 'warn-text'}`}>
+        {verdict.text}. 순위 상관(스피어만) {rho == null ? '—' : fmt(rho, 3)}{rho != null && (rho >= 0.8 ? ' (순위가 거의 같음)' : rho >= 0.5 ? ' (대체로 비슷)' : ' (순위가 꽤 다름)')}
+        {' '}· R {r.runtime_sec}초{!r.same_folds && t.method !== 'halving' && ' · 조각 정보가 없어 R이 조각을 새로 나눴습니다'}
+        {t.method === 'halving' && ' · Halving은 Python 점수가 마지막 단계 행 수 기준이고 R은 학습 데이터 전체 기준입니다'}
+        {ties > 0 && ` · R 점수가 똑같은 후보가 ${ties + 1}개 이상 — R 버전이 일부 하이퍼파라미터(예: 학습률·활성화 함수)를 쓰지 않아 같은 모델이 됐을 수 있습니다`}
+      </p>
+      <table className="tbl cmp">
+        <thead><tr><th>후보</th><th>Python CV</th><th>R CV (± 표준편차)</th>{keys.map((k) => <th key={k}>{k}</th>)}</tr></thead>
+        <tbody>
+          {r.rows.map((x, i) => (
+            <tr key={i} className={i === r.r_best_index ? 'sig' : x.current ? 'cur' : ''}>
+              <td>{i + 1}{i === pyBest ? ' Py 최적' : ''}{i === r.r_best_index ? ' R 최적' : ''}{x.current ? ' (현재)' : ''}</td>
+              <td>{fmt(x.python)}</td>
+              <td>{x.r == null ? '학습 실패' : <>{fmt(x.r)} ± {fmt(x.r_sd)}</>}</td>
+              {keys.map((k) => <td key={k} className="muted">{typeof x.params[k] === 'number' ? fmt(x.params[k] as number, 4) : String(x.params[k] ?? '')}</td>)}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  )
 }

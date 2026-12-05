@@ -153,6 +153,19 @@ estimator = HermesTorchNet(
     patience={{ hp.patience }},{{ "  # 조기 종료 끔" if hp.patience == 0 else "  # 검증 점수가 " ~ hp.patience ~ "번 연속 안 오르면 멈춤" }}
     seed=SEED,
 )
+{% elif algo.id == "tabnet" %}
+estimator = HermesTabNet(
+    task={{ task|py }},
+    n_d={{ hp.n_d }},  # 결정 층 폭 (n_a도 같게)
+    n_steps={{ hp.n_steps }},
+    gamma={{ hp.gamma }},
+    lambda_sparse={{ hp.lambda_sparse }},
+    lr={{ hp.learning_rate }},
+    batch_size={{ hp.batch_size }},
+    epochs={{ hp.epochs }},
+    patience={{ hp.patience }},{{ "  # 조기 종료 끔" if hp.patience == 0 else "  # 검증 손실이 " ~ hp.patience ~ "번 연속 안 줄면 멈춤" }}
+    seed=SEED,
+)
 {% endif %}
 model = Pipeline([("preprocess", preprocess), ("model", estimator)])
 
@@ -162,7 +175,7 @@ model.fit(X_train, y_train)
 {% if algo.id == "mlp" %}
 net = model.named_steps["model"]{{ "" if is_clf else ".regressor_" }}
 print(f"[학습] {net.n_iter_}번 반복(에포크) 후 종료 (최대 {{ hp.max_iter }}{{ ', 조기 종료 켬' if hp.early_stopping else '' }})")
-{% elif algo.id == "torch_mlp" %}
+{% elif algo.id in ("torch_mlp", "tabnet") %}
 net = model.named_steps["model"]
 print(f"[학습] {net.n_iter_}에포크 후 종료 (최대 {{ hp.epochs }}{{ ', 조기 종료 켬' if hp.patience else '' }})")
 {% endif %}
@@ -213,7 +226,7 @@ for k, v in train_scores.items():
 {% if permutation %}
 # 7. 변수 중요도 (순열 중요도: 테스트 데이터에서 변수 하나를 섞었을 때 점수가 얼마나 떨어지는지)
 #    {{ algo.name }}은(는) 모델 자체의 중요도가 없어 이 방법을 씁니다.
-pi = permutation_importance(model, X_test, y_test, n_repeats=5, random_state=SEED, n_jobs={{ 1 if algo.id == 'torch_mlp' else -1 }}){{ '  # PyTorch는 자체적으로 여러 코어를 쓰므로 한 프로세스에서' if algo.id == 'torch_mlp' }}
+pi = permutation_importance(model, X_test, y_test, n_repeats=5, random_state=SEED, n_jobs={{ 1 if algo.id in ('torch_mlp', 'tabnet') else -1 }}){{ '  # PyTorch는 자체적으로 여러 코어를 쓰므로 한 프로세스에서' if algo.id in ('torch_mlp', 'tabnet') }}
 importance = pd.Series(pi.importances_mean, index=FEATURES).sort_values(ascending=False)
 {% elif coef %}
 # 7. 변수 중요도 (계수의 절댓값 -- 수치형은 표준화했으므로 크기를 비교할 수 있음. 다중 분류는 클래스 평균)
@@ -252,7 +265,7 @@ from sklearn.base import clone
 from sklearn.inspection import partial_dependence, permutation_importance
 from sklearn.model_selection import learning_curve
 
-N_JOBS = {{ 1 if algo.id == 'torch_mlp' else -1 }}
+N_JOBS = {{ 1 if algo.id in ('torch_mlp', 'tabnet') else -1 }}
 SCORING = {{ ("accuracy" if is_clf else "r2")|py }}
 explain = {"scoring": SCORING}
 # (1) 순열 중요도: 테스트 데이터에서 변수 하나를 섞었을 때 점수가 얼마나 떨어지는지 (원래 열 단위, 5번 반복)
@@ -363,6 +376,8 @@ result = {
         "lightgbm": lightgbm.__version__,
 {% elif algo.id == "torch_mlp" %}
         "torch": torch.__version__,
+{% elif algo.id == "tabnet" %}
+        "pytorch-tabnet": importlib.metadata.version("pytorch-tabnet"),
 {% endif %}
     },
 }
@@ -411,7 +426,7 @@ result["plots"]["residual_by_feature"] = [
 {% if deep %}
 result["explain"] = explain
 {% endif %}
-{% if algo.id in ("mlp", "torch_mlp") %}
+{% if algo.id in ("mlp", "torch_mlp", "tabnet") %}
 result["plots"]["loss_curve"] = {
     "loss": [float(v) for v in net.loss_curve_],
     "val_score": [float(v) for v in net.validation_scores_] if net.validation_scores_ is not None else None,

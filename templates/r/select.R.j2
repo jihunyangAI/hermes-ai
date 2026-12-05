@@ -63,10 +63,10 @@ fit_base <- function(cols) {
   X <- X_of(train_s, cols)
 {% if is_clf %}
   m <- glmnet(pad(X), train[[TARGET]], family = if (length(classes) > 2) "multinomial" else "binomial",
-              alpha = 0, lambda = 1 / nrow(train), standardize = FALSE, thresh = 1e-12)
+              alpha = 0, lambda = 1 / nrow(train), standardize = FALSE, thresh = 1e-12, maxit = 1e6)
 {% else %}
   sy <- sqrt(mean((train[[TARGET]] - mean(train[[TARGET]]))^2))  # glmnet은 타겟을 표준편차로 나눠 적합 → 벌점 보정
-  m <- glmnet(pad(X), train[[TARGET]], family = "gaussian", alpha = 0, lambda = sy / nrow(train), standardize = FALSE, thresh = 1e-12)
+  m <- glmnet(pad(X), train[[TARGET]], family = "gaussian", alpha = 0, lambda = sy / nrow(train), standardize = FALSE, thresh = 1e-12, maxit = 1e6)
 {% endif %}
   list(m = m, cols = cols, owner = attr(X, "owner"))
 }
@@ -188,9 +188,9 @@ lam <- {{ hp.strength }} * lam_max
 cat("λ_max", signif(lam_max, 6), "→ λ", signif(lam, 6), "\n")
 {% if is_clf %}
 m <- glmnet(pad(Z), train[[TARGET]], family = if (length(classes) > 2) "multinomial" else "binomial",
-            alpha = 1, lambda = lam, standardize = FALSE, thresh = 1e-12)
+            alpha = 1, lambda = lam, standardize = FALSE, thresh = 1e-12, maxit = 1e6)
 {% else %}
-m <- glmnet(pad(Z), train[[TARGET]], family = "gaussian", alpha = 1, lambda = lam, standardize = FALSE, thresh = 1e-12)
+m <- glmnet(pad(Z), train[[TARGET]], family = "gaussian", alpha = 1, lambda = lam, standardize = FALSE, thresh = 1e-12, maxit = 1e6)
 {% endif %}
 B <- coef_matrix(m, ncol(Z))
 scores <- vapply(FEATURES, function(f) sqrt(sum(B[attr(Z, "owner") == f, ]^2)), numeric(1))

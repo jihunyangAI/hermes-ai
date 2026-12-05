@@ -7,7 +7,7 @@
 - 결과 CSV = 원래 열 + 예측_<타겟> (+ 분류면 클래스별 확률_<클래스>).
 - 새 데이터에 타겟 열이 있으면 성능(정확도·RMSE 등)도 계산해 보여 줍니다.
 - 필요 패키지: 학습 때와 같은 버전의 scikit-learn / statsmodels / xgboost / lightgbm, pandas, joblib
-  (심층 신경망(PyTorch) 모델은 torch도 필요)
+  (심층 신경망(PyTorch) 모델은 torch, TabNet 모델은 torch와 pytorch-tabnet도 필요)
 """
 
 import json
@@ -169,6 +169,111 @@ if torch is not None:
     # HERMES-TORCH-NET-END
 
 
+# TabNet 모델: 학습 코드와 같은 클래스가 있어야 저장된 모델을 불러올 수 있다 (불러올 때 torch·pytorch-tabnet 필요)
+from sklearn.base import BaseEstimator  # noqa: E402
+
+
+# HERMES-TABNET-BEGIN
+class HermesTabNet(BaseEstimator):
+    """pytorch-tabnet의 TabNetClassifier/Regressor를 감싼 모델. 학습 데이터의 10%로 검증 손실을 보며 조기 종료."""
+
+    def __init__(self, task="classification", n_d=8, n_steps=3, gamma=1.3, lambda_sparse=0.001, lr=0.02,
+                 batch_size=256, epochs=100, patience=15, seed=42):
+        self.task = task
+        self.n_d = n_d
+        self.n_steps = n_steps
+        self.gamma = gamma
+        self.lambda_sparse = lambda_sparse
+        self.lr = lr
+        self.batch_size = batch_size
+        self.epochs = epochs
+        self.patience = patience
+        self.seed = seed
+
+    def __sklearn_tags__(self):
+        from sklearn.utils import ClassifierTags, RegressorTags
+
+        tags = super().__sklearn_tags__()
+        tags.target_tags.required = True
+        if self.task == "classification":
+            tags.estimator_type, tags.classifier_tags = "classifier", ClassifierTags()
+        else:
+            tags.estimator_type, tags.regressor_tags = "regressor", RegressorTags()
+        return tags
+
+    @staticmethod
+    def _dense(X):
+        X = X.toarray() if hasattr(X, "toarray") else np.asarray(X)  # 원-핫 결과가 희소 행렬일 수 있음
+        return np.asarray(X, dtype=np.float32)
+
+    def fit(self, X, y):
+        import contextlib
+        import io
+        import warnings
+
+        from pytorch_tabnet.tab_model import TabNetClassifier, TabNetRegressor
+
+        X, y = self._dense(X), np.asarray(y)
+        if self.task == "classification":
+            self.classes_ = np.unique(y)
+            yt = np.searchsorted(self.classes_, y)
+        else:
+            self.y_mean_, self.y_std_ = float(y.mean()), float(y.std()) or 1.0
+            yt = ((y - self.y_mean_) / self.y_std_).reshape(-1, 1)  # 타겟 표준화
+        # 조기 종료용 검증 데이터: 학습 데이터의 10% (분류는 클래스 비율을 유지, 학습 쪽에 클래스마다 한 행 이상). 10행이 안 되면 조기 종료 끔
+        rng = np.random.default_rng(self.seed)
+        n_val = len(X) // 10 if self.patience > 0 else 0
+        if n_val and self.task == "classification":
+            # 검증 손실(logloss)은 모든 클래스가 검증 쪽에도 있어야 계산되므로 드문 클래스도 한 행은 넣는다
+            val = np.concatenate([rng.permutation(idx)[:min(len(idx) - 1, max(1, round(n_val * len(idx) / len(X))))]
+                                  for idx in (np.flatnonzero(yt == k) for k in range(len(self.classes_)))])
+            if len(np.unique(yt[val])) < len(self.classes_):  # 한 행뿐인 클래스가 있으면 조기 종료 없이 학습
+                val = val[:0]
+        else:
+            val = rng.permutation(len(X))[:n_val]
+        if len(val) < 10:
+            val = val[:0]
+        tr = np.setdiff1d(np.arange(len(X)), val)
+        bs = min(self.batch_size, len(tr))
+        kw = dict(n_d=self.n_d, n_a=self.n_d, n_steps=self.n_steps, gamma=self.gamma, lambda_sparse=self.lambda_sparse,
+                  optimizer_params={"lr": self.lr}, seed=self.seed, device_name="cpu", verbose=0)
+        self.net_ = TabNetClassifier(**kw) if self.task == "classification" else TabNetRegressor(**kw)
+        fit_kw = dict(max_epochs=self.epochs, patience=self.patience if len(val) else 0, batch_size=bs,
+                      virtual_batch_size=min(128, bs),  # 고스트 배치 정규화 크기
+                      drop_last=len(tr) % bs == 1)  # 배치 정규화는 2행 이상 필요 — 마지막 배치가 1행이면 버림
+        if len(val):
+            fit_kw.update(eval_set=[(X[val], yt[val])], eval_name=["val"], eval_metric=["accuracy", "logloss"] if self.task == "classification" else ["mse"])  # 조기 종료는 마지막 지표(손실)로
+        with contextlib.redirect_stdout(io.StringIO()), warnings.catch_warnings():  # TabNet 자체 안내문은 숨김
+            warnings.simplefilter("ignore", UserWarning)
+            self.net_.fit(X[tr], yt[tr], **fit_kw)  # 조기 종료하면 검증 손실이 가장 낮았던 시점의 가중치로 되돌림
+        h = self.net_.history.history
+        self.loss_curve_ = [float(v) for v in h["loss"]]
+        self.validation_scores_ = None
+        if len(val):  # 학습 곡선 표시용 점수: 분류는 정확도, 회귀는 R² (표준화된 타겟)
+            if self.task == "classification":
+                self.validation_scores_ = [float(v) for v in h["val_accuracy"]]
+            else:
+                var = float(np.var(yt[val])) or 1.0
+                self.validation_scores_ = [1.0 - float(v) / var for v in h["val_mse"]]
+        self.n_iter_ = len(self.loss_curve_)
+        self.feature_importances_ = self.net_.feature_importances_
+        return self
+
+    def predict_proba(self, X):
+        return self.net_.predict_proba(self._dense(X))
+
+    def predict(self, X):
+        if self.task == "classification":
+            return self.classes_[self.predict_proba(X).argmax(1)]
+        return self.net_.predict(self._dense(X)).ravel() * self.y_std_ + self.y_mean_
+
+    def score(self, X, y):
+        from sklearn.metrics import accuracy_score, r2_score
+
+        return accuracy_score(y, self.predict(X)) if self.task == "classification" else r2_score(y, self.predict(X))
+# HERMES-TABNET-END
+
+
 def read_csv(path, encoding=None, sep=None):
     if encoding:
         return pd.read_csv(path, encoding=encoding, sep=sep or ",")
@@ -195,6 +300,17 @@ def canon(v):
         return str(int(f)) if f.is_integer() and "e" not in s.lower() else s
     except ValueError:
         return {"true": "True", "false": "False"}.get(s.lower(), s)
+
+
+def _flag_cols(bundle) -> set:
+    """결측 표시 열(MissingIndicator)을 붙인 피처 — 머신러닝 모델에서 '결측 표시'를 켰을 때만."""
+    try:
+        for name, _, cols in bundle["model"].named_steps["preprocess"].transformers_:
+            if name == "missing":
+                return set(cols)
+    except (KeyError, AttributeError, TypeError, ValueError):
+        pass
+    return set()
 
 
 def _train_categories(bundle):
@@ -225,7 +341,7 @@ def prepare(bundle, df):
     X = pd.DataFrame(index=df.index)
     for c in feats:
         if c not in df.columns:
-            X[c] = np.nan  # 모델의 결측 처리(중앙값·최빈값)로 채워진다
+            X[c] = np.nan  # 모델의 결측 처리(중앙값·KNN·반복 대체 / 최빈값)로 채워진다
         elif c in num_cols:
             col = df[c].map(lambda v: float(v) if isinstance(v, (bool, np.bool_)) else v)
             X[c] = pd.to_numeric(col, errors="coerce").astype(float)
@@ -243,8 +359,9 @@ def prepare(bundle, df):
                     warnings.append(f"'{c}' 열에 학습 때 없던 값 {len(unseen)}종({', '.join(unseen[:5])}) {n}행 — "
                                     "이 값은 모델이 모르는 범주로 처리됩니다.")
     if missing:
-        warnings.append(f"새 데이터에 없는 열 {len(missing)}개({', '.join(missing[:5])})는 학습 데이터 기준값(중앙값·최빈값)으로 채웠습니다. "
-                        "예측이 부정확할 수 있습니다.")
+        warnings.append(f"새 데이터에 없는 열 {len(missing)}개({', '.join(missing[:5])})는 모델의 결측 처리(학습 데이터 기준)로 채웠습니다. "
+                        "예측이 부정확할 수 있습니다." + (" 결측 표시 열이 있는 열이라 모든 행이 '비어 있었음'으로 표시되어 예측이 한쪽으로 쏠릴 수 있습니다."
+                                                         if set(missing) & _flag_cols(bundle) else ""))
     return X, warnings
 
 
@@ -342,7 +459,15 @@ def main(argv):
     out_path = argv[3] if len(argv) > 3 else os.path.splitext(data_path)[0] + "_예측.csv"
     try:
         bundle = joblib.load(model_path)
+    except ModuleNotFoundError as e:
+        if "pytorch_tabnet" in str(e) or "torch" in str(e):
+            raise RuntimeError("신경망(PyTorch·TabNet) 모델입니다. 먼저 torch(와 TabNet이면 pytorch-tabnet)를 설치하세요: "
+                               "pip install torch --index-url https://download.pytorch.org/whl/cpu 후 pip install pytorch-tabnet") from None
+        raise
     except AttributeError as e:
+        if "HermesTabNet" in str(e) or "pytorch_tabnet" in str(e):
+            raise RuntimeError("TabNet 모델입니다. 먼저 torch와 pytorch-tabnet을 설치하세요: "
+                               "pip install torch --index-url https://download.pytorch.org/whl/cpu 후 pip install pytorch-tabnet") from None
         if "HermesTorchNet" in str(e):
             raise RuntimeError("심층 신경망(PyTorch) 모델입니다. 먼저 torch를 설치하세요: "
                                "pip install torch --index-url https://download.pytorch.org/whl/cpu") from None

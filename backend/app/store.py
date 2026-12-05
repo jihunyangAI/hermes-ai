@@ -43,7 +43,8 @@ CREATE TABLE IF NOT EXISTS experiments (
     r_run TEXT,                    -- JSON: R로 실행해 비교한 결과
     cv_folds INTEGER,              -- 교차검증 조각 수 (0/NULL = 안 함)
     tuning TEXT,                   -- JSON: 자동 탐색 결과 (탐색 후 실행한 실험만)
-    deep INTEGER                   -- 심화 진단을 켰는지 (1/0)
+    deep INTEGER,                  -- 심화 진단을 켰는지 (1/0)
+    impute TEXT                    -- 결측 대체: median · knn · iterative (+flag = 결측 표시 열)
 );
 CREATE TABLE IF NOT EXISTS chat_messages (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -80,7 +81,7 @@ def init_db() -> None:
     with connect() as con:
         con.executescript(SCHEMA)
         cols = {r[1] for r in con.execute("PRAGMA table_info(experiments)")}
-        for col, typ in (("r_run", "TEXT"), ("cv_folds", "INTEGER"), ("tuning", "TEXT"), ("deep", "INTEGER")):  # 이전 버전 DB
+        for col, typ in (("r_run", "TEXT"), ("cv_folds", "INTEGER"), ("tuning", "TEXT"), ("deep", "INTEGER"), ("impute", "TEXT")):  # 이전 버전 DB
             if col not in cols:
                 con.execute(f"ALTER TABLE experiments ADD COLUMN {col} {typ}")
         chat_cols = {r[1] for r in con.execute("PRAGMA table_info(chat_messages)")}
@@ -147,6 +148,11 @@ def get_experiment(exp_id: int) -> dict | None:
 def set_r_run(exp_id: int, r_run: dict) -> None:
     with connect() as con:
         con.execute("UPDATE experiments SET r_run = ? WHERE id = ?", (json.dumps(r_run, ensure_ascii=False), exp_id))
+
+
+def set_tuning(exp_id: int, tuning: dict) -> None:
+    with connect() as con:
+        con.execute("UPDATE experiments SET tuning = ? WHERE id = ?", (json.dumps(tuning, ensure_ascii=False, default=float), exp_id))
 
 
 def set_hermes(exp_id: int, hermes: dict) -> None:

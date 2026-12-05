@@ -9,9 +9,20 @@ import sklearn
 from sklearn import metrics
 from sklearn.compose import ColumnTransformer
 from sklearn.impute import SimpleImputer
+{% if impute == "knn" %}
+from sklearn.impute import KNNImputer
+{% elif impute == "iterative" %}
+from sklearn.experimental import enable_iterative_imputer  # noqa: F401 - IterativeImputer를 켜는 import
+from sklearn.impute import IterativeImputer
+from sklearn.linear_model import LinearRegression as ImputeRegression
+from sklearn.preprocessing import FunctionTransformer
+{% endif %}
+{% if flag_cols %}
+from sklearn.impute import MissingIndicator
+{% endif %}
 from sklearn.model_selection import train_test_split
 from sklearn.pipeline import Pipeline
-from sklearn.preprocessing import OneHotEncoder{{ ", StandardScaler" if scaled }}
+from sklearn.preprocessing import OneHotEncoder{{ ", StandardScaler" if scaled or impute == "knn" }}
 {% if algo.id == "decision_tree" %}
 from sklearn.tree import {{ "DecisionTreeClassifier" if is_clf else "DecisionTreeRegressor" }}
 {% elif algo.id == "random_forest" %}
@@ -55,6 +66,11 @@ from sklearn.base import BaseEstimator
 from sklearn.inspection import permutation_importance
 from torch import nn
 {% include "python/_torch_net.j2" %}
+{% elif algo.id == "tabnet" %}
+import importlib.metadata
+from sklearn.base import BaseEstimator
+from sklearn.inspection import permutation_importance
+{% include "python/_tabnet.j2" %}
 {% endif %}
 
 SEED = {{ seed }}
@@ -71,13 +87,37 @@ y = df[TARGET].astype(str).map({c: i for i, c in enumerate(classes)})
 y = df[TARGET].astype(float)
 {% endif %}
 
-# 2. 전처리: 수치형 = 중앙값으로 결측 대체{{ " + 표준화(평균 0, 표준편차 1 -- 거리·여백 기반 모델에 필요)" if scaled }} / 범주형 = 최빈값 대체 + 원-핫 인코딩
+{% set IMPUTE_TEXT = {"median": "중앙값으로 결측 대체", "knn": "KNN 결측 대체(표준화한 거리로 가까운 학습 행 5개의 평균)",
+                      "iterative": "반복 대체(다른 수치 열로 선형회귀 예측, 최대 10회 반복)"} %}
+# 2. 전처리: 수치형 = {{ IMPUTE_TEXT[impute] }}{{ " + 표준화(평균 0, 표준편차 1 -- 거리·여백 기반 모델에 필요)" if scaled }} / 범주형 = 최빈값 대체 + 원-핫 인코딩
+#    결측 대체 규칙은 학습 데이터에서만 배운다 (파이프라인 안에 있어 데이터를 나눠 평가할 때도 나눈 학습 부분만 기준)
+{% if flag_cols %}
+#    + 결측 표시 열: 아래 열이 비어 있었는지(1/0)를 따로 피처로 넣는다 — '비어 있음' 자체가 신호일 때
+FLAG_COLS = {{ flag_cols|py }}
+{% endif %}
 num_cols = X.select_dtypes(include=["number", "bool"]).columns.tolist()
 cat_cols = [c for c in FEATURES if c not in num_cols]
 X = X.astype({c: float for c in num_cols} | {c: object for c in cat_cols})
 preprocess = ColumnTransformer(
     [
+{% if impute == "knn" %}
+        ("num", Pipeline([
+            ("prescale", StandardScaler()),  # 거리를 재기 전에 열마다 표준화 (결측은 빼고 평균·표준편차 계산)
+            ("impute", KNNImputer(n_neighbors=5, keep_empty_features=True)),
 {% if scaled %}
+            ("scale", StandardScaler()),
+{% endif %}
+        ]), num_cols),
+{% elif impute == "iterative" %}
+        ("num", Pipeline([
+            ("copy", FunctionTransformer(np.array, feature_names_out="one-to-one")),  # 병렬 순열 중요도가 넘기는 읽기 전용 배열을 쓰기 가능한 사본으로
+            ("impute", IterativeImputer(estimator=ImputeRegression(), initial_strategy="median", max_iter=10, skip_complete=True,
+                                        keep_empty_features=True, random_state=SEED)),
+{% if scaled %}
+            ("scale", StandardScaler()),
+{% endif %}
+        ]), num_cols),
+{% elif scaled %}
         ("num", Pipeline([("impute", SimpleImputer(strategy="median")), ("scale", StandardScaler())]), num_cols),
 {% else %}
         ("num", SimpleImputer(strategy="median"), num_cols),
@@ -86,6 +126,9 @@ preprocess = ColumnTransformer(
             ("impute", SimpleImputer(strategy="most_frequent")),
             ("onehot", OneHotEncoder(handle_unknown="ignore")),
         ]), cat_cols),
+{% if flag_cols %}
+        ("missing", MissingIndicator(features="all"), FLAG_COLS),
+{% endif %}
     ],
     verbose_feature_names_out=False,
 )

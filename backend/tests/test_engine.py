@@ -13,7 +13,7 @@ os.environ["HERMES_SOURCE_DIR"] = os.environ["HERMES_DATA_DIR"]  # 테스트 소
 
 from fastapi.testclient import TestClient  # noqa: E402
 
-from app import runner, store  # noqa: E402
+from app import codegen, runner, store  # noqa: E402
 from app.config import EXPERIMENTS_DIR  # noqa: E402
 from app.main import app  # noqa: E402
 
@@ -88,7 +88,7 @@ def test_health_and_registry():
     assert client.get("/api/health").json()["status"] == "ok"
     parts = client.get("/api/registry").json()["parts"]
     assert {p["id"] for p in parts} == {"statistics", "machine_learning", "neural_network", "unsupervised", "reduction", "feature", "timeseries", "demand", "recommend", "survival"}
-    assert sum(len(p["algorithms"]) for p in parts) == 51
+    assert sum(len(p["algorithms"]) for p in parts) == 53
 
 
 def test_profile_titanic():
@@ -700,6 +700,75 @@ def test_tuning_method_validation():
     assert sp["gamma"]["kind"] == "cat" and 0.0 in sp["gamma"]["choices"]  # 0 = 자동(1/피처 수)은 연속 범위의 바닥이 아님
 
 
+def test_tuning_search_override_dedupe_and_halving_current():
+    ds = _load("titanic")
+    base = {"dataset_id": ds, "algorithm_id": "random_forest", "target": "survived", "features": TITANIC,
+            "hyperparams": {"n_estimators": 20, "max_depth": 1, "min_samples_leaf": 1, "max_features": "sqrt"}}
+    # 후보 목록 고치기: 고친 하이퍼파라미터는 그 값들 중에서만 (첫 시험 = 현재 설정은 예외)
+    e = client.post("/api/experiments/tune", json={**base, "method": "random", "n_iter": 10,
+                                                   "search_override": {"max_depth": [2, 3], "max_features": ["sqrt", "log2"]}}).json()
+    assert e["status"] == "success", e["error"]
+    t = e["tuning"]
+    assert t["search"]["max_depth"] == [2, 3] and t["search"]["max_features"] == ["sqrt", "log2"]
+    assert all(x["params"]["max_depth"] in (1, 2, 3) for x in t["trials"])
+    # 범위 고치기 (Optuna) + 같은 조합 다시 뽑으면 다시 학습하지 않음 (정수 2개 × 2개 = 4조합뿐)
+    e = client.post("/api/experiments/tune", json={**base, "method": "tpe", "n_iter": 10, "search_override": {
+        "max_depth": [2, 3], "min_samples_leaf": [1, 5], "n_estimators": {"low": 20, "high": 21}, "max_features": ["sqrt", "log2"]}}).json()
+    assert e["status"] == "success", e["error"]
+    t = e["tuning"]
+    assert t["space"]["n_estimators"] == {"kind": "int", "low": 20, "high": 21, "log": False}
+    keys = [repr(sorted(x["params"].items())) for x in t["trials"]]
+    assert len(keys) == len(set(keys)) and len(keys) < 11  # 중복 없이, 조합 수(2·2·2·2 + 현재)보다 많지 않음
+    # 잘못된 범위는 실행 전에 거절
+    for bad, msg in [({"max_depth": [3]}, "2개 이상"), ({"bogus": [1, 2]}, "탐색할 수 있는"), ({"max_depth": [2, -5]}, "max_depth"),
+                     ({"max_depth": {"low": 1, "high": 5}}, "범위 탐색 방식")]:
+        r = client.post("/api/experiments/tune", json={**base, "method": "random", "n_iter": 10, "search_override": bad})
+        assert r.status_code == 400 and msg in r.json()["detail"], (bad, r.text)
+    for bad, msg in [({"max_depth": {"low": 0, "high": 20}}, "후보 목록으로"), ({"max_depth": [2, True]}, "숫자만"), ({"max_depth": [2.5, 3]}, "정수만"),
+                     ({"max_depth": list(range(1, 60))}, "50개까지")]:
+        r = client.post("/api/experiments/tune", json={**base, "method": "tpe", "n_iter": 10, "search_override": bad})
+        assert r.status_code == 400 and msg in r.json()["detail"], (bad, r.text)
+    # 현재 값(0)이 사용자 범위 밖 + 로그 눈금이어도 실패하지 않음: 범위를 현재 값까지 넓히고 로그를 끔
+    e = client.post("/api/experiments/tune", json={"dataset_id": ds, "algorithm_id": "lightgbm", "target": "survived", "features": TITANIC,
+                                                   "hyperparams": {"n_estimators": 30, "reg_lambda": 0}, "method": "tpe", "n_iter": 10,
+                                                   "search_override": {"reg_lambda": {"low": 0.01, "high": 10}}}).json()
+    assert e["status"] == "success", e["error"]
+    assert e["tuning"]["space"]["reg_lambda"] == {"kind": "float", "low": 0.0, "high": 10.0, "log": False}
+    # Halving: 현재 설정(나무 깊이 1, 20그루)이 앞 단계에서 탈락해도 마지막 단계 행 수로 따로 평가해 비교
+    e = client.post("/api/experiments/tune", json={**base, "method": "halving", "n_iter": 10}).json()
+    assert e["status"] == "success", e["error"]
+    t = e["tuning"]
+    cur = next(x for x in t["trials"] if x["current"])
+    assert t["current"] is not None and cur["survived"]
+    assert cur.get("rechecked"), cur  # 깊이 1 · 20그루는 첫 단계에서 탈락 (시드 고정)
+    if cur.get("rechecked"):
+        assert "따로 끝까지 평가" in t["halving_note"] and cur["n_rows"] == max(x["n_rows"] for x in t["trials"])
+
+
+@pytest.mark.skipif(RSCRIPT is None, reason="R 없음")
+def test_tuning_rerun_in_r():
+    ds = _load("titanic")
+    e = client.post("/api/experiments/tune", json={"dataset_id": ds, "algorithm_id": "linear_model", "target": "survived", "features": TITANIC,
+                                                   "method": "random", "n_iter": 10, "impute": "knn", "missing_flag": True}).json()
+    assert e["status"] == "success", e["error"]
+    code_r = e["tuning"]["code_r"]
+    assert "CANDIDATES <- list(" in code_r and "HERMES_CV_FOLDS" in code_r and code_r.count("  function() {") == len(codegen.r_tune_candidates(e["tuning"]))
+    r = client.post(f"/api/experiments/{e['id']}/r/tune")
+    assert r.status_code == 200, r.text
+    out = r.json()
+    assert out["status"] == "success", (out["error"], out["log"][-3000:])
+    assert out["same_folds"] and out["rows"] and any(x["current"] for x in out["rows"])
+    both = [x for x in out["rows"] if x["r"] is not None]
+    assert len(both) == len(out["rows"])  # 로지스틱 후보 모두 R에서도 학습됨 (elasticnet 수렴 포함)
+    assert all(abs(x["python"] - x["r"]) < 0.02 for x in both), out["rows"]  # 같은 조각 · 같은 대체 규칙 → 거의 같은 점수
+    assert out["same_best"] is not None and out["spearman"] is not None
+    # 결과는 실험의 탐색 기록에 저장
+    assert client.get(f"/api/experiments/{e['id']}").json()["tuning"]["r"]["status"] == "success"
+    # 탐색 없이 실행한 실험은 거절
+    plain = client.post("/api/experiments", json={"dataset_id": ds, "algorithm_id": "linear_model", "target": "survived", "features": TITANIC}).json()
+    assert client.post(f"/api/experiments/{plain['id']}/r/tune").status_code == 400
+
+
 def test_tuning_review_fixes():
     ds = _load("titanic")
     base = {"dataset_id": ds, "target": "survived", "features": TITANIC, "n_iter": 10}
@@ -904,6 +973,33 @@ def test_model_export_and_predict_classification(algo, hp):
         assert r.status_code == 400 and "fare" in r.json()["detail"]
     else:
         assert r.status_code == 200 and any("fare" in w for w in r.json()["warnings"])
+
+
+@pytest.mark.parametrize("algo,impute,flag", [("random_forest", "knn", True), ("svm", "iterative", False), ("linear_model", "iterative", True)])
+def test_impute_methods_python_r_and_predict(algo, impute, flag):
+    from app import datasets
+
+    ds = _load("titanic")
+    exp = client.post("/api/experiments", json={"dataset_id": ds, "algorithm_id": algo, "target": "survived", "features": TITANIC,
+                                                "impute": impute, "missing_flag": flag, "cv_folds": 3}).json()
+    assert exp["status"] == "success", exp["error"]
+    assert exp["impute"] == impute + ("+flag" if flag else "")
+    code = client.get(f"/api/experiments/{exp['id']}/code/python").text
+    assert {"knn": "KNNImputer", "iterative": "IterativeImputer"}[impute] in code and ("MissingIndicator" in code) == flag
+    if flag and algo != "svm":  # 결측 표시 열이 피처로 들어감 (age·embarked에 빈 칸)
+        assert any(f["feature"].startswith("missingindicator_") for f in exp["result"]["feature_importance"])
+    assert any("결측 대체" in p for p in exp["hermes"]["points"])
+    # 저장한 모델로 예측 (결측이 있는 새 데이터) — 대체·표시 열이 모델 안에 있어 그대로 동작
+    new = datasets.read_dataset(store.get_dataset(ds)).head(30).drop(columns=["survived"])
+    r = _predict(exp["id"], new)
+    assert r.status_code == 200 and r.json()["n_predicted"] == 30, r.text
+    if RSCRIPT is not None:
+        rr = client.post(f"/api/experiments/{exp['id']}/r").json()
+        assert rr["status"] == "success", rr["error"]
+        if impute == "iterative" and algo == "linear_model":  # 반복 대체는 R도 같은 규칙 → 같은 결과에 가까움
+            assert rr["comparison"]["verdict"]["level"] in ("match", "close"), rr["comparison"]["verdict"]
+    bad = client.post("/api/experiments", json={"dataset_id": ds, "algorithm_id": algo, "target": "survived", "features": TITANIC, "impute": "mice"})
+    assert bad.status_code == 400 and "결측 대체" in bad.json()["detail"]
 
 
 def test_model_predict_regression_and_no_model():
@@ -1151,6 +1247,79 @@ def test_torch_mlp_tuning():
                                                    "features": IRIS, "hyperparams": {"epochs": 20}, "n_iter": 10})
     assert r.status_code == 200, r.text
     assert r.json()["status"] == "success" and r.json()["tuning"]["n_candidates"] >= 2
+
+
+def _has_tabnet():
+    import importlib.util
+
+    return _has_torch() and importlib.util.find_spec("pytorch_tabnet") is not None
+
+
+@pytest.mark.skipif(not _has_tabnet(), reason="TabNet 미설치")
+@pytest.mark.parametrize("example,target,features,hp,metric", [
+    ("titanic", "survived", TITANIC, {"epochs": 20}, "roc_auc"),
+    ("california_housing", "median_house_value", HOUSING, {"epochs": 5, "batch_size": 1024}, "r2"),
+])
+def test_tabnet(example, target, features, hp, metric):
+    ds = _load(example)
+    exp = client.post("/api/experiments", json={"dataset_id": ds, "algorithm_id": "tabnet", "target": target,
+                                                "features": features, "hyperparams": hp}).json()
+    assert exp["status"] == "success", exp["error"] + "\n" + exp["log"][-2000:]
+    res = exp["result"]
+    assert metric in res["metrics"] and res["versions"]["pytorch-tabnet"]
+    assert len(res["plots"]["loss_curve"]["loss"]) >= 1 and res["plots"]["loss_curve"]["val_score"] and res["feature_importance"]
+    assert "HermesTabNet" in exp["code_python"] and "Python 전용" in exp["code_r"]
+    from app import datasets
+
+    df = datasets.read_dataset(store.get_dataset(ds)).head(30)
+    r = _predict(exp["id"], df.drop(columns=[target]))
+    assert r.status_code == 200, r.text
+    assert r.json()["n_predicted"] == 30
+
+
+def test_tabnet_class_same_in_predict_script():
+    """저장된 TabNet 모델을 불러오려면 예측 스크립트의 클래스가 학습 코드와 같아야 한다."""
+    tpl = (Path(__file__).parents[2] / "templates" / "python" / "_tabnet.j2").read_text(encoding="utf-8")
+    ps = (Path(__file__).parents[1] / "app" / "predict_script.py").read_text(encoding="utf-8")
+
+    def body(text):
+        return text[text.index("# HERMES-TABNET-BEGIN"):text.index("# HERMES-TABNET-END")]
+
+    assert body(ps) == body(tpl)
+
+
+@pytest.mark.skipif(not _has_tabnet(), reason="TabNet 미설치")
+def test_tabnet_rare_class():
+    """한 클래스가 아주 드물어도(1·3행) 검증 손실 계산에서 멈추지 않아야 한다."""
+    import importlib
+
+    import numpy as np
+
+    src = (Path(__file__).parents[2] / "templates" / "python" / "_tabnet.j2").read_text(encoding="utf-8")
+    g = {"np": np, "BaseEstimator": importlib.import_module("sklearn.base").BaseEstimator}
+    exec(src, g)
+    rng = np.random.default_rng(0)
+    for k in (1, 3):
+        X = rng.normal(size=(500, 3))
+        y = np.array(["a"] * (300 - k) + ["b"] * 200 + ["c"] * k)
+        m = g["HermesTabNet"](epochs=5).fit(X, y)
+        assert m.predict_proba(X).shape == (500, 3) and set(m.predict(X)) <= {"a", "b", "c"}
+
+
+@pytest.mark.skipif(not __import__("importlib").util.find_spec("prophet"), reason="Prophet 미설치")
+def test_prophet_forecast():
+    ds = _load("air_passengers")
+    exp = client.post("/api/experiments", json={"dataset_id": ds, "algorithm_id": "prophet", "target": "passengers", "group": "month",
+                                                "features": [], "task": "forecast",
+                                                "hyperparams": {"seasonality_mode": "multiplicative", "horizon": 12}}).json()
+    assert exp["status"] == "success", exp["error"] + "\n" + exp["log"][-2000:]
+    res = exp["result"]
+    assert res["metrics"]["skill"] > 0.5 and res["versions"]["prophet"]
+    assert len(res["forecast"]["future"]) == 12 and all(lo <= f <= hi for lo, f, hi in
+                                                         zip(res["forecast"]["future_lo"], res["forecast"]["future"], res["forecast"]["future_hi"]))
+    assert {c["term"] for c in res["coefficients"]} == {"trend_slope", "changepoints_used"}
+    assert any("추세" in p for p in exp["hermes"]["points"]) and "Python 전용" in exp["code_r"]
+    assert client.post(f"/api/experiments/{exp['id']}/r").status_code == 400
 
 
 # ---------------------------------------------------------------- 1단계 코드 리뷰 반영
@@ -2561,6 +2730,26 @@ def test_data_quality_check_and_clean():
     assert r.status_code == 400 and "채우기" in r.json()["detail"]
 
 
+def test_clean_recode_values():
+    import pandas as pd
+    df = pd.DataFrame({"city": ["Seoul", "서울", "Busan", "부산", "서울", None] * 5, "sex": ["M", "F", "남", "여", "M", "F"] * 5,
+                       "x": list(range(30)), "y": [0, 1] * 15})
+    ds = _upload_df(df, "recode.csv")
+    r = client.post(f"/api/datasets/{ds}/clean", json={"target": "y", "fixes": [], "missing": "keep",
+                                                       "recode": {"city": {"Seoul": "서울", "Busan": "부산", "부산": " 부산 "}, "sex": {"M": "남", "F": "여"}}})
+    assert r.status_code == 200, r.text
+    new = r.json()
+    cols = {c["name"]: c for c in new["profile"]["columns"]}
+    assert {t["value"]: t["count"] for t in cols["city"]["top"]} == {"서울": 15, "부산": 10} and cols["city"]["missing"] == 5
+    assert {t["value"] for t in cols["sex"]["top"]} == {"남", "여"}
+    log = " ".join(new["cleaned"]["log"])
+    assert "`city`: 값 2종" in log and "`sex`: 값 2종" in log and "Seoul" not in log  # 기록에는 값 자체를 남기지 않음
+    for bad, msg in [({"nope": {"a": "b"}}, "없습니다"), ({"x": {"1": "2"}}, "수치 열"), ({"city": {"Seoul": 3}}, "문자열"),
+                     ({"city": {"Seoul": "Seoul"}}, "바뀌는 것이 없습니다")]:
+        r = client.post(f"/api/datasets/{ds}/clean", json={"target": "y", "fixes": [], "missing": "keep", "recode": bad})
+        assert r.status_code == 400 and msg in r.json()["detail"], (bad, r.text)
+
+
 def test_missing_vs_target_and_leakage_default():
     import numpy as np
     import pandas as pd
@@ -2596,6 +2785,11 @@ def test_missing_vs_target_and_leakage_default():
     rows = [{"feature": "year", "value": 0.996, "method": "|r|"}]
     lk = [i for i in quality.check(df5, "pop", rows, "regression")["issues"] if i["id"] == "leakage"]
     assert lk and lk[0]["level"] == "warn"
+    # 특수 코드(-999)도 빈 칸으로 보고 비교
+    df6 = df[["y", "x"]].copy()
+    df6["score"] = rng.normal(50, 5, n).round(1)
+    df6.loc[(y == 1) & (rng.random(n) < 0.3), "score"] = -999
+    assert any(i["id"] == "missing_target" and i["columns"] == ["score"] for i in quality.check(df6, "y", None, "classification")["issues"])
     # LLM 요약에는 클래스 값이 들어가지 않음
     assert "yes" not in str(quality.llm_summary(quality.check(df, "y", None, "classification")))
     # 누수 의심 열: 헤르메스가 기본 제외를 알림 (customer_churn_raw의 사후 기록 열)

@@ -200,6 +200,7 @@ def check(df: pd.DataFrame, target: str | None = None, association_rows: list[di
                              [c], int(len(num.dropna())), "numeric_text", optional=risky))
 
     outliers = []
+    sent_map: dict[str, list[float]] = {}  # 특수 코드(-999 등) — 결측-타겟 점검에서도 빈 칸으로 본다
     for c in df.columns:
         name = str(c)
         s = numtext[name][0] if name in numtext else df[c]
@@ -211,6 +212,8 @@ def check(df: pd.DataFrame, target: str | None = None, association_rows: list[di
             issues.append(_issue("inf", "bad", f"`{name}`: 무한대 값 {k_inf:,}칸", "0으로 나눈 결과 등이 들어 있습니다. 통계·그래프에서는 빠지고 일부 모델은 실패합니다.",
                                  [name], k_inf, "inf"))
         sent = _sentinels(x)
+        if sent and name != target:
+            sent_map[name] = [v for v, _ in sent]
         for v, k in sent:
             issues.append(_issue("sentinel", "bad", f"`{name}`: 특수 코드로 보이는 값 {fmt_num(v)} ({k:,}칸)",
                                  f"다른 값들과 동떨어진 곳에 같은 값 {fmt_num(v)}이(가) 반복됩니다. '모름·미측정'을 숫자로 적는 코드라면 결측으로 바꿔야 평균·모델이 왜곡되지 않습니다."
@@ -297,7 +300,7 @@ def check(df: pd.DataFrame, target: str | None = None, association_rows: list[di
                 issues.append(_issue("rare_class", "warn", f"행이 5개 미만인 클래스 {len(tinfo['rare'])}개",
                                      "학습/테스트 층화 분할과 교차검증에서 이 클래스가 한쪽에 아예 없을 수 있습니다. 다른 클래스와 묶는 것을 고려하세요.", [target], len(tinfo["rare"])))
         if task in (None, "classification", "regression"):  # 생존·시계열 타겟(중도절단·시간 순서)에는 맞지 않는 비교
-            issues.extend(_missing_vs_target(df, target, yt, task, id_like, hidden))
+            issues.extend(_missing_vs_target(df, target, yt, task, id_like, hidden, sent_map))
         for r in (association_rows or []) if task in (None, "classification", "regression") else []:
             v = r.get("value")
             if v is None or r["feature"] == target:
@@ -318,8 +321,8 @@ def check(df: pd.DataFrame, target: str | None = None, association_rows: list[di
 
 
 def _missing_vs_target(df: pd.DataFrame, target: str, yt: pd.Series, task: str | None, skip: set[str],
-                       hidden: dict[str, int] | None = None) -> list[dict]:
-    """결측이 타겟과 관련 있나: 열마다 '빈 행'과 '채워진 행'의 타겟 분포를 비교한다 (숨은 결측 표기도 빈 칸으로 봄).
+                       hidden: dict[str, int] | None = None, sentinels: dict[str, list[float]] | None = None) -> list[dict]:
+    """결측이 타겟과 관련 있나: 열마다 '빈 행'과 '채워진 행'의 타겟 분포를 비교한다 (숨은 결측 표기·특수 코드도 빈 칸으로 봄).
     관련이 있으면 결측이 무작위가 아니다 → 행을 지우면 데이터가 치우치고, 단순 채우기는 '비어 있었다'는 정보를 버린다."""
     from scipy import stats
 
@@ -327,12 +330,14 @@ def _missing_vs_target(df: pd.DataFrame, target: str, yt: pd.Series, task: str |
     if ok.sum() < 2 * MISS_MIN:
         return []
     # 비교할 열: 빈 칸(숨은 표기 포함)이 MISS_MIN 이상인 열만, 많으면 결측 많은 순으로 MISS_MAX_COLS개
+    sentinels = sentinels or {}
     miss = df.isna().sum()
-    cand = [c for c in df.columns if str(c) != target and str(c) not in skip
-            and miss[c] + (hidden or {}).get(str(c), 0) >= MISS_MIN]
+    n_sent = {c: int(pd.to_numeric(df[c], errors="coerce").isin(v).sum()) for c, v in sentinels.items() if c in df.columns}
+    n_miss = {c: int(miss[c]) + (hidden or {}).get(str(c), 0) + n_sent.get(str(c), 0) for c in df.columns}
+    cand = [c for c in df.columns if str(c) != target and str(c) not in skip and n_miss[c] >= MISS_MIN]
     if not cand:
         return []
-    cand = sorted(cand, key=lambda c: -(miss[c] + (hidden or {}).get(str(c), 0)))[:MISS_MAX_COLS]
+    cand = sorted(cand, key=lambda c: -n_miss[c])[:MISS_MAX_COLS]
     idx = ok[ok].index
     if len(idx) > 20000:  # 큰 데이터는 표본으로 (검정 결과는 충분히 안정적) — 행 번호부터 뽑아 전체 복사를 피함
         idx = pd.Series(idx).sample(20000, random_state=0).values
@@ -349,6 +354,8 @@ def _missing_vs_target(df: pd.DataFrame, target: str, yt: pd.Series, task: str |
     for c in d.columns:
         name = str(c)
         m = d[c].isna() | (_hidden_mask(d[c]) if (hidden or {}).get(name) else False)
+        if name in sentinels:
+            m = m | pd.to_numeric(d[c], errors="coerce").isin(sentinels[name])
         k = int(m.sum())
         if k < MISS_MIN or len(m) - k < MISS_MIN:
             continue
@@ -414,10 +421,39 @@ FIXES = ("hidden_na", "inf", "numeric_text", "sentinel", "labels", "constant", "
 MISSING = ("keep", "drop", "impute", "impute_flag")
 
 
+RECODE_MAX = 200  # 한 번에 바꿀 수 있는 (열, 값) 쌍
+
+
+def check_recode(df: pd.DataFrame, recode) -> dict[str, dict[str, str]]:
+    """사용자가 정한 범주 값 바꾸기 {열: {원래 값: 새 값}} 검사. 원래 값은 화면에 보인 문자열 그대로(str 변환)."""
+    if recode in (None, {}):
+        return {}
+    if not isinstance(recode, dict):
+        raise ValueError("값 바꾸기는 {열: {원래 값: 새 값}} 형식이어야 합니다.")
+    out, n = {}, 0
+    for c, m in recode.items():
+        if c not in df.columns:
+            raise ValueError(f"`{c}` 열이 데이터에 없습니다.")
+        if pd.api.types.is_numeric_dtype(df[c]) and not pd.api.types.is_bool_dtype(df[c]):
+            raise ValueError(f"`{c}`은(는) 수치 열이라 값 바꾸기 대상이 아닙니다 (범주 열만).")
+        if not isinstance(m, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in m.items()):
+            raise ValueError(f"`{c}`: 원래 값과 새 값은 문자열이어야 합니다.")
+        m = {k: v.strip() for k, v in m.items() if v.strip() and v.strip() != k}
+        if any(len(v) > 100 for v in m.values()):
+            raise ValueError(f"`{c}`: 새 값은 100자 이내로 쓰세요.")
+        n += len(m)
+        if m:
+            out[c] = m
+    if n > RECODE_MAX:
+        raise ValueError(f"한 번에 바꿀 수 있는 값은 {RECODE_MAX}개까지입니다.")
+    return out
+
+
 def clean(df: pd.DataFrame, fixes: list[str], missing: str = "keep", target: str | None = None,
-          drop_target_na: bool = True) -> tuple[pd.DataFrame, list[str]]:
-    """고른 정리를 차례로 적용한 사본과 무엇을 했는지 설명 줄. target은 정리에서 건드리지 않는다
-    (drop_target_na=False: 비지도학습의 정답 비교 열 — 비어 있어도 행을 지우지 않음)."""
+          drop_target_na: bool = True, recode: dict | None = None) -> tuple[pd.DataFrame, list[str]]:
+    """고른 정리를 차례로 적용한 사본과 무엇을 했는지 설명 줄. 자동 정리는 target을 건드리지 않는다
+    (drop_target_na=False: 비지도학습의 정답 비교 열 — 비어 있어도 행을 지우지 않음).
+    recode(사용자가 직접 정한 값 바꾸기)는 화면에 보인 원래 값 기준이라 자동 정리보다 먼저, target에도 적용한다 (드문 클래스 합치기 등)."""
     bad = [f for f in fixes if f not in FIXES]
     if bad or missing not in MISSING:
         raise ValueError(f"알 수 없는 정리 항목: {', '.join(bad) or missing}")
@@ -425,6 +461,17 @@ def clean(df: pd.DataFrame, fixes: list[str], missing: str = "keep", target: str
     log: list[str] = []
     if target and target not in d.columns:
         target = None
+    for c, m in check_recode(d, recode).items():  # 사용자가 직접 정한 값 합치기 (약어·다른 언어 표기 등) — 값 자체는 기록에 남기지 않음
+        s = d[c]
+        hit = s.notna() & s.astype(str).isin(m)
+        if hit.any():
+            new = s.astype(object).where(~hit, s.astype(str).map(m))
+            d[c] = new.where(new.isna(), new.astype(str)) if pd.api.types.is_bool_dtype(s) else new  # 참/거짓 열은 문자 열로 통일
+            miss = len(set(m) - set(s[hit].astype(str)))
+            log.append(f"`{c}`: 값 {len(set(s[hit].astype(str)))}종을 직접 정한 값으로 바꿈 ({int(hit.sum()):,}칸)"
+                       + (f" · 데이터에 없는 값 {miss}개는 건너뜀" if miss else ""))
+        else:
+            log.append(f"`{c}`: 바꿀 값 {len(m)}개가 데이터에 없어 건너뜀 (다른 정리에서 이미 바뀌었는지 확인)")
     if "hidden_na" in fixes:
         k = 0
         for c in d.columns:

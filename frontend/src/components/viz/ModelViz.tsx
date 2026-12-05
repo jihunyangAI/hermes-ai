@@ -298,14 +298,14 @@ function TuneHistoryCard({ tuning }: { tuning: Tuning; section: Section }) {
   const method = TUNE_METHODS.find((m) => m.id === (tuning.method ?? 'random'))?.label ?? ''
   if (tuning.method === 'halving') {
     const stages = [...new Set(h.map((x) => x.n_rows ?? 0))].sort((a, b) => a - b)
-    const survivors = tuning.trials.filter((x) => x.survived).length
+    const survivors = tuning.trials.filter((x) => x.survived && !x.rechecked).length
     return (
       <ChartCard section="diag" name="하이퍼파라미터_탐색_단계" title="단계마다 어떤 후보가 살아남았나 (연속 절반 버리기)"
         badges={[{ label: '단계', value: `${stages.length}개` }, { label: '처음 후보', value: `${h.length}개` }, { label: '끝까지', value: `${survivors}개`, tone: 'good' }]}
         help="점 하나 = 후보 조합 하나가 마지막으로 평가된 단계. 적은 행으로 먼저 평가해 점수 상위 1/3만 다음 단계(행 3배)로 올렸습니다. 황동 점이 마지막 단계(가장 많은 행)까지 살아남은 후보입니다. 적은 행에서 늦게 좋아지는 조합은 일찍 떨어질 수 있습니다.">
         <Plot height={280} data={[
           ...[false, true].map((surv) => {
-            const pts = tuning.trials.filter((x) => x.mean != null && !!x.survived === surv)
+            const pts = tuning.trials.filter((x) => x.mean != null && !x.rechecked && !!x.survived === surv)
             return {
               type: 'scatter' as const, mode: 'markers' as const, name: surv ? '끝까지 살아남음' : '중간 탈락',
               x: pts.map((x) => x.n_rows ?? 0), y: pts.map((x) => x.mean),
@@ -313,6 +313,11 @@ function TuneHistoryCard({ tuning }: { tuning: Tuning; section: Section }) {
               hovertemplate: `행 %{x}<br>${scoreLabel} %{y:.4f}<extra></extra>`,
             }
           }),
+          ...tuning.trials.filter((x) => x.rechecked && x.mean != null).map((x) => ({
+            type: 'scatter' as const, mode: 'markers' as const, name: '현재 설정 (탈락 후 따로 평가)',
+            x: [x.n_rows ?? 0], y: [x.mean], marker: { color: C.actual, size: 12, symbol: 'diamond-open', line: { width: 2 } },
+            hovertemplate: '현재 설정 — 앞 단계에서 탈락, 비교용으로 마지막 단계 행 수로 따로 평가<br>%{y:.4f}<extra></extra>',
+          })),
         ]} layout={{ xaxis: { title: { text: '평가에 쓴 학습 행 수' }, type: 'log', tickvals: stages, ticktext: stages.map(String) },
           yaxis: { title: { text: `교차검증 ${scoreLabel}` } }, legend: { orientation: 'h', y: 1.12 } }} />
       </ChartCard>

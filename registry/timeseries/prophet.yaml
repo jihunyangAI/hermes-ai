@@ -1,0 +1,121 @@
+id: prophet
+part: timeseries
+name: Prophet (추세 + 계절 분해 예측)
+order: 3
+tasks: [forecast]
+input_mode: timeseries
+description: 값을 '꺾이는 직선 추세 + 사인·코사인 계절 + 잡음'으로 나눠 맞추는 Meta(페이스북)의 예측 모델입니다. 추세가 바뀌는 시점을 스스로 찾습니다. Python 전용이며 처음 쓸 때 Prophet 설치가 필요합니다.
+template: timeseries
+requires: [prophet]  # 선택 설치 구성요소
+r_support: false  # R prophet은 rstan 컴파일이 필요해 Python 전용으로 둠
+max_rows: 5000
+hyperparameters:
+  - key: changepoint_prior_scale
+    label: 추세 유연성
+    type: float
+    widget: number
+    default: 0.05
+    min: 0.001
+    max: 0.5
+    search: [0.001, 0.01, 0.05, 0.1, 0.5]  # 자동 탐색 후보
+    help: 추세가 꺾이는 정도의 사전 크기입니다. 크면 추세가 최근 변화를 잘 따라가지만 과적합되고, 작으면 거의 직선입니다.
+    map: { python: changepoint_prior_scale, r: "(Python 전용)" }
+  - key: n_changepoints
+    label: 변화점 후보 수
+    type: int
+    widget: slider
+    default: 25
+    min: 0
+    max: 100
+    step: 1
+    help: 추세가 꺾일 수 있는 후보 시점 수입니다 (학습 구간 앞 80%에 고르게). 0이면 꺾이지 않는 직선 추세입니다.
+    map: { python: n_changepoints, r: "(Python 전용)" }
+  - key: season
+    label: 계절 주기
+    type: enum
+    options: [auto, none, "4", "7", "12", "24", "52"]
+    default: auto
+    help: "한 주기의 길이입니다 (월별 데이터 12, 분기 4, 일별 7, 시간별 24). auto는 시간 열의 간격으로 정합니다."
+    map: { python: "add_seasonality(period)", r: "(Python 전용)" }
+  - key: seasonality_prior_scale
+    label: 계절 유연성
+    type: float
+    widget: number
+    default: 10.0
+    min: 0.01
+    max: 10.0
+    search: [0.01, 0.1, 1.0, 10.0]  # 자동 탐색 후보
+    help: 계절 진폭의 사전 크기입니다. 작게 하면 계절 효과를 줄여(평평하게) 잡음에 덜 끌려갑니다.
+    map: { python: seasonality_prior_scale, r: "(Python 전용)" }
+  - key: seasonality_mode
+    label: 계절 방식
+    type: enum
+    options: [additive, multiplicative]
+    default: additive
+    help: "additive = 계절 진폭이 일정, multiplicative = 값이 커질수록 계절 진폭도 커짐 (로그 변환과 비슷한 효과)."
+    map: { python: seasonality_mode, r: "(Python 전용)" }
+  - key: fourier_order
+    label: 계절 모양 세밀함
+    type: int
+    widget: slider
+    default: 5
+    min: 1
+    max: 20
+    step: 1
+    help: 계절 모양을 그리는 사인·코사인 쌍 수입니다 (주기의 절반까지만 씀). 크면 복잡한 계절 모양도 맞추지만 과적합될 수 있습니다.
+    map: { python: "add_seasonality(fourier_order)", r: "(Python 전용)" }
+  - key: log
+    label: 로그 변환
+    type: bool
+    default: false
+    help: 값이 커질수록 변동 폭도 커지면 로그를 취해 맞춥니다. 예측은 원래 단위로 되돌려 보여 줍니다.
+    map: { python: np.log, r: "(Python 전용)" }
+  - key: horizon
+    label: 미래 예측 기간
+    type: int
+    widget: slider
+    default: 12
+    min: 1
+    max: 120
+    step: 1
+    help: 전체 데이터로 다시 학습한 뒤 마지막 시점 이후 몇 시점을 예측할지입니다.
+    map: { python: "make_future_dataframe(periods)", r: "(Python 전용)" }
+references:
+  - { type: paper, title: "Taylor & Letham (2018), Forecasting at Scale. The American Statistician 72(1)", url: "https://peerj.com/preprints/3190/" }
+  - { type: doc, title: "Prophet 공식 문서", url: "https://facebook.github.io/prophet/" }
+  - { type: book, title: "Hyndman & Athanasopoulos, Forecasting: Principles and Practice (3판) — 12.2 Prophet", url: "https://otexts.com/fpp3/prophet.html" }
+guide:
+  how: 추세는 구간마다 기울기가 바뀌는 직선(변화점마다 기울기 변화량에 라플라스 사전분포 → 대부분 0), 계절은 주기 PERIOD의 사인·코사인 합으로 둡니다. 이 덧셈 모형의 사후 최빈값을 Stan(L-BFGS)으로 구하고, 예측 구간은 미래 변화점과 잡음을 표본 추출해 만듭니다.
+  strengths:
+  - 추세가 중간에 바뀌는 데이터(성장 둔화·급변)를 스스로 따라갑니다
+  - 빠진 시점이나 이상값에 비교적 강합니다
+  - 추세·계절이 따로 나와 해석이 쉽습니다
+  good_when:
+  - 추세 변화가 있는 판매·방문자·수요 데이터
+  - ARIMA 차수를 고르기 어려울 때 빠른 기준 모델로
+  weaknesses:
+  - issue: 직전 값의 관성(자기상관)을 직접 쓰지 않아 단기 예측은 ARIMA보다 약할 수 있습니다
+    fix: 같은 데이터로 ARIMA와 검증 RMSE를 비교하세요
+  - issue: 추세 유연성이 크면 마지막 추세를 과하게 연장합니다
+    fix: 추세 유연성을 0.01 정도로 낮춰 비교하세요
+  - issue: R 버전이 없어 Python vs R 비교를 할 수 없습니다
+    fix: 같은 데이터로 홀트-윈터스·ARIMA(R 비교 가능)와 견주어 보세요
+  tries:
+  - 추세 유연성 0.01 · 0.05 · 0.5 비교
+  - 계절 방식을 multiplicative로 바꿔 비교
+  - ARIMA·홀트-윈터스와 검증 RMSE 비교
+  params:
+    changepoint_prior_scale: { meaning: 추세가 꺾이는 정도, up: 최근 변화를 빨리 따라감 (과적합 위험), down: 직선에 가까운 추세 }
+    n_changepoints: { meaning: 추세 변화점 후보 수, up: 더 자주 꺾일 수 있음, down: 단순한 추세 }
+    season:
+      meaning: 계절 주기
+      options: { auto: 시간 열 간격으로 자동, none: 계절성 없음, "4": 분기, "7": 요일, "12": 월, "24": 시간, "52": 주 }
+    seasonality_prior_scale: { meaning: 계절 진폭의 자유도, up: 계절 모양을 크게, down: 계절 효과를 약하게 }
+    seasonality_mode:
+      meaning: 계절 방식
+      options: { additive: 진폭 일정, multiplicative: 값에 비례하는 진폭 }
+    fourier_order: { meaning: 계절 모양 세밀함, up: 복잡한 계절 모양, down: 부드러운 계절 모양 }
+    log:
+      meaning: 로그 변환
+      options: { "True": 변동 폭이 값에 비례할 때, "False": 원래 값 그대로 }
+    horizon: { meaning: 미래 예측 시점 수, up: 더 먼 미래까지 (구간이 넓어짐), down: 가까운 미래만 }

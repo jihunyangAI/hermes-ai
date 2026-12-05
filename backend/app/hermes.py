@@ -128,6 +128,7 @@ def _ml_points(algo_id: str, task: str, r: dict, hp: dict):
                              else f"규제 강도를 {float(hp.get('alpha', 1.0)) * 10:g} 정도로 높이세요"),
             "mlp": f"L2 규제를 {max(0.001, float(hp.get('alpha', 0.0001)) * 10):g} 정도로 높이거나 은닉층을 줄이고, 조기 종료를 켜세요",
             "naive_bayes": "피처 수를 줄이거나 분산 보정값을 높이세요",
+            "tabnet": f"희소성 규제를 {float(hp.get('lambda_sparse', 0.001)) * 10:g}로 높이거나 결정 층 폭(n_d)·단계 수를 줄이세요",
             "torch_mlp": f"드롭아웃을 {min(0.5, float(hp.get('dropout', 0.1)) + 0.2):g}로 올리고 가중치 감쇠를 높이거나 은닉층을 줄이세요",
         }
         issues.append({"issue": f"학습 성능이 테스트보다 {gap * 100:.0f}%p 높습니다 → 학습 데이터를 외우는 과적합 신호입니다.",
@@ -151,7 +152,7 @@ def _ml_points(algo_id: str, task: str, r: dict, hp: dict):
     nxt = {"decision_tree": "랜덤포레스트", "random_forest": "XGBoost", "xgboost": "LightGBM", "lightgbm": "XGBoost",
            "svm": "랜덤포레스트", "knn": "SVM", "extra_trees": "랜덤포레스트", "gradient_boosting": "LightGBM",
            "adaboost": "그래디언트 부스팅", "naive_bayes": "규제 로지스틱 회귀", "linear_model": "랜덤포레스트",
-           "mlp": "심층 신경망(PyTorch)", "torch_mlp": "XGBoost"}.get(algo_id, "랜덤포레스트")
+           "mlp": "심층 신경망(PyTorch)", "torch_mlp": "XGBoost", "tabnet": "LightGBM"}.get(algo_id, "랜덤포레스트")
     tries.append(f"같은 설정으로 {nxt}와(과) 비교 — 실험 비교 탭에서 나란히 볼 수 있습니다")
     return points, issues, tries
 
@@ -718,6 +719,13 @@ def _forecast_points(algo_id: str, r: dict, hp: dict):
         if "gamma" in coefs:
             desc.append(f"γ(계절) {coefs['gamma']:.3f}" + (" — 계절 모양이 빠르게 바뀜" if coefs["gamma"] > 0.5 else " — 계절 모양이 안정적"))
         points.append("평활 계수: " + ", ".join(desc) + ".")
+    elif algo_id == "prophet" and coefs:
+        k, used = coefs.get("trend_slope"), int(coefs.get("changepoints_used") or 0)
+        if k is not None:
+            points.append(f"추세: 마지막 기울기 시점당 {k:+.4g}{' (로그 단위)' if hp.get('log') else ''} · 실제로 꺾인 변화점 {used}개"
+                          + (" → 추세가 여러 번 바뀌었습니다. 마지막 기울기가 그대로 이어진다고 보고 예측하므로 먼 미래는 조심하세요." if used >= 5
+                             else " → 추세가 거의 한 방향으로 이어졌습니다." if used == 0 else "."))
+        tries.append("추세 유연성(changepoint_prior_scale)을 0.01·0.5로 바꿔 검증 RMSE 비교")
     elif algo_id == "arima":
         weak = [c["term"] for c in r.get("coefficients") or [] if c.get("p_value") is not None and c["p_value"] > 0.05]
         if weak:
@@ -901,7 +909,7 @@ def _tuning_points(t: dict, algo: dict):
     if edge:
         tries.append("최적값이 탐색 후보의 끝값입니다 (" + ", ".join(f"`{k}`={t['best_params'][k]}" for k in edge[:4])
                      + ") — 그 바깥 값을 직접 넣어 한 번 더 확인")
-    if t["n_candidates"] <= 11 and method != "grid":
+    if t["n_candidates"] <= 11 and method != "grid" and t["n_candidates"] >= t.get("n_requested", 0):  # 같은 조합만 반복해 뽑혔으면(공간이 작음) 늘려도 소용없음
         tries.append("자동 탐색 조합을 20~40개로 늘려 더 넓게 탐색")
     if method in ("random", "grid", "halving") and t["n_candidates"] >= 10:
         tries.append("탐색 방식을 베이지안 최적화(TPE)로 바꿔, 후보 목록 사이 값까지 범위로 탐색")
@@ -1251,6 +1259,23 @@ def _why(spec, r: dict) -> dict:
             "good_when": g.get("good_when", []), "context": ctx}
 
 
+def _impute_points(spec, result: dict) -> list[str]:
+    """결측 대체 방식을 바꿨거나 결측 표시 열을 넣었을 때만 한 줄 (기본 중앙값은 말하지 않음)."""
+    imp, flags = getattr(spec, "impute", "median"), getattr(spec, "flag_cols", [])
+    if spec.algo.get("template") != "ml" or (imp == "median" and not flags):
+        return []
+    how = {"median": "중앙값", "knn": "KNN(표준화한 거리로 가까운 학습 행 5개의 평균)",
+           "iterative": "반복 대체(다른 수치 열로 선형회귀 예측)"}[imp]
+    out = f"결측 대체: 수치형 빈 칸을 {how}로 채웠습니다 (학습 데이터에서만 배움, 범주형은 최빈값)"
+    if flags:
+        out += " + 결측 표시 열"
+        fi = [f["feature"] for f in (result.get("feature_importance") or [])[:5]]
+        top = [f for f in fi if str(f).startswith("missingindicator_")]
+        if top:
+            out += f". 중요도 상위에 결측 표시 열({', '.join(f'`{t}`' for t in top)})이 있어 '비어 있었다는 사실' 자체가 예측에 쓰였습니다"
+    return [out + "."]
+
+
 def explain(spec, result: dict, tuning: dict | None = None) -> dict:
     a = spec.algo["id"]
     if a == "ttest":
@@ -1288,6 +1313,7 @@ def explain(spec, result: dict, tuning: dict | None = None) -> dict:
     if not result.get("cv") and spec.task in ("classification", "regression") and spec.algo.get("template") != "select" and (result.get("n_train") or 0) + (result.get("n_test") or 0) < 2000:
         cv_tries = ["교차검증(5겹)을 켜고 다시 실행 — 데이터가 많지 않아 테스트 점수가 분할 운에 흔들릴 수 있습니다"]
     tp, _, tt = _tuning_points(tuning, spec.algo) if tuning else ([], [], [])
+    tp = _impute_points(spec, result) + tp
     if spec.algo.get("template") == "ml" and not tuning:
         tries.insert(0, "[🎯 자동 탐색]으로 하이퍼파라미터 조합을 교차검증으로 찾아보기")
     detected = issues + ci

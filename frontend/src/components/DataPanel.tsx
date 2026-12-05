@@ -1,5 +1,5 @@
 import { useRef, useState, type ReactNode } from 'react'
-import type { Column, DatasetPayload, Example, Task } from '../api'
+import type { Column, DatasetPayload, Example, ImputeMethod, Task } from '../api'
 import { TASK_LABEL } from '../api'
 
 interface Props {
@@ -34,11 +34,23 @@ interface Props {
   deep: boolean
   onDeep: (v: boolean) => void
   deepAvailable: boolean
+  impute: ImputeMethod
+  onImpute: (v: ImputeMethod) => void
+  missingFlag: boolean
+  onMissingFlag: (v: boolean) => void
+  hasMissing: boolean // 고른 피처에 빈 칸이 있나
   groupLevels: [number, number]
   unsupTask: Task | null // 비지도학습(군집·이상치)이면 그 과제, 아니면 null
   reference: string
   onReference: (r: string) => void
   goalChat: ReactNode // 헤르메스에게 분석 목표 말하기
+}
+
+const IMPUTE_SHORT: Record<ImputeMethod, string> = { median: '중앙값', knn: 'KNN', iterative: '반복 대체' }
+const IMPUTE_HELP: Record<ImputeMethod, string> = {
+  median: '빈 칸을 열의 중앙값으로 채웁니다. 빠르고 안정적이지만 모든 빈 칸이 같은 값이 됩니다.',
+  knn: '다른 열 값이 가장 비슷한 학습 행 5개의 평균으로 채웁니다 (열마다 표준화한 거리). 열끼리 관련이 있을 때 중앙값보다 그럴듯한 값이 됩니다.',
+  iterative: '빈 칸이 있는 열을 다른 수치 열로 선형회귀 예측해 채우고, 채운 값으로 다시 예측하기를 최대 10번 반복합니다. 열끼리 선형 관계가 강할 때 좋습니다.',
 }
 
 const KIND_BADGE: Record<Column['kind'], string> = {
@@ -337,7 +349,7 @@ export function DataPanel(p: Props) {
 
           {!p.groupMode && !unsup && !p.tsMode && !p.svMode && !p.recMode && (
             <details className="field split">
-              <summary>전처리 · 분할 설정 <span className="muted">— 테스트 {Math.round(p.testSize * 100)}% · {p.cvFolds ? `${p.cvFolds}겹 교차검증` : '교차검증 끔'}{p.deepAvailable && p.deep ? ' · 심화 진단' : ''}</span></summary>
+              <summary>전처리 · 분할 설정 <span className="muted">— 테스트 {Math.round(p.testSize * 100)}% · {p.cvFolds ? `${p.cvFolds}겹 교차검증` : '교차검증 끔'}{p.deepAvailable && p.deep ? ' · 심화 진단' : ''}{p.deepAvailable && p.impute !== 'median' ? ` · 결측 ${IMPUTE_SHORT[p.impute]}` : ''}{p.deepAvailable && p.missingFlag ? ' · 결측 표시' : ''}</span></summary>
               <label>
                 테스트 비율 <b>{Math.round(p.testSize * 100)}%</b>
                 <input type="range" min={0.1} max={0.5} step={0.05} value={p.testSize} onChange={(e) => p.onTestSize(+e.target.value)} />
@@ -370,7 +382,26 @@ export function DataPanel(p: Props) {
                   {p.deep && <p className="muted">모델을 여러 번 더 학습·예측하므로 실행 시간이 2~5배 늘어납니다. 결과는 시각화의 '모델 결과' 탭 '무엇이 영향을 주나'에 나옵니다.</p>}
                 </>
               )}
-              <p className="muted">결측치: 수치형은 중앙값, 범주형은 최빈값으로 대체 (머신러닝) / 해당 행 제외 (통계 모델). 범주형은 원-핫(더미) 인코딩.</p>
+              {p.deepAvailable ? (
+                <>
+                  <label>
+                    결측 채우기 (수치형)
+                    <select value={p.impute} onChange={(e) => p.onImpute(e.target.value as ImputeMethod)}>
+                      <option value="median">중앙값 (기본)</option>
+                      <option value="knn">KNN — 비슷한 행 5개의 평균</option>
+                      <option value="iterative">반복 대체 — 다른 열로 예측</option>
+                    </select>
+                  </label>
+                  <p className="muted">{IMPUTE_HELP[p.impute]} 어느 방식이든 학습 데이터에서만 배워 테스트 행 정보가 섞이지 않고, 범주형은 최빈값으로 채웁니다.</p>
+                  <label className="check">
+                    <input type="checkbox" checked={p.missingFlag} onChange={(e) => p.onMissingFlag(e.target.checked)} />
+                    결측 표시 열 추가 <span className="muted">— 열마다 '비어 있었나'(1/0)를 피처로</span>
+                  </label>
+                  {p.missingFlag && <p className="muted">{p.hasMissing ? "빈 칸이 있는 피처마다 'missingindicator_열이름' 피처가 붙습니다. 데이터 점검에서 '비어 있는 행은 타겟이 다름'이 나왔을 때 효과가 큽니다." : '고른 피처에 빈 칸이 없어 붙일 표시 열이 없습니다.'}</p>}
+                </>
+              ) : (
+                <p className="muted">결측치: 해당 행을 제외합니다 (통계 모델). 범주형은 원-핫(더미) 인코딩.</p>
+              )}
             </details>
           )}
         </>

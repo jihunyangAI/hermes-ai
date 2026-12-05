@@ -174,11 +174,12 @@ def tune_experiment(payload: dict):
     scoring = payload.get("scoring") or None
     if not isinstance(method, str) or (scoring is not None and not isinstance(scoring, str)):
         raise HTTPException(400, "탐색 방식과 기준 점수는 이름(문자열)이어야 합니다.")
-    code = codegen.generate_tune(spec, n_iter, method, bool(payload.get("prune")), scoring)
+    code = codegen.generate_tune(spec, n_iter, method, bool(payload.get("prune")), scoring, payload.get("search_override") or None)
     with runner.session():  # 탐색과 최종 실행 사이에도 다른 실행을 막고, 중지 요청을 반영한다
         workdir = Path(tempfile.mkdtemp(prefix="tune_", dir=EXPERIMENTS_DIR))
         try:
             run = runner.run_python(code, workdir, Path(spec.dataset["path"]), spec.dataset["file_name"])
+            folds = (workdir / "tune_folds.txt").read_text() if (workdir / "tune_folds.txt").exists() else None
         finally:
             shutil.rmtree(workdir, ignore_errors=True)
         if run.cancelled or runner.session_cancelled():
@@ -187,9 +188,75 @@ def tune_experiment(payload: dict):
             raise HTTPException(500, f"자동 탐색 실패: {run.error or '결과가 없습니다'}")
         tuning = {**run.result["tuning"], "n_iter": n_iter, "runtime_sec": round(run.runtime_sec, 2), "code": code}  # method·prune·history·importance 포함
         best = codegen.build_spec({**payload, "hyperparams": tuning["best_params"]})
+        if best.algo.get("r_support", True):
+            try:  # 같은 후보를 R로 다시 평가하는 코드 (탐색 결과 화면의 [R로 다시 평가]·코드 보기)
+                tuning["code_r"] = codegen.generate_r_tune(best, codegen.r_tune_candidates(tuning), tuning["scoring"], tuning.get("folds", 5))
+            except (codegen.SpecError, ValueError):
+                pass
         if runner.session_cancelled():
             raise HTTPException(409, "실행을 중지했습니다.")
-        return _run_and_store(best, tuning)
+        exp = _run_and_store(best, tuning)
+        if folds:
+            (EXPERIMENTS_DIR / f"exp_{exp['id']:05d}" / "tune_folds.txt").write_text(folds)
+        return exp
+
+
+@app.post("/api/experiments/{exp_id}/r/tune")
+def run_r_tune(exp_id: int):
+    """자동 탐색에서 Python이 시험한 후보를 R로 같은 교차검증 조각에서 다시 평가해 순위를 비교한다."""
+    if runner.busy():
+        raise HTTPException(409, "다른 실행이 진행 중입니다. 끝난 뒤 다시 시도하세요.")
+    exp = get_experiment(exp_id)
+    t = exp.get("tuning")
+    if not t or exp["status"] != "success":
+        raise HTTPException(400, "자동 탐색으로 실행한 실험만 R로 다시 평가할 수 있습니다.")
+    algo = get_algorithm(exp["algorithm_id"])
+    if not algo.get("r_support", True):
+        raise HTTPException(400, "이 모델은 Python 전용이라 R 코드가 없습니다.")
+    ds = _dataset_or_404(exp["dataset_id"])
+    imp = exp.get("impute") or "median"
+    spec = codegen.build_spec({"dataset_id": exp["dataset_id"], "algorithm_id": exp["algorithm_id"], "target": exp["target"],
+                               "task": exp["task"], "features": exp["features"], "hyperparams": exp["hyperparams"],
+                               "test_size": exp["test_size"], "seed": exp["seed"], "impute": imp.split("+")[0], "missing_flag": "+flag" in imp})
+    cands = codegen.r_tune_candidates(t)
+    try:
+        code = codegen.generate_r_tune(spec, cands, t["scoring"], t.get("folds", 5))
+    except ValueError as e:  # 템플릿 구획을 못 찾는 등 (SpecError도 ValueError)
+        raise HTTPException(400, f"R 탐색 코드를 만들 수 없습니다: {e}") from None
+    exp_dir = EXPERIMENTS_DIR / f"exp_{exp_id:05d}"
+    with runner.session():
+        run = runner.run_r(code, exp_dir / "r_tune", Path(ds["path"]), ds["file_name"], exp_dir / "test_rows.txt", exp_dir / "tune_folds.txt")
+        if run.cancelled or runner.session_cancelled():
+            raise HTTPException(409, "실행을 중지했습니다.")
+    tr = (run.result or {}).get("tune_r") or {}
+    rows, out = [], {"status": "success" if run.ok and tr else "error", "error": run.error,
+                     # Halving은 Python 점수가 단계별 부분 행·자체 조각이라 '같은 조각'이 아님
+                     "same_folds": bool(tr.get("same_folds")) and t.get("method") != "halving",
+                     "runtime_sec": round(run.runtime_sec, 2), "created_at": store.now(),
+                     "log": run.stdout[-20000:] + ("\n--- stderr ---\n" + run.stderr[-5000:] if run.stderr.strip() else "")}
+    if out["status"] == "success":
+        r = run.result["tune_r"]
+        rows = [{**c, "r": r["mean"][i], "r_sd": r["sd"][i]} for i, c in enumerate(cands)]
+        out.update(rows=rows, **_rank_agreement(rows))
+    elif not out["error"]:
+        out["error"] = "R 결과가 없습니다."
+    store.set_tuning(exp_id, {**t, "r": out, "code_r": code})
+    return out
+
+
+def _rank_agreement(rows: list[dict]) -> dict:
+    """Python·R 점수의 순위 상관(스피어만)과 최적 후보가 같은지."""
+    both = [x for x in rows if x["python"] is not None and x["r"] is not None]
+    if len(both) < 2:
+        return {"spearman": None, "same_best": None}
+    import scipy.stats as st
+
+    rho = st.spearmanr([x["python"] for x in both], [x["r"] for x in both]).statistic
+    bp, br = max(range(len(both)), key=lambda i: both[i]["python"]), max(range(len(both)), key=lambda i: both[i]["r"])
+    if both[bp]["r"] >= both[br]["r"] - 1e-12:  # R 점수가 같으면(동점) Python 최적 후보도 R 최적
+        br = bp
+    return {"spearman": None if rho != rho else float(rho), "same_best": bp == br,
+            "r_best_index": rows.index(both[br])}
 
 
 def _run_and_store(spec: codegen.Spec, tuning: dict | None = None) -> dict:
@@ -209,7 +276,7 @@ def _run_and_store(spec: codegen.Spec, tuning: dict | None = None) -> dict:
     exp_id = store.insert_experiment(
         dataset_id=spec.dataset["id"], algorithm_id=spec.algo["id"], part=spec.algo["part"], task=spec.task,
         target=spec.target, features=spec.features, group_col=spec.group, hyperparams=spec.hyperparams,
-        test_size=spec.test_size, seed=spec.seed, cv_folds=spec.cv_folds, deep=int(spec.deep), status="success" if run.ok else "error", error=run.error,
+        test_size=spec.test_size, seed=spec.seed, cv_folds=spec.cv_folds, deep=int(spec.deep), impute=spec.impute + ("+flag" if spec.flag_cols else ""), status="success" if run.ok else "error", error=run.error,
         result=run.result, code_python=code["python"], code_r=code["r"], hermes=commentary,
         log=run.stdout + ("\n--- stderr ---\n" + run.stderr if run.stderr.strip() else ""),
         runtime_sec=round(run.runtime_sec, 2), tuning=tuning,
@@ -296,7 +363,8 @@ def _refresh_commentary(exp: dict) -> None:
             dataset={"id": exp["dataset_id"]}, algo=get_algorithm(exp["algorithm_id"]), task=exp["task"],
             target=exp["target"], features=exp["features"] or [], group=exp["group_col"],
             hyperparams=exp["hyperparams"] or {}, test_size=exp["test_size"] or 0.2, seed=exp["seed"] or 42,
-            cv_folds=exp["cv_folds"] or 0)
+            cv_folds=exp["cv_folds"] or 0, impute=(exp.get("impute") or "median").split("+")[0],
+            flag_cols=["(표시)"] if "+flag" in (exp.get("impute") or "") else [])
         exp["hermes"] = hermes.explain(spec, exp["result"], exp.get("tuning"))
     except Exception:  # noqa: BLE001 -- 예전 결과 형식 등: 기존 해설을 그대로 보여 주고, 다시 시도하지 않게 버전만 찍는다
         log.exception("실험 %s 해설 재생성 실패", exp["id"])
@@ -342,11 +410,11 @@ def clean_dataset(dataset_id: str, body: dict):
     unsup = keep.get("task") in ("clustering", "anomaly", "reduction")
     src_df = datasets.read_dataset(ds)
     try:
-        df, log = quality.clean(src_df, fixes, missing, target or None, drop_target_na=not unsup)
+        df, log = quality.clean(src_df, fixes, missing, target or None, drop_target_na=not unsup, recode=body.get("recode"))
     except ValueError as e:
         raise HTTPException(400, str(e)) from None
-    if not log:
-        raise HTTPException(400, "고른 정리로 바뀌는 것이 없습니다. 원본을 그대로 쓰면 됩니다.")
+    if not log or df.equals(src_df):  # 값 바꾸기가 하나도 맞지 않은 경우 등
+        raise HTTPException(400, "고른 정리로 바뀌는 것이 없습니다. 원본을 그대로 쓰면 됩니다." + (" (" + " / ".join(log) + ")" if log else ""))
     if len(df) < 10:
         raise HTTPException(400, f"정리하고 나니 행이 {len(df)}개뿐입니다. 빈 칸이 있는 행 지우기 대신 채우기를 골라 보세요.")
     if df.shape[1] < 2:

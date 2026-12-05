@@ -46,29 +46,120 @@ if (nzchar(Sys.getenv("HERMES_TEST_ROWS"))) test_idx <- which(rownames(df) %in% 
 train <- df[-test_idx, ]
 test <- df[test_idx, ]
 
-# 3. 전처리: 학습 데이터 기준 중앙값(수치형) / 최빈값(범주형)으로 결측 대체 -- 테스트 정보 누수 방지
+{% set IMPUTE_TEXT = {"median": "중앙값", "knn": "KNN(표준화한 거리로 가까운 학습 행 5개의 평균)",
+                      "iterative": "반복 대체(다른 수치 열로 선형회귀 예측)"} %}
+# 3. 전처리: 학습 데이터 기준 {{ IMPUTE_TEXT[impute] }}(수치형) / 최빈값(범주형)으로 결측 대체 -- 테스트 정보 누수 방지
 impute <- function(data, col, fill, levels = NULL) {
   x <- if (is.null(levels)) as.numeric(data[[col]]) else as.character(data[[col]])
   x[is.na(x)] <- fill
   data[[col]] <- if (is.null(levels)) x else factor(x, levels = levels)
   data
 }
-prep <- function(train, test) {
-  for (col in FEATURES) {
-    if (is.numeric(df[[col]]) || is.logical(df[[col]])) {
-      fill <- median(as.numeric(train[[col]]), na.rm = TRUE)
-      train <- impute(train, col, fill); test <- impute(test, col, fill)
-    } else {
-      fill <- names(which.max(table(as.character(train[[col]]))))
-      lv <- sort(unique(c(fill, na.omit(as.character(df[[col]])))), method = "radix")
-      train <- impute(train, col, fill, lv); test <- impute(test, col, fill, lv)
+NUM_RAW <- FEATURES[vapply(FEATURES, function(f) is.numeric(df[[f]]) || is.logical(df[[f]]), logical(1))]
+CAT_RAW <- setdiff(FEATURES, NUM_RAW)  # 지금 고정 (뒤에 붙는 결측 표시 열은 0/1 수치라 범주로 다루면 안 됨)
+{% if impute == "knn" %}
+# KNN 결측 대체 (scikit-learn KNNImputer와 같은 규칙): 학습 데이터 평균·모표준편차로 표준화 → 두 행 모두 값이 있는 열만으로 거리
+# (빠진 열 수만큼 키운 유클리드 거리) → 그 열 값이 있는 학습 행 중 가장 가까운 5개의 평균. 표준화한 값은 그대로 둔다 (Python과 같게)
+# 참고: 거리가 똑같은 이웃이 여럿이면(정수 열이 많은 데이터) Python과 고르는 행이 달라 채운 값이 조금 다를 수 있다
+impute_knn <- function(tr, te, k = 5) {
+  A0 <- sapply(tr, as.numeric); B0 <- sapply(te, as.numeric)
+  A0 <- matrix(A0, ncol = length(NUM_RAW)); B0 <- matrix(B0, ncol = length(NUM_RAW))
+  mu <- colMeans(A0, na.rm = TRUE)
+  s <- sqrt(colMeans(sweep(A0, 2, mu)^2, na.rm = TRUE)); s[!is.finite(s) | s == 0] <- 1
+  z <- function(M) sweep(sweep(M, 2, mu), 2, s, "/")
+  A <- z(A0)
+  fill <- function(B) {
+    out <- B
+    for (i in which(rowSums(is.na(B)) > 0)) {
+      D <- sweep(A, 2, B[i, ])
+      present <- rowSums(!is.na(D))
+      d <- sqrt(ncol(A) / present * rowSums(D^2, na.rm = TRUE)); d[present == 0] <- NA
+      for (j in which(is.na(B[i, ]))) {
+        donors <- which(!is.na(A[, j]))
+        if (!length(donors)) { out[i, j] <- 0; next }  # 학습 데이터에서 통째로 빈 열 → 0 (Python keep_empty_features와 같게)
+        dd <- d[donors]
+        if (all(is.na(dd))) { out[i, j] <- mean(A[donors, j]); next }
+        n_nb <- min(k, length(donors))
+        nb <- order(dd, na.last = TRUE)[seq_len(n_nb)]
+        nb <- nb[!is.na(dd[nb])]
+        out[i, j] <- mean(A[donors[nb], j])
+      }
+    }
+    out
+  }
+  list(train = fill(A), test = fill(z(B0)))
+}
+{% elif impute == "iterative" %}
+# 반복 대체 (scikit-learn IterativeImputer(LinearRegression)와 같은 규칙): 먼저 학습 중앙값으로 채운 뒤,
+# 결측이 적은 열부터 차례로 '다른 모든 수치 열 → 이 열' 선형회귀로 빈 칸을 다시 예측. 바뀐 정도가 충분히 작아지면(또는 10회) 멈춤
+impute_iterative <- function(tr, te, max_iter = 10, tol = 1e-3) {
+  A0 <- matrix(sapply(tr, as.numeric), ncol = length(NUM_RAW)); B0 <- matrix(sapply(te, as.numeric), ncol = length(NUM_RAW))
+  med <- apply(A0, 2, median, na.rm = TRUE); med[is.na(med)] <- 0  # 통째로 빈 열은 0 (Python keep_empty_features와 같게)
+  init <- function(M) { for (j in seq_len(ncol(M))) M[is.na(M[, j]), j] <- med[j]; M }
+  frac <- colMeans(is.na(A0))
+  order_idx <- which(frac > 0 & frac < 1)
+  order_idx <- order_idx[order(frac[order_idx])]
+  steps <- list()
+  X <- init(A0); prev <- X
+  if (length(order_idx)) {
+    norm_tol <- tol * max(abs(A0[!is.na(A0)]))
+    for (it in seq_len(max_iter)) {
+      for (j in order_idx) {
+        obs <- !is.na(A0[, j]); others <- setdiff(seq_len(ncol(X)), j)
+        cf <- qr.coef(qr(cbind(1, X[obs, others, drop = FALSE])), X[obs, j]); cf[is.na(cf)] <- 0
+        X[!obs, j] <- cbind(1, X[!obs, others, drop = FALSE]) %*% cf
+        steps[[length(steps) + 1]] <- list(j = j, others = others, cf = cf)
+      }
+      if (max(rowSums(abs(X - prev))) < norm_tol) break
+      prev <- X
     }
   }
+  apply_steps <- function(M0) {
+    M <- init(M0)
+    for (st in steps) {
+      miss <- is.na(M0[, st$j])
+      if (any(miss)) M[miss, st$j] <- cbind(1, M[miss, st$others, drop = FALSE]) %*% st$cf
+    }
+    M
+  }
+  list(train = X, test = apply_steps(B0))
+}
+{% endif %}
+prep <- function(train, test) {
+  for (col in CAT_RAW) {
+    fill <- names(which.max(table(as.character(train[[col]]))))
+    lv <- sort(unique(c(fill, na.omit(as.character(df[[col]])))), method = "radix")
+    train <- impute(train, col, fill, lv); test <- impute(test, col, fill, lv)
+  }
+{% if impute == "median" %}
+  for (col in NUM_RAW) {
+    fill <- median(as.numeric(train[[col]]), na.rm = TRUE)
+    train <- impute(train, col, fill); test <- impute(test, col, fill)
+  }
+{% else %}
+  if (length(NUM_RAW)) {
+    r <- impute_{{ impute }}(train[NUM_RAW], test[NUM_RAW])
+    for (j in seq_along(NUM_RAW)) { train[[NUM_RAW[j]]] <- r$train[, j]; test[[NUM_RAW[j]]] <- r$test[, j] }
+  }
+{% endif %}
   list(train = train, test = test)
 }
 s <- prep(train, test)
 train <- s$train
 test <- s$test
+RAW_FEATURES <- FEATURES
+FLAGS <- character(0)
+{% if flag_cols %}
+# 결측 표시 열: 아래 열이 비어 있었는지(1/0)를 피처로 추가 (Python의 MissingIndicator와 같은 이름, 표준화하지 않음)
+FLAG_COLS <- {{ flag_cols|r }}
+FLAGS <- paste0("missingindicator_", FLAG_COLS)
+for (i in seq_along(FLAG_COLS)) {
+  df[[FLAGS[i]]] <- as.numeric(is.na(df[[FLAG_COLS[i]]]))
+  train[[FLAGS[i]]] <- df[[FLAGS[i]]][match(rownames(train), rownames(df))]
+  test[[FLAGS[i]]] <- df[[FLAGS[i]]][match(rownames(test), rownames(df))]
+}
+FEATURES <- c(FEATURES, FLAGS)
+{% endif %}
 
 # 4. 모델 학습 (헤르메스 제어판에서 선택한 하이퍼파라미터)
 cat("[진행 {{ progress.fit }}%] 모델 학습\n"); flush.console()
@@ -251,7 +342,7 @@ fit_model <- function(train) {
 {% else %}
               lambda = {{ hp.alpha }},  # scikit-learn Lasso·ElasticNet의 alpha와 같은 단위
 {% endif %}
-              standardize = FALSE, thresh = 1e-12)  # 수치형은 이미 표준화함 / 수렴 기준을 엄격하게
+              standardize = FALSE, thresh = 1e-12, maxit = 1e6)  # 수치형은 이미 표준화함 / 수렴 기준을 엄격하게 (L1이 섞인 로지스틱은 반복을 넉넉히: 모자라면 빈 모델이 나옴)
   list(m = m, sc = sc)
 }
 fit <- fit_model(train)
@@ -391,8 +482,11 @@ evaluate <- function(data, m = fit) {
 perm_importance <- function(data, n_repeats = 5) {
   key <- {{ ("accuracy" if is_clf else "r2")|r }}
   base <- evaluate(data)[[key]]
-  imp <- sapply(FEATURES, function(f) mean(replicate(n_repeats, {
-    d <- data; d[[f]] <- sample(d[[f]]); base - evaluate(d)[[key]]
+  imp <- sapply(RAW_FEATURES, function(f) mean(replicate(n_repeats, {
+    d <- data; idx <- sample(nrow(d)); d[[f]] <- d[[f]][idx]
+    fl <- paste0("missingindicator_", f)
+    if (fl %in% names(d) && exists("FLAGS") && fl %in% FLAGS) d[[fl]] <- d[[fl]][idx]  # 결측 표시 열은 원래 열과 함께 섞음 (Python은 빈 칸째 섞으므로)
+    base - evaluate(d)[[key]]
   })))
   sort(imp, decreasing = TRUE)
 }

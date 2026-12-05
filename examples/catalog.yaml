@@ -342,6 +342,16 @@
   hyperparams: { log: true, horizon: 24 }
   description: 같은 항공 승객 데이터를 홀트-윈터스로 예측합니다. ARIMA 예제와 검증 RMSE·예측 구간을 나란히 비교해 보세요.
   source: "Box, Jenkins & Reinsel (1976), R datasets AirPassengers"
+- id: air_passengers_prophet
+  name: 항공 승객 수 예측 (Prophet)
+  file: air_passengers.csv
+  task: forecast
+  target: passengers
+  group: month
+  algorithm: prophet
+  hyperparams: { seasonality_mode: multiplicative, horizon: 24 }
+  description: 같은 항공 승객 데이터를 Prophet으로 예측합니다. 변동 폭이 커지는 계절을 로그 대신 곱셈형 계절로 다룹니다. ARIMA·홀트-윈터스 예제와 검증 RMSE를 비교하고, 추세 유연성을 바꿔 보세요. (Python 전용 · 처음 쓸 때 Prophet 설치)
+  source: "Box, Jenkins & Reinsel (1976), R datasets AirPassengers"
 - id: mauna_loa_co2
   name: 대기 CO₂ 농도 (마우나로아)
   file: mauna_loa_co2.csv

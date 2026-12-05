@@ -22,6 +22,17 @@ COMPONENTS = {
         "packages": ["torch"],
         "index_url": "https://download.pytorch.org/whl/cpu",  # GPU 버전(수 GB) 대신 CPU 전용
     },
+    "prophet": {
+        "name": "Prophet",
+        "size": "약 60MB",
+        "packages": ["prophet"],  # Stan 모형이 미리 컴파일되어 들어 있음 (cmdstanpy)
+    },
+    "pytorch_tabnet": {
+        "name": "TabNet (PyTorch 필요)",
+        "size": "약 1MB",
+        "packages": ["pytorch-tabnet", "tqdm"],  # tqdm: TabNet이 쓰는 진행 표시 (--no-deps라 함께 받음)
+        "no_deps": True,  # 의존성(torch 등)을 다시 받지 않음 — torch는 PyTorch 구성요소로 CPU 버전이 이미 설치됨
+    },
 }
 
 _lock = threading.RLock()  # installed()가 잠금 안에서도 불리므로 재진입 가능해야 함
@@ -96,7 +107,8 @@ def _install(cid: str) -> None:
     try:
         if not uv:
             raise RuntimeError("설치 도구(uv)를 찾을 수 없습니다.")
-        cmd = [uv, "pip", "install", "--python", sys.executable, *c["packages"], "--index-url", c["index_url"]]
+        cmd = [uv, "pip", "install", "--python", sys.executable, *c["packages"], *(["--index-url", c["index_url"]] if c.get("index_url") else []),
+               *(["--no-deps"] if c.get("no_deps") else [])]
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
                                 errors="replace", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         timed_out = threading.Event()

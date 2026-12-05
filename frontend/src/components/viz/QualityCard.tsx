@@ -46,7 +46,10 @@ export function QualityCard({ q, cols, onPick, datasetId, target, keep, onDatase
   const [missing, setMissing] = useState<MissingMode>('keep')
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
-  useEffect(() => { setFixes(preset); setMissing('keep'); setErr('') }, [preset])
+  const [recode, setRecode] = useState<Record<string, Record<string, string>>>({}) // 범주 값 직접 합치기 {열: {원래 값: 새 값}}
+  useEffect(() => { setFixes(preset); setMissing('keep'); setErr(''); setRecode({}) }, [preset])
+  const nRecode = Object.values(recode).reduce((n, m) => n + Object.values(m).filter((v) => v.trim()).length, 0)
+  const recodable = cols.filter((c) => (c.kind === 'categorical' || c.kind === 'boolean') && !c.id_like && (c.top?.length ?? 0) > 1)
   const count = (l: 'bad' | 'warn' | 'info') => q.issues.filter((i) => i.level === l).length
   const badges: Badge[] = q.issues.length
     ? [{ label: '심각', value: `${count('bad')}`, tone: count('bad') ? 'bad' : 'good' }, { label: '주의', value: `${count('warn')}`, tone: count('warn') ? 'warn' : 'good' },
@@ -57,7 +60,7 @@ export function QualityCard({ q, cols, onPick, datasetId, target, keep, onDatase
   const run = async () => {
     setBusy(true); setErr('')
     try {
-      const p = await api.cleanDataset(datasetId, { target: target || null, fixes, missing, keep: keep ?? { task: 'classification', features: [], algorithm: null } })
+      const p = await api.cleanDataset(datasetId, { target: target || null, fixes, missing, keep: keep ?? { task: 'classification', features: [], algorithm: null }, recode })
       onDataset?.(p)
       onNotify?.(`정리한 사본을 새 데이터셋으로 불러왔습니다 (${p.cleaned?.n_before.toLocaleString()} → ${p.cleaned?.n_after.toLocaleString()}행). 원본 파일은 그대로입니다.`)
     } catch (e) { setErr((e as Error).message) } finally { setBusy(false) }
@@ -109,7 +112,7 @@ export function QualityCard({ q, cols, onPick, datasetId, target, keep, onDatase
           </table>
         </div>
       )}
-      {onDataset && (fixable.length > 0 || hasMissing) && (
+      {onDataset && (fixable.length > 0 || hasMissing || recodable.length > 0) && (
         <details className="qc-fix">
           <summary>정리한 사본 만들기 <span className="muted">— 고른 항목만 고쳐 새 데이터셋으로 불러옵니다 (원본은 그대로)</span></summary>
           {fixable.length > 0 && (
@@ -123,6 +126,7 @@ export function QualityCard({ q, cols, onPick, datasetId, target, keep, onDatase
               ))}
             </fieldset>
           )}
+          {recodable.length > 0 && <RecodeBox cols={recodable} recode={recode} onChange={setRecode} />}
           <fieldset>
             <legend>빈 칸(결측) 처리</legend>
             {(Object.keys(MISSING_LABEL) as MissingMode[]).map((m) => (
@@ -135,7 +139,7 @@ export function QualityCard({ q, cols, onPick, datasetId, target, keep, onDatase
               '_결측' 표시 열은 '비어 있었다는 사실' 자체가 예측에 도움이 될 때 씁니다. 타겟이 빈 행은 지우기·채우기 모두에서 지웁니다.</p>
           </fieldset>
           {err && <div className="bad-text">{err}</div>}
-          <button className="primary" onClick={run} disabled={busy || (!fixes.length && missing === 'keep')}>{busy ? '정리 중…' : '정리해서 새 데이터로 불러오기'}</button>
+          <button className="primary" onClick={run} disabled={busy || (!fixes.length && missing === 'keep' && !nRecode)}>{busy ? '정리 중…' : '정리해서 새 데이터로 불러오기'}</button>
         </details>
       )}
     </ChartCard>
@@ -149,5 +153,52 @@ export function CleanedNote({ cleaned }: { cleaned: NonNullable<DatasetPayload['
       <b>정리한 사본입니다</b> <span className="muted">— 원본 {cleaned.from} · {cleaned.n_before.toLocaleString()} → {cleaned.n_after.toLocaleString()}행</span>
       <ul>{cleaned.log.map((l, i) => <li key={i}>{ticks(l)}</li>)}</ul>
     </div>
+  )
+}
+
+/** 범주 값 합치기: 약어(M/F)·다른 언어(Seoul/서울)처럼 자동으로 못 찾는 같은 뜻의 값을 직접 묶는다 (값별 개수가 많은 위 20개) */
+function RecodeBox({ cols, recode, onChange }: { cols: Column[]; recode: Record<string, Record<string, string>>; onChange: (r: Record<string, Record<string, string>>) => void }) {
+  const [col, setCol] = useState(cols[0]?.name ?? '')
+  const listId = useId()
+  const c = cols.find((x) => x.name === col) ?? cols[0]
+  if (!c) return null
+  const m = recode[c.name] ?? {}
+  const set = (from: string, to: string) => {
+    const next = { ...m, [from]: to }
+    if (!to.trim()) delete next[from]
+    const r = { ...recode, [c.name]: next }
+    if (!Object.keys(next).length) delete r[c.name]
+    onChange(r)
+  }
+  const top = c.top ?? []
+  const changed = Object.entries(recode).flatMap(([k, mm]) => Object.entries(mm).filter(([, v]) => v.trim()).map(([f, t]) => ({ k, f, t })))
+  return (
+    <fieldset className="qc-recode">
+      <legend>범주 값 합치기 <span className="muted">— 약어·다른 표기(M → 남, Seoul → 서울)를 직접 묶기</span></legend>
+      <label className="qc-recode-col">
+        열
+        <select value={c.name} onChange={(e) => setCol(e.target.value)}>
+          {cols.map((x) => <option key={x.name} value={x.name}>{x.name} ({x.unique}종){recode[x.name] ? ' ✎' : ''}</option>)}
+        </select>
+      </label>
+      <datalist id={listId}>{top.map((t) => <option key={t.value} value={t.value} />)}</datalist>
+      <table className="tbl qc-recode-tbl">
+        <thead><tr><th>지금 값</th><th>개수</th><th>바꿀 값 <span className="muted">(비우면 그대로)</span></th></tr></thead>
+        <tbody>
+          {top.map((t) => (
+            <tr key={t.value} className={m[t.value]?.trim() ? 'qc-recode-on' : ''}>
+              <td><code title={JSON.stringify(t.value)}>{t.value.replace(/^\s+|\s+$/g, (w) => '␣'.repeat(w.length)) || '(빈 문자열)'}</code></td>
+              <td>{t.count.toLocaleString()}</td>
+              <td><input type="text" list={listId} value={m[t.value] ?? ''} placeholder="그대로" aria-label={`${t.value} 바꿀 값`} onChange={(e) => set(t.value, e.target.value)} /></td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {c.unique > top.length && <p className="muted small">많이 나온 {top.length}종만 보입니다 (전체 {c.unique.toLocaleString()}종).</p>}
+      {changed.length > 0 && (
+        <p className="small">바꿀 값 {changed.length}개: {changed.slice(0, 8).map(({ k, f, t }) => <span key={`${k}|${f}`} className="chip">{k}: {f} → {t}</span>)}{changed.length > 8 ? ' …' : ''}
+          {' '}<button className="link small" onClick={() => onChange({})}>모두 취소</button></p>
+      )}
+    </fieldset>
   )
 }

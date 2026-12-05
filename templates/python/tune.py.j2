@@ -148,6 +148,11 @@ def make_estimator(hp):
         dropout=hp["dropout"], batch_norm=hp["batch_norm"], lr=hp["learning_rate"], weight_decay=hp["weight_decay"],
         batch_size=hp["batch_size"], epochs=hp["epochs"], patience=hp["patience"], seed=SEED,
     )
+{% elif algo.id == "tabnet" %}
+    return HermesTabNet(
+        task={{ task|py }}, n_d=hp["n_d"], n_steps=hp["n_steps"], gamma=hp["gamma"], lambda_sparse=hp["lambda_sparse"],
+        lr=hp["learning_rate"], batch_size=hp["batch_size"], epochs=hp["epochs"], patience=hp["patience"], seed=SEED,
+    )
 {% endif %}
 
 
@@ -176,13 +181,17 @@ def _rows(a, idx):
 
 def cv_scores(hp, trial=None):
     """폴드마다 학습·채점. 학습이 실패하면 NaN. trial이 있으면 폴드마다 중간 점수를 알려 조기 중단 판단을 받는다."""
+    return cv_scores_on(hp, X_train, y_train, trial)
+
+
+def cv_scores_on(hp, X, y, trial=None):
     scores = []
-    for i, (tr, va) in enumerate(splitter.split(X_train, y_train)):
+    for i, (tr, va) in enumerate(splitter.split(X, y)):
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
-                m = make_model(hp).fit(_rows(X_train, tr), _rows(y_train, tr))
-                scores.append(float(scorer(m, _rows(X_train, va), _rows(y_train, va))))
+                m = make_model(hp).fit(_rows(X, tr), _rows(y, tr))
+                scores.append(float(scorer(m, _rows(X, va), _rows(y, va))))
         except Exception:  # noqa: BLE001 - 이 조합은 이 데이터에서 학습 실패 (예: 이웃 수 > 행 수)
             return [float("nan")]
 {% if prune %}
@@ -263,6 +272,7 @@ class HermesModel({{ "ClassifierMixin" if is_clf else "RegressorMixin" }}, BaseE
 MIN_ROWS = min(len(X_train), max(20 * FOLDS, {{ "2 * FOLDS * len(classes)" if is_clf else "0" }}, len(X_train) // 27))
 print(f"[진행 10%] 후보 {len(candidates)}개를 {MIN_ROWS}행부터 평가", flush=True)
 halving_note = None
+all_failed = False
 imp_pool = None
 search = None
 try:
@@ -293,6 +303,18 @@ if search is not None:
         state = "complete" if np.isfinite(scores).all() else "failed" if surv else "eliminated"  # 적은 행에서만 실패 = 탈락 (설정 탓 아님)
         record(hp, scores, state, stage=it + 1, n_rows=nres, survived=surv)
     print(f"단계 {final_iter + 1}개 · 행 수 " + " → ".join(str(int(n)) for n in search.n_resources_), flush=True)
+    # 현재 설정이 앞 단계에서 탈락했으면, 비교를 위해 마지막 단계와 같은 행 수로 따로 끝까지 평가 (순위에도 넣음)
+    t0 = trials[0]
+    all_failed = not any(t.get("survived") and t["mean"] is not None for t in trials)  # 마지막 단계 후보가 모두 실패했나 (현재 설정 재평가 전에 판단)
+    if not t0.get("survived") and t0["state"] != "failed" and not all_failed:
+        n_last = int(search.n_resources_[-1])
+        rows = np.random.RandomState(SEED).permutation(len(X_train))[:n_last] if n_last < len(X_train) else np.arange(len(X_train))
+        sc = np.asarray(cv_scores_on(BASE, _rows(X_train, rows), _rows(y_train, rows)), dtype=float)
+        if len(sc) and np.isfinite(sc).all():
+            t0.update(mean=float(sc.mean()), std=float(sc.std(ddof=1)) if len(sc) > 1 else None, state="complete", survived=True,
+                      rechecked=True, stage=final_iter + 1, n_rows=n_last, folds_done=len(sc))
+            halving_note = "현재 설정은 앞 단계에서 탈락했지만, 비교를 위해 마지막 단계와 같은 행 수로 따로 끝까지 평가했습니다"
+            print(f"현재 설정 따로 평가: {SCORING} {t0['mean']:.4f}", flush=True)
 {% else %}
 # Optuna: {{ METHOD_TEXT[method] }} — 지금까지의 점수를 보고 다음에 시험할 조합을 고름 (첫 시험은 현재 설정)
 {% if method == "sobol" %}
@@ -326,10 +348,20 @@ def suggest(trial):
     return hp
 
 
+seen = {}  # 같은 조합을 다시 뽑으면(정수·범주만 있을 때 흔함) 다시 학습하지 않고 앞의 점수를 돌려준다
+
+
 def objective(trial):
     print(f"[진행 {5 + 90 * trial.number // (N_ITER + 1)}%] 탐색 {trial.number + 1}/{N_ITER + 1}", flush=True)
     hp = suggest(trial)
+    key = repr(sorted(hp.items()))
+    if key in seen:
+        print("  같은 조합 — 앞의 점수를 다시 씀 (시험 목록에는 한 번만)", flush=True)
+        if seen[key] is None:
+            raise optuna.TrialPruned()
+        return seen[key]
     if not ok_params(hp):
+        seen[key] = None
         record(hp, [], "failed")
         return float("nan")
     try:
@@ -339,8 +371,10 @@ def objective(trial):
         record(hp, [], "pruned")
         trials[-1]["folds_done"] = len(done)
         trials[-1]["partial"] = float(done[-1]) if done else None
+        seen[key] = None
         raise
     record(hp, scores)
+    seen[key] = trials[-1]["mean"]
     return trials[-1]["mean"] if trials[-1]["mean"] is not None else float("nan")
 
 
@@ -353,7 +387,7 @@ ok = [t for t in trials if t["mean"] is not None]  # 학습에 실패했거나 �
 failed = [t for t in trials if t["state"] == "failed"]
 pruned = [t for t in trials if t["state"] == "pruned"]
 {% if method == "halving" %}
-if any(t.get("survived") for t in ok):
+if not all_failed and any(t.get("survived") for t in ok):
     ok = [t for t in ok if t.get("survived")]  # 순위는 마지막 단계(가장 많은 행)까지 살아남은 후보끼리
 else:
     halving_note = "마지막 단계의 후보가 모두 학습에 실패해, 앞 단계(적은 행) 점수로 최적값을 골랐습니다"
@@ -412,7 +446,8 @@ result = {
         "search": SEARCH, {% if space %}"space": SPACE, {% endif %}"best_params": best["params"], "best": best["mean"], "current": current,
         "n_failed": len(failed), "n_pruned": len(pruned), "importance": importance,
         "history": [{"order": t["order"], "mean": t["mean"], "state": t["state"], "partial": t.get("partial"), "folds_done": t["folds_done"],
-                     "stage": t.get("stage"), "n_rows": t.get("n_rows")} for t in trials],
+                     "stage": t.get("stage"), "n_rows": t.get("n_rows"), "rechecked": t.get("rechecked", False)} for t in trials],
+        "n_requested": N_ITER + 1,
 {% if method == "halving" %}
         "halving_note": halving_note,
 {% endif %}
@@ -422,3 +457,7 @@ result = {
 if os.environ.get("HERMES_RESULT"):
     with open(os.environ["HERMES_RESULT"], "w", encoding="utf-8") as f:
         json.dump(result, f, ensure_ascii=False, default=float)
+    # R로 같은 후보를 다시 평가할 때 같은 교차검증 조각을 쓰도록 (학습 행 번호(CSV 데이터 행, 1부터), 검증 조각 번호)
+    with open(os.path.join(os.path.dirname(os.environ["HERMES_RESULT"]), "tune_folds.txt"), "w") as f:
+        for k, (_, va) in enumerate(splitter.split(X_train, y_train), 1):
+            f.write("".join(f"{i + 1} {k}\n" for i in X_train.index[va]))

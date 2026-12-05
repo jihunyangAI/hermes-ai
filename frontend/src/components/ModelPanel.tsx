@@ -1,6 +1,6 @@
 import type React from 'react'
 import { useEffect, useState } from 'react'
-import type { Algorithm, ComponentStatus, HyperParam, Part, Task, TuneKind, TuneMethod, TuneOptions } from '../api'
+import type { Algorithm, ComponentStatus, HPVal, HyperParam, Part, SearchOverride, Task, TuneKind, TuneMethod, TuneOptions } from '../api'
 import { TASK_LABEL, TUNE_METHODS, TUNE_SCORING, api } from '../api'
 
 type HPValue = number | string | boolean
@@ -39,10 +39,23 @@ export function ModelPanel(p: Props) {
   const tunable = algo?.template === 'ml' && params.some((h) => h.search && h.search.length > 1)
   const scorings = TUNE_SCORING[p.tuneKind]
   const score = scorings.some((s) => s.id === scoring) ? scoring : scorings[0].id // 문제 종류가 바뀌면 기본 기준으로
-  const gridSize = params.filter((h) => h.search && h.search.length > 1).reduce((n, h) => n * (h.search?.length ?? 1), 1)
+  const [edits, setEdits] = useState<{ algo: string; v: Record<string, RangeEdit> }>({ algo: '', v: {} }) // 사용자가 고친 탐색 범위 (모델이 바뀌면 버림)
+  const searchParams = params.filter((h) => h.search && h.search.length > 1)
+  const m0 = TUNE_METHODS.find((x) => x.id === method)!
+  const editKey = `${algo?.id}|${m0.range ? 'range' : 'list'}` // 목록 방식 ↔ 범위 방식을 바꾸면 고친 내용은 버림 (입력 모양이 다름)
+  const ed = edits.algo === editKey ? edits.v : {}
+  const built = buildOverride(searchParams, ed, !!m0.range, p.hp)
+  const listLen = (h: HyperParam) => (built.override?.[h.key] && Array.isArray(built.override[h.key]) ? (built.override[h.key] as HPVal[]).length : h.search?.length ?? 1)
+  const gridSize = searchParams.reduce((n, h) => n * listLen(h), 1)
   const GRID_MAX = 500
   const m = TUNE_METHODS.find((x) => x.id === method)!
-  const tuneOff = p.tuneBlocked ?? (method === 'grid' && gridSize > GRID_MAX ? `격자 조합이 ${gridSize.toLocaleString()}개로 너무 많습니다 (최대 ${GRID_MAX}). 다른 방식을 고르세요.` : null)
+  const tuneOff = p.tuneBlocked ?? built.error ?? (method === 'grid' && gridSize > GRID_MAX ? `격자 조합이 ${gridSize.toLocaleString()}개로 너무 많습니다 (최대 ${GRID_MAX}). 다른 방식을 고르세요.` : null)
+  const setEdit = (k: string, e: RangeEdit | null) => {
+    const v = { ...ed }
+    if (e) v[k] = e
+    else delete v[k]
+    setEdits({ algo: editKey, v })
+  }
 
   return (
     <section className="panel model-panel">
@@ -124,6 +137,14 @@ export function ModelPanel(p: Props) {
               <input type="checkbox" checked={prune} onChange={(e) => setPrune(e.target.checked)} /> 가망 없는 조합은 일찍 중단 (Hyperband)
             </label>
           )}
+          <details className="tune-ranges">
+            <summary>탐색 범위 {Object.keys(ed).length ? <b>· {Object.keys(ed).length}개 고침</b> : <span className="muted">· 기본값</span>}</summary>
+            <p className="muted small">{m.range ? '수치는 최소~최대 사이에서, 선택형은 체크한 값 중에서 고릅니다.' : '쉼표로 구분한 후보 값 중에서 고릅니다.'} 제어판과 같은 허용 범위를 벗어나면 실행 전에 알려 줍니다.</p>
+            {searchParams.map((h) => (
+              <RangeRow key={h.key} h={h} range={!!m.range} cur={p.hp[h.key] ?? h.default} edit={ed[h.key]} onEdit={(e) => setEdit(h.key, e)} />
+            ))}
+            {Object.keys(ed).length > 0 && <button className="link small" onClick={() => setEdits({ algo: '', v: {} })}>기본 범위로 되돌리기</button>}
+          </details>
           <div className="tune-row">
             {method === 'grid' ? (
               <span className={`tune-grid ${gridSize > GRID_MAX ? 'bad-text' : 'muted'}`}>모든 조합 {gridSize.toLocaleString()}개</span>
@@ -134,7 +155,7 @@ export function ModelPanel(p: Props) {
                 <option value={40}>넓게 ({method === 'halving' ? '120후보' : '40조합'})</option>
               </select>
             )}
-            <button disabled={!!tuneOff} onClick={() => p.onTune({ nIter, method, scoring: score, prune: prune && !!m.range })}>탐색 후 실행</button>
+            <button disabled={!!tuneOff} onClick={() => p.onTune({ nIter, method, scoring: score, prune: prune && !!m.range, override: built.override })}>탐색 후 실행</button>
           </div>
           {tuneOff && !p.tuneBlocked && <p className="bad-text small">{tuneOff}</p>}
         </div>
@@ -228,6 +249,93 @@ function RequiresBox({ id }: { id: string }) {
         <button className="primary" onClick={install}>{st.name} 설치</button>
       )}
       {(st.error || err) && <div className="bad">{st.error || err}</div>}
+    </div>
+  )
+}
+
+
+// ---------------------------------------------------------- 자동 탐색 범위 편집
+type RangeEdit = { list?: string; low?: string; high?: string; picks?: string[] }
+const isNum = (h: HyperParam) => h.type === 'int' || h.type === 'float'
+/** '0 = 제한 없음' 같은 특수값이 있는 정수는 범위 방식에서도 후보 목록으로 (서버 tune_space와 같은 규칙) */
+const zeroSpecial = (h: HyperParam) => (h.search ?? []).includes(0) && (h.type === 'int' || /0\s?=/.test(h.label))
+const fmtV = (v: HPVal) => String(v)
+
+/** 고친 항목만 서버로 (안 고친 하이퍼파라미터는 레지스트리 후보 그대로). 잘못 쓴 값은 버튼을 막고 이유를 보여 준다. */
+/** 범위 방식의 기본 최소~최대 = 후보 목록 + 현재 값 (서버 tune_space와 같게: 첫 시험인 현재 설정이 범위 안에 들도록) */
+function defaultRange(h: HyperParam, cur: HPVal | undefined): [number, number] {
+  const xs = [...(h.search as number[]), ...(typeof cur === 'number' ? [cur] : [])]
+  return [Math.max(Math.min(...xs), h.min ?? -Infinity), Math.min(Math.max(...xs), h.max ?? Infinity)]
+}
+
+function buildOverride(hs: HyperParam[], ed: Record<string, RangeEdit>, range: boolean, hp: Record<string, HPVal>): { override?: SearchOverride; error?: string } {
+  const out: SearchOverride = {}
+  for (const h of hs) {
+    const e = ed[h.key]
+    if (!e) continue
+    if (!isNum(h)) {
+      const picks = e.picks ?? (h.search ?? []).map(fmtV)
+      const vals = (h.search ?? []).filter((v) => picks.includes(fmtV(v)))
+      if (vals.length < 2) return { error: `${h.label}: 후보를 2개 이상 고르세요.` }
+      out[h.key] = vals
+    } else if (range && !zeroSpecial(h)) {
+      if (e.low?.trim() === '' || e.high?.trim() === '') return { error: `${h.label}: 최솟값과 최댓값을 모두 넣으세요.` }
+      const [dlo, dhi] = defaultRange(h, hp[h.key] ?? h.default)
+      const lo = Number(e.low ?? dlo), hi = Number(e.high ?? dhi)
+      if (!Number.isFinite(lo) || !Number.isFinite(hi) || !(lo < hi)) return { error: `${h.label}: 최솟값이 최댓값보다 작은 숫자여야 합니다.` }
+      if ((h.min != null && lo < h.min) || (h.max != null && hi > h.max)) return { error: `${h.label}: 허용 범위 ${h.min ?? '-∞'} ~ ${h.max ?? '∞'} 안에서 정하세요.` }
+      if (h.type === 'int' && (!Number.isInteger(lo) || !Number.isInteger(hi))) return { error: `${h.label}: 정수만 쓸 수 있습니다.` }
+      out[h.key] = { low: lo, high: hi }
+    } else {
+      const parts = (e.list ?? '').split(/[,\s]+/).filter(Boolean)
+      const nums = parts.map(Number)
+      if (nums.some((x) => !Number.isFinite(x))) return { error: `${h.label}: 숫자를 쉼표로 구분해 쓰세요.` }
+      if (h.type === 'int' && nums.some((x) => !Number.isInteger(x))) return { error: `${h.label}: 정수만 쓸 수 있습니다.` }
+      if (nums.some((x) => (h.min != null && x < h.min) || (h.max != null && x > h.max))) return { error: `${h.label}: 허용 범위 ${h.min ?? '-∞'} ~ ${h.max ?? '∞'} 안의 값만 쓸 수 있습니다.` }
+      const uniq = [...new Set(nums)]
+      if (uniq.length < 2) return { error: `${h.label}: 서로 다른 값을 2개 이상 넣으세요.` }
+      out[h.key] = uniq
+    }
+  }
+  return Object.keys(out).length ? { override: out } : {}
+}
+
+function RangeRow({ h, range, cur, edit, onEdit }: { h: HyperParam; range: boolean; cur: HPVal; edit?: RangeEdit; onEdit: (e: RangeEdit | null) => void }) {
+  const s = h.search ?? []
+  if (!isNum(h)) {
+    const picks = edit?.picks ?? s.map(fmtV)
+    return (
+      <div className="range-row">
+        <span title={`${h.label}${h.help ? ` — ${h.help}` : ''}`}>{h.label}</span>
+        <span className="range-picks">
+          {s.map((v) => (
+            <label key={fmtV(v)} className="check">
+              <input type="checkbox" checked={picks.includes(fmtV(v))}
+                onChange={(e) => onEdit({ picks: e.target.checked ? [...picks, fmtV(v)] : picks.filter((x) => x !== fmtV(v)) })} />
+              {fmtV(v)}
+            </label>
+          ))}
+        </span>
+      </div>
+    )
+  }
+  const nums = s as number[]
+  const bounds = `허용 ${h.min ?? '-∞'} ~ ${h.max ?? '∞'}`
+  return (
+    <div className="range-row" title={bounds}>
+      <span title={`${h.label}${h.help ? ` — ${h.help}` : ''}`}>{h.label}</span>
+      {range && !zeroSpecial(h) ? (
+        <span className="range-lohi">
+          <input type="number" aria-label={`${h.label} 최솟값`} value={edit?.low ?? String(defaultRange(h, cur)[0])} step={h.type === 'int' ? 1 : 'any'}
+            onChange={(e) => onEdit({ ...edit, low: e.target.value })} />
+          ~
+          <input type="number" aria-label={`${h.label} 최댓값`} value={edit?.high ?? String(defaultRange(h, cur)[1])} step={h.type === 'int' ? 1 : 'any'}
+            onChange={(e) => onEdit({ ...edit, high: e.target.value })} />
+        </span>
+      ) : (
+        <input type="text" aria-label={`${h.label} 후보`} value={edit?.list ?? nums.join(', ')} onChange={(e) => onEdit({ ...edit, list: e.target.value })} />
+      )}
+      {edit && <button className="link small" title="이 항목을 기본 범위로" onClick={() => onEdit(null)}>↺</button>}
     </div>
   )
 }
