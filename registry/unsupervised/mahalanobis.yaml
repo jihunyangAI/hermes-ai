@@ -1,0 +1,54 @@
+id: mahalanobis
+part: unsupervised
+name: 마할라노비스 거리 (다변량 이상치)
+order: 8
+tasks: [anomaly]
+input_mode: unsupervised
+description: 변수 사이의 상관까지 고려해 '데이터 무리의 중심에서 얼마나 먼지'를 잽니다. 각 값은 정상인데 조합이 이상한 행도 찾습니다. 수치형 피처만 씁니다.
+template: cluster
+hyperparameters:
+  - key: robust
+    label: 로버스트 추정 (MCD)
+    type: bool
+    default: true
+    help: 켜면 이상치에 휘둘리지 않도록 가장 촘촘한 절반의 행으로 중심·공분산을 추정합니다 (최소 공분산 행렬식, MCD). 끄면 모든 행의 평균·공분산을 씁니다 — 이상치가 많으면 이상치가 자기를 가립니다.
+    map: { python: "MinCovDet", r: "robustbase::covMcd" }
+  - key: quantile
+    label: 카이제곱 기준 분위
+    type: float
+    widget: slider
+    default: 0.975
+    min: 0.9
+    max: 0.9999
+    step: 0.0005
+    help: 정상 데이터가 다변량 정규분포라면 거리²은 자유도 = 변수 수인 카이제곱 분포를 따릅니다. 그 분포의 이 분위수보다 먼 행을 이상치로 봅니다 (0.975 = 정상인데도 약 2.5%가 표시됨, 0.999 = 약 0.1%).
+    map: { python: "chi2.ppf", r: "qchisq" }
+references:
+  - { type: paper, title: "On the generalized distance in statistics", authors: "P. C. Mahalanobis", year: 1936 }
+  - { type: paper, title: "A Fast Algorithm for the Minimum Covariance Determinant Estimator", authors: "P. J. Rousseeuw, K. Van Driessen", year: 1999, doi: "10.1080/00401706.1999.10485670" }
+  - { type: doc, title: "scikit-learn Robust covariance estimation", url: "https://scikit-learn.org/stable/modules/covariance.html#robust-covariance" }
+  - { type: doc, title: "robustbase::covMcd (R)", url: "https://cran.r-project.org/package=robustbase" }
+guide:
+  how: 데이터 무리의 중심(평균)과 퍼진 모양(공분산)을 구한 뒤, 각 행이 중심에서 '퍼진 모양을 감안해' 얼마나 먼지를 잽니다. 함께 움직이는 변수(키와 몸무게)가 따로 노는 행은 각 값이 평범해도 거리가 커집니다. 거리²이 카이제곱 분포의 기준 분위보다 크면 이상치입니다.
+  strengths:
+  - 각 열은 정상인데 변수 조합이 어긋난 행을 찾습니다
+  - 단위·척도에 영향을 받지 않습니다 (표준화가 필요 없음)
+  - 기준선이 통계 분포(카이제곱)에서 나와 이상치 비율을 미리 정할 필요가 없습니다
+  good_when:
+  - 서로 상관된 측정값(신체 계측·센서·재무 비율)에서 이상한 조합을 찾을 때
+  - 정상 데이터가 한 덩어리(타원 모양)로 모여 있을 때
+  weaknesses:
+  - issue: 정상 데이터가 여러 무리(운전 모드·고객층)로 나뉘면 무리 사이 빈 곳의 행을 정상으로 봅니다
+    fix: LOF처럼 국소 밀도를 보는 방법과 비교하세요
+  - issue: 변수 수가 행 수에 비해 많거나 서로 거의 같은 변수가 있으면 공분산이 불안정합니다
+    fix: 겹치는 변수를 빼거나 차원축소 후 쓰세요
+  tries:
+  - 로버스트 추정을 끄고 켜서 이상치가 '자기를 가리는' 효과 확인
+  - 같은 피처로 통계적 이상치(IQR)와 비교해 조합 이상만 잡힌 행 살펴보기
+  params:
+    robust:
+      meaning: 중심·공분산을 이상치에 강하게 추정할지
+    quantile:
+      meaning: 이상치로 볼 거리의 기준 (카이제곱 분포의 분위수)
+      up: 아주 먼 행만 표시합니다
+      down: 더 많은 행을 표시합니다

@@ -14,6 +14,7 @@ interface Props {
   onTask: (t: Task) => void
   groupMode: boolean
   tsMode: boolean // 시계열: 값 열 + 시간 열(선택)
+  noSplit?: boolean // 시계열 이상 탐지: 검증 구간 없이 전체를 분해
   exogMode: boolean // 수요예측: 시계열 + 영향 변수(선택)
   seriesMode: boolean // 여러 시계열: 시계열을 나누는 열(0~2개)
   svMode: boolean // 생존분석: 시간 열 + 사건 여부 열 + 그룹(KM)·설명 변수(Cox)
@@ -292,7 +293,7 @@ export function DataPanel(p: Props) {
             </details>
           )}
 
-          {p.tsMode && (
+          {p.tsMode && !p.noSplit && (
             <details className="field split">
               <summary>검증 구간 설정 <span className="muted">— 마지막 {Math.round(p.testSize * 100)}%로 검증</span></summary>
               <label>

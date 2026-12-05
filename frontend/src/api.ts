@@ -198,7 +198,8 @@ export interface ExperimentResult {
     embed?: { x: number[]; y: number[]; group?: (string | null)[]; axes: string[] }
     scree?: { ratio: number[]; cumulative: number[] }
     loadings?: { features: string[]; components: string[]; values: number[][]; numeric?: boolean[] }
-    score_hist?: { counts: number[]; edges: number[]; threshold: number | null }
+    score_hist?: { counts: number[]; edges: number[]; threshold: number | null; signed?: boolean }
+    outlier_columns?: { kind: 'column' | 'main'; features: string[]; high: number[]; low: number[]; bounds?: ([number, number] | null)[] }
     k_scan?: { k: number[]; silhouette: (number | null)[]; inertia?: number[]; bic?: number[] }
     dendrogram?: { icoord: number[][]; dcoord: number[][]; labels: string[]; cut: number }
     kdist?: { rank: number[]; dist: number[]; eps: number; suggest: number }
@@ -255,6 +256,11 @@ export interface ExperimentResult {
     item_bias: { item: string; bias: number; n: number }[]; item_bias_low: { item: string; bias: number; n: number }[]
     user_bias_sd: number; item_bias_sd: number
   }
+  // 시계열 이상 탐지(STL): 실제 값·평소 예상(추세 + 계절)·분해 성분·로버스트 z
+  tsa?: {
+    x: (string | number)[]; y: number[]; expected: number[]; period: number; log: boolean
+    trend: number[]; seasonal: number[]; resid: number[]; z: number[]; threshold: number; anomalies: number[]
+  }
   // 여러 시계열 수요예측: 시계열별 실제·검증 예측·미래 예측(상위 200개, 판매량 순), 백테스트, 수요 유형
   panel?: {
     x: (string | number)[]; x_future: (string | number)[]; n_test: number; period: number; folds: number; keys: string[]; filled: number
@@ -265,7 +271,7 @@ export interface ExperimentResult {
     method?: string
   }
   selection?: { method: string; score_label: string; features: { name: string; score: number; rank: number; selected: boolean }[]; selected: string[] }
-  top_anomalies?: { row: number; score: number; values: Record<string, string | number | boolean | null> }[]
+  top_anomalies?: { row: number; score: number; values: Record<string, string | number | boolean | null>; reason?: { feature: string; dir: 'high' | 'low' } | null }[]
   coef_nonzero?: { nonzero: number; total: number }
   // 심화 진단 (켰을 때만): 순열 중요도, 상위 3개 변수의 부분의존도(+ICE), 데이터 크기별 학습 곡선
   explain?: {
@@ -357,7 +363,7 @@ export interface RRun {
     coefficients: CompareRow[]
     n: { python: (number | null)[]; r: (number | null)[] }
     feature_importance: { feature: string; value: number }[]
-    agreement?: { ari?: number; flag_jaccard?: number; score_spearman?: number | null; n: number } | null
+    agreement?: { ari?: number; flag_jaccard?: number; score_spearman?: number | null; score_rel_diff?: number | null; n: number } | null
     verdict: { level: 'match' | 'close' | 'differ'; points: string[] }
   } | null
   log: string
@@ -633,6 +639,10 @@ export const METRIC_LABEL: Record<string, string> = {
   nmi: '정답 일치 (NMI)',
   n_anomalies: '이상치 수',
   anomaly_rate: '이상치 비율',
+  n_up: '높게 튄 시점',
+  n_down: '낮게 튄 시점',
+  trend_strength: '추세 세기',
+  seasonal_strength: '계절 세기',
   average_precision: '평균 정밀도 (AP)',
   precision: '정밀도',
   recall: '재현율',

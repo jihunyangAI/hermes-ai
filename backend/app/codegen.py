@@ -219,6 +219,9 @@ def _check_select(algo: dict, df: pd.DataFrame, task: str, target: str, features
     return features
 
 
+NUMERIC_ONLY = ("factor_analysis", "stat_outlier", "mahalanobis")
+
+
 def _unsupervised_spec(ds: dict, algo: dict, df: pd.DataFrame, cols: list[str], payload: dict) -> Spec:
     """비지도학습(군집·이상치·차원축소): 타겟 없이 피처만 쓴다. target은 선택 사항인 '정답 비교 열'(학습에는 안 씀)."""
     task = algo["tasks"][0]
@@ -237,14 +240,16 @@ def _unsupervised_spec(ds: dict, algo: dict, df: pd.DataFrame, cols: list[str], 
         warnings.append(f"값이 전부 비어 있는 피처는 뺐습니다: {', '.join(empty)}")
     # 수치형/범주형은 엔진이 pandas 기준으로 한 번 정해 Python·R 코드에 그대로 넣는다 (R의 T/F → 논리형 같은 자동 변환 차이 방지)
     num_features = [f for f in features if pd.api.types.is_numeric_dtype(df[f]) or pd.api.types.is_bool_dtype(df[f])]
-    if algo["id"] == "factor_analysis":  # 요인분석은 상관행렬 기반이라 수치형만, 값이 모두 같은 열은 상관을 못 구해 뺀다
+    if algo["id"] in NUMERIC_ONLY:  # 상관행렬·분포 기반이라 수치형만, 값이 모두 같은 열은 퍼짐을 못 구해 뺀다
         dropped = [f for f in features if f not in num_features]
         const = [f for f in num_features if df[f].astype(float).nunique() <= 1]
         if dropped:
-            warnings.append(f"요인분석은 수치형 피처만 씁니다. 범주형 피처는 뺐습니다: {', '.join(dropped)}")
+            warnings.append(f"{algo['name']}은(는) 수치형 피처만 씁니다. 범주형 피처는 뺐습니다: {', '.join(dropped)}")
         if const:
             warnings.append(f"값이 하나뿐인 피처는 뺐습니다: {', '.join(const)}")
         features = num_features = [f for f in num_features if f not in const]
+        if not features:
+            raise SpecError(f"{algo['name']}에 쓸 수치형 피처가 없습니다 (값이 여러 가지인 숫자 열을 골라 주세요).")
     try:
         seed = int(payload.get("seed", 42))
     except (TypeError, ValueError):
@@ -277,12 +282,30 @@ def _unsupervised_spec(ds: dict, algo: dict, df: pd.DataFrame, cols: list[str], 
         if algo["id"] in ("kmeans", "gmm"):
             raise SpecError(f"서로 다른 행이 {distinct}가지뿐이라 군집 {k}개를 만들 수 없습니다. 군집 수를 {distinct} 이하로 줄이세요.")
         warnings.append(f"서로 다른 행이 {distinct}가지뿐이라 군집 {k}개 중 일부는 같은 값끼리 억지로 나뉩니다.")
-    if distinct < 0.7 * n:
+    if algo["id"] == "mahalanobis" and hp.get("robust", True):
+        heavy = [f for f in features if df[f].astype(float).value_counts(normalize=True, dropna=False).iloc[0] >= 0.5]
+        if heavy:
+            raise SpecError(f"값 하나가 행의 절반 이상인 변수가 있어 로버스트 추정(가장 촘촘한 절반)이 그 값에 갇힙니다: {', '.join(heavy)}. "
+                            "로버스트 추정을 끄거나 그 변수를 빼세요.")
+    if algo["id"] == "stat_outlier" and hp.get("method", "iqr") != "zscore":
+        flat = []
+        for f in features:
+            v = df[f].astype(float)
+            v = v.fillna(v.median())
+            q1, q3 = v.quantile([0.25, 0.75])
+            if (q3 - q1 if hp.get("method", "iqr") == "iqr" else (v - v.median()).abs().median()) == 0:
+                flat.append(f)
+        if flat:
+            warnings.append(f"값 대부분이 같아 {'IQR' if hp.get('method', 'iqr') == 'iqr' else 'MAD'}가 0인 열은 기준을 정할 수 없어 건너뜁니다: {', '.join(flat)}. "
+                            "이런 열은 기준을 zscore로 바꾸면 봅니다.")
+    if distinct < 0.7 * n and algo["id"] not in NUMERIC_ONLY:
         warnings.append(f"같은 값을 가진 행이 많습니다 (서로 다른 행 {distinct:,} / {n:,}). "
                         + ("거리가 0인 이웃이 많아 이상 점수가 같아지면 이상치가 하나도 표시되지 않을 수 있습니다."
                            if task == "anomaly" else "거리 기반 군집은 같은 값 묶음을 그대로 군집으로 볼 수 있습니다."))
     if algo["id"] == "gmm" and not num_features:
         warnings.append("피처가 모두 범주형(0/1)이라 가우시안 분포 가정이 맞지 않습니다. R(mclust)은 공분산을 추정하지 못해 실패할 수 있습니다.")
+    if algo["id"] == "mahalanobis" and len(features) * 2 >= n:
+        raise SpecError(f"변수 {len(features)}개로 공분산을 추정하려면 행이 변수 수의 2배보다 많아야 합니다 (현재 {n}행).")
     if hp.get("n_neighbors") and hp["n_neighbors"] >= n:
         raise SpecError(f"이웃 수({hp['n_neighbors']})가 행 수({n})보다 작아야 합니다.")
     if len(features) > 1 and df[features].select_dtypes(exclude="number").shape[1] == len(features):
@@ -374,7 +397,7 @@ def _timeseries_spec(ds: dict, algo: dict, df: pd.DataFrame, cols: list[str], pa
                                 "그 시점을 채운(빈 값으로 둔) 행을 넣어 주세요 — 빈 값은 직선 보간합니다.")
         if pd.api.types.is_numeric_dtype(times) and times.between(100001, 999912).all() and (times % 100).between(1, 12).all():
             warnings.append(f"시간 열 '{time_col}'이(가) 연월(YYYYMM) 숫자로 보입니다. '2024-01'처럼 날짜 문자로 바꾸면 월별 계절 주기(12)를 자동으로 잡습니다.")
-    n_test = max(1, int(n * test_size + 0.5))
+    n_test = 0 if algo["template"] == "ts_anomaly" else max(1, int(n * test_size + 0.5))  # 이상 탐지는 검증 구간 없이 전체를 분해
     n_train = n - n_test
     hp["n_test"] = n_test
     if hp["season"] == "auto":
@@ -389,6 +412,18 @@ def _timeseries_spec(ds: dict, algo: dict, df: pd.DataFrame, cols: list[str], pa
     if y.dropna().nunique() <= 1:
         raise SpecError(f"'{target}' 열의 값이 모두 같아 예측할 변화가 없습니다.")
     s = hp["period"]
+    if algo["template"] == "ts_anomaly":
+        if s <= 1:
+            raise SpecError("STL 분해에는 계절 주기가 필요합니다. " + (f"시간 열로 정한 주기({period}시점)가 데이터 길이({n}시점)에 비해 길거나 계절성이 없는 간격입니다. "
+                            if time_col else "시간 열을 고르거나 ") + "계절 주기(7·12·24 등)를 직접 정해 주세요. "
+                            "주기가 없는 값 하나의 이상은 통계적 이상치(IQR)로 찾을 수 있습니다.")
+        if n < 2 * s + 1:
+            raise SpecError(f"계절 주기 {s}로 분해하려면 두 주기 이상({2 * s + 1}시점)이 필요합니다 (현재 {n}시점).")
+        sw = hp["seasonal_window"] | 1  # 홀수로
+        tw = math.ceil(1.5 * s / (1 - 1.5 / sw))
+        hp["seasonal_window"], hp["trend_window"] = sw, tw + (tw % 2 == 0)  # 추세 창: Cleveland 등(1990) 권장식, 홀수
+        hp["low_pass"] = s + 1 + (s % 2)  # 저주파 창: 주기보다 큰 가장 작은 홀수 (Python·R에 같은 값을 넣어 같은 분해)
+        return Spec(ds, algo, "forecast", target, [], time_col, hp, 0.0, 42, warnings, 0)
     if n_train < 10:
         raise SpecError(f"학습 구간이 {n_train}시점뿐입니다. 시계열 예측에는 학습 구간 10시점 이상이 필요합니다 (검증 비율을 줄이거나 데이터를 늘리세요).")
     if s > 1 and n_train < 2 * s + 2:
@@ -850,13 +885,16 @@ def _packages(spec: Spec) -> tuple[str, list[str]]:
         return "pandas numpy scipy statsmodels matplotlib", []
     if spec.algo["template"] == "cluster":
         return "pandas numpy scipy scikit-learn", {"dbscan": ["dbscan"], "lof": ["dbscan"], "gmm": ["mclust"],
-                                                   "isolation_forest": ["isotree"]}.get(a, []) + ([] if spec.task == "anomaly" else ["cluster"])
+                                                   "isolation_forest": ["isotree"],
+                                                   "mahalanobis": ["robustbase"] if spec.hyperparams.get("robust", True) else []}.get(a, []) + ([] if spec.task == "anomaly" else ["cluster"])
     if spec.algo["template"] == "reduce":
         return "pandas numpy scipy scikit-learn", ({"tsne": ["Rtsne"], "ica": ["fastICA"]}.get(a, [])) + (["cluster"] if spec.target else [])
     if spec.algo["template"] == "select":
         return "pandas numpy scipy scikit-learn", ["glmnet"] + (["ranger"] if a == "permutation_select" else [])
     if spec.algo["template"] == "timeseries":
         return "pandas numpy scipy statsmodels", []
+    if spec.algo["template"] == "ts_anomaly":
+        return "pandas numpy statsmodels", []
     if spec.algo["template"] == "demand":
         return "pandas numpy scipy statsmodels" + (" lightgbm" if a == "lgbm_demand" else ""), ["lightgbm"] if a == "lgbm_demand" else []
     if spec.algo["template"] == "survival":

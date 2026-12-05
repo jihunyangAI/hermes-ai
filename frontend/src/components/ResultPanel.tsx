@@ -120,10 +120,10 @@ function Summary({ exp, onNotify, onDataset, onSelectFeatures }: { exp: Experime
           </div>
         ))}
         {r.n_train !== undefined && <div className="metric alt"><div className="m-label">{r.forecast || r.panel ? '학습 / 검증 (시점)' : r.recommend ? '학습 / 숨긴 기록' : r.rating ? '학습 / 숨긴 평점' : '학습 / 테스트'}</div><div className="m-value small">{r.n_train} / {r.n_test}</div></div>}
-        {r.n_rows !== undefined && !r.survival && !r.recommend && !r.rating && !r.panel && <div className="metric alt"><div className="m-label">사용한 행 · 열</div><div className="m-value small">{r.n_rows.toLocaleString()} · {r.n_encoded}</div></div>}
+        {r.n_rows !== undefined && !r.survival && !r.recommend && !r.rating && !r.panel && <div className="metric alt"><div className="m-label">{r.tsa ? '시점 · 계절 주기' : '사용한 행 · 열'}</div><div className="m-value small">{r.n_rows.toLocaleString()} · {r.tsa ? r.tsa.period : r.n_encoded}</div></div>}
       </div>
 
-      {isUnsupervised(r.task) && <Unsupervised exp={exp} r={r} onNotify={onNotify} onDataset={onDataset} />}
+      {(isUnsupervised(r.task) || r.tsa) && <Unsupervised exp={exp} r={r} onNotify={onNotify} onDataset={onDataset} />}
 
       {r.selection && <SelectionView r={r} onApply={onSelectFeatures} />}
 
@@ -202,7 +202,7 @@ const zColor = (z: number | null) => {
 
 function Unsupervised({ exp, r, onNotify, onDataset }: { exp: Experiment; r: ExperimentResult; onNotify: (m: string) => void; onDataset: (p: DatasetPayload) => void }) {
   const [busy, setBusy] = useState<'save' | 'load' | null>(null)
-  const anomaly = r.task === 'anomaly'
+  const anomaly = r.task === 'anomaly' || !!r.tsa
   const reduction = r.task === 'reduction'
   const comps = r.reduction?.columns ?? []
   const lo = r.plots.loadings
@@ -301,14 +301,15 @@ function Unsupervised({ exp, r, onNotify, onDataset }: { exp: Experiment; r: Exp
 
       {r.top_anomalies && r.top_anomalies.length > 0 && (
         <div className="top-anom">
-          <h4>이상 점수가 가장 높은 행 <span className="muted">— 실제로 이상한지 직접 확인해 보세요</span></h4>
+          <h4>{r.tsa ? '가장 크게 튄 시점' : '이상 점수가 가장 높은 행'} <span className="muted">— 실제로 이상한지 직접 확인해 보세요</span></h4>
           <div className="tbl-scroll">
             <table className="tbl cmp">
-              <thead><tr><th>행</th><th>이상 점수</th>{Object.keys(r.top_anomalies[0].values).map((k) => <th key={k}>{k}</th>)}</tr></thead>
+              <thead><tr><th>행</th><th>{r.tsa ? '|로버스트 z|' : '이상 점수'}</th>{r.top_anomalies[0].reason && <th>{r.tsa ? '방향' : '가장 벗어난 변수'}</th>}{Object.keys(r.top_anomalies[0].values).map((k) => <th key={k}>{k}</th>)}</tr></thead>
               <tbody>
                 {r.top_anomalies.map((a) => (
                   <tr key={a.row}><td>{a.row}</td><td><b>{fmt(a.score, 3)}</b></td>
-                    {Object.values(a.values).map((v, j) => <td key={j}>{v == null ? '—' : typeof v === 'number' ? fmt(v, 4) : String(v)}</td>)}</tr>
+                    {a.reason && <td>{r.tsa ? '' : `${a.reason.feature} `}{a.reason.dir === 'high' ? '↑ 높음' : '↓ 낮음'}</td>}
+                    {Object.entries(a.values).map(([k, v], j) => <td key={j} className={a.reason?.feature === k ? 'cell-flag' : undefined}>{v == null ? '—' : typeof v === 'number' ? fmt(v, 4) : String(v)}</td>)}</tr>
                 ))}
               </tbody>
             </table>
@@ -322,6 +323,7 @@ function Unsupervised({ exp, r, onNotify, onDataset }: { exp: Experiment; r: Exp
         <button onClick={load} disabled={!!busy}>{busy === 'load' ? '불러오는 중…' : '📥 새 데이터셋으로 불러오기'}</button>
         <span className="muted">{reduction
           ? `원래 데이터에 ${comps.join('·')} 열을 붙인 데이터 — 불러오면 이 열들을 피처로 지도학습을 준비합니다${r.reduction?.method === 'tsne' ? ' (t-SNE 좌표는 새 데이터에 적용할 변환식이 없어 시각화용으로만 권장)' : ''}`
+          : r.tsa ? '원래 데이터에 추세·계절·나머지·평소_예상·로버스트_z·이상(0/1) 열을 붙인 데이터'
           : `원래 데이터에 ${anomaly ? '이상치(0/1)·이상_점수' : '군집 번호'} 열을 붙인 데이터${anomaly ? '' : ' — 불러오면 군집을 타겟으로 의사결정나무를 학습해 군집 규칙을 볼 수 있습니다'}`}</span>
       </div>
     </div>

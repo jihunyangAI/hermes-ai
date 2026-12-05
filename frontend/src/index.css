@@ -430,6 +430,7 @@ input[type='range'], input[type='checkbox'], input[type='radio'] { accent-color:
 .viz-grid .tbl tbody tr:hover td { background: var(--signal-soft); }
 .tbl-scroll { overflow-x: auto; max-height: 320px; }
 .tbl-scroll .tbl { white-space: nowrap; }
+.tbl td.cell-flag { background: var(--bad-soft); color: var(--bad); font-weight: 600; }
 .versions { margin-top: 4px; }
 
 .code-wrap { display: flex; flex-direction: column; min-height: 0; flex: 1; }

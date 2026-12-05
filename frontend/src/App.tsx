@@ -227,7 +227,7 @@ export default function App() {
     setTarget(t)
     setReference(unsup ? ex?.target ?? '' : '')
     setTask(ex && (ex.task === 'classification' || ex.task === 'regression') ? ex.task : col?.task ?? 'classification')
-    const derived = ['군집', '군집_확률', '이상치', '이상_점수'] // 실험 결과로 붙은 열은 기본 피처에서 뺌
+    const derived = ['군집', '군집_확률', '이상치', '이상_점수', '추세', '계절', '나머지', '평소_예상', '로버스트_z', '이상'] // 실험 결과로 붙은 열은 기본 피처에서 뺌
     setFeatures(ex?.features ?? columns.filter((c) => c.name !== t && !c.id_like && c.name !== ex?.group
       && !(p.from_experiment && derived.includes(c.name))).map((c) => c.name))
     setGroup(ex?.group ?? null)
@@ -589,7 +589,7 @@ export default function App() {
         <DataPanel
           examples={examples} payload={payload} loading={loading} onUpload={upload} onExample={loadExample}
           target={target} onTarget={changeTarget} task={task} onTask={setTask}
-          groupMode={groupMode} tsMode={tsMode} exogMode={exogMode} seriesMode={seriesMode} svMode={svMode} recMode={recMode} ratingMode={ratingMode} kmMode={algo?.id === 'kaplan_meier'} group={group} onGroup={(g) => setGroup(g || null)}
+          groupMode={groupMode} tsMode={tsMode} noSplit={algo?.template === 'ts_anomaly'} exogMode={exogMode} seriesMode={seriesMode} svMode={svMode} recMode={recMode} ratingMode={ratingMode} kmMode={algo?.id === 'kaplan_meier'} group={group} onGroup={(g) => setGroup(g || null)}
           unsupTask={unsupervised ? effectiveTask : null} reference={reference}
           onReference={(r) => { setReference(r); if (r) setFeatures((fs) => fs.filter((f) => f !== r)) }}
           features={features} onFeatures={setFeatures}

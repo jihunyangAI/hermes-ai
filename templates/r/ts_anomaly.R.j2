@@ -1,0 +1,63 @@
+{% include "r/_header.j2" %}
+PERIOD <- {{ hp.period }}  # 계절 주기 (한 주기 = {{ hp.period }}시점)
+SEASONAL_WINDOW <- {{ hp.seasonal_window }}  # 계절 평활 창 (홀수)
+TREND_WINDOW <- {{ hp.trend_window }}  # 추세 평활 창 (Cleveland 등 1990 권장식)
+LOW_PASS <- {{ hp.low_pass }}  # 저주파 창 (주기보다 큰 가장 작은 홀수 -- Python statsmodels와 같은 값)
+ROBUST <- {{ hp.robust|r }}  # 로버스트 분해
+THRESHOLD <- {{ hp.threshold }}  # |로버스트 z| 기준
+LOG <- {{ hp.log|r }}  # 로그 변환
+
+{% include "r/_load.j2" %}
+TIME <- {{ group|r if group else "NULL" }}  # 시간 열 (없으면 행 순서)
+
+# 2. 시계열 준비: 앞뒤의 빈 값은 자르고, 중간의 빈 값은 앞뒤 값을 직선으로 이어 채움
+y <- as.numeric(df[[TARGET]])
+ok <- which(!is.na(y))
+y <- y[min(ok):max(ok)]
+filled <- is.na(y)
+if (any(filled)) {
+  cat("중간의 빈 값", sum(filled), "개를 직선 보간으로 채웠습니다 (이 시점은 이상으로 표시하지 않음)\n")
+  y <- approx(seq_along(y), y, xout = seq_along(y))$y
+}
+z <- if (LOG) log(y) else y
+n <- length(z)
+cat("시계열", n, "시점, 계절 주기", PERIOD, "\n")
+
+# 3. STL 분해: 시계열 = 추세 + 계절 + 나머지 (Python statsmodels와 같은 창·차수·반복 설정)
+cat("[진행 30%] STL 분해\n"); flush.console()
+fit <- stl(ts(z, frequency = PERIOD), s.window = SEASONAL_WINDOW, t.window = TREND_WINDOW, l.window = LOW_PASS,
+           s.degree = 1, t.degree = 1, l.degree = 1, s.jump = 1, t.jump = 1, l.jump = 1,
+           robust = ROBUST, inner = if (ROBUST) 1 else 2, outer = if (ROBUST) 15 else 0)
+seasonal <- as.numeric(fit$time.series[, "seasonal"])
+trend <- as.numeric(fit$time.series[, "trend"])
+resid <- z - seasonal - trend
+
+# 4. 이상 판정: 나머지를 중앙값·MAD로 표준화한 로버스트 z
+cat("[진행 60%] 이상 판정\n"); flush.console()
+spread <- mad(resid)  # 중앙절대편차 × 1.4826
+if (spread == 0) {
+  spread <- sqrt(mean((resid - mean(resid))^2)); if (spread == 0) spread <- 1
+  cat("나머지의 MAD가 0이라 표준편차로 표준화합니다.\n")
+}
+zscore <- (resid - median(resid)) / spread
+score <- abs(zscore)
+flag <- score > THRESHOLD & !filled
+expected <- if (LOG) exp(trend + seasonal) else trend + seasonal  # '평소라면' 값 (원래 단위)
+v <- function(a) mean((a - mean(a))^2)
+result_metrics <- list(
+  n_anomalies = sum(flag), anomaly_rate = mean(flag),
+  n_up = sum(flag & zscore > 0), n_down = sum(flag & zscore < 0),
+  trend_strength = if (v(trend + resid) > 0) max(0, 1 - v(resid) / v(trend + resid)) else 0,
+  seasonal_strength = if (v(seasonal + resid) > 0) max(0, 1 - v(resid) / v(seasonal + resid)) else 0
+)
+print(unlist(result_metrics))
+
+# 5. 결과 저장: 원래 데이터에 추세·계절·나머지·이상 표시 열을 붙인 CSV
+out <- df[min(ok):max(ok), , drop = FALSE]
+out[["추세"]] <- round(trend, 6); out[["계절"]] <- round(seasonal, 6); out[["나머지"]] <- round(resid, 6)
+out[["평소_예상"]] <- round(expected, 6); out[["로버스트_z"]] <- round(zscore, 4); out[["이상"]] <- as.integer(flag)
+write.csv(out, "hermes_ts_anomaly_result_R.csv", row.names = FALSE, fileEncoding = "UTF-8")
+cat("결과를 hermes_ts_anomaly_result_R.csv 로 저장했습니다.\n")
+plot(seq_len(n), y, type = "l", col = "grey40", xlab = if (is.null(TIME)) "시점" else TIME, ylab = TARGET, main = "{{ algo.name }}")
+lines(seq_len(n), expected, col = "steelblue")
+points(which(flag), y[flag], col = "red", pch = 19)

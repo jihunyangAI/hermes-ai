@@ -13,7 +13,7 @@ LABEL = {"precision_at_k": "정밀도@K", "recall_at_k": "재현율@K", "ndcg_at
          "U": "U 통계량", "rank_biserial": "순위이연 상관", "n_clusters": "군집 수", "silhouette": "실루엣",
          "calinski_harabasz": "Calinski-Harabasz", "davies_bouldin": "Davies-Bouldin", "inertia": "군집 내 제곱합",
          "bic": "BIC", "noise_ratio": "잡음 비율", "ari": "정답 일치 (ARI)", "nmi": "정답 일치 (NMI)",
-         "n_anomalies": "이상치 수", "anomaly_rate": "이상치 비율", "average_precision": "평균 정밀도 (AP)",
+         "n_anomalies": "이상치 수", "anomaly_rate": "이상치 비율", "n_up": "높게 튄 시점", "n_down": "낮게 튄 시점", "trend_strength": "추세 세기", "seasonal_strength": "계절 세기", "average_precision": "평균 정밀도 (AP)",
          "precision": "정밀도", "recall": "재현율", "explained_variance": "설명 분산 비율", "pc1_variance": "PC1 설명 분산",
          "components_for_80": "누적 80% 주성분 수", "kmo": "KMO (적합성)", "bartlett_p": "Bartlett 구형성 p", "rmsr": "잔차 상관 RMSR",
          "fit_p_value": "요인 수 적합도 p", "kl_divergence": "KL 발산", "trustworthiness": "이웃 보존도",
@@ -82,8 +82,11 @@ def agreement(labels: dict | None) -> dict | None:
         pf, rf = labels["py_flag"], labels["r_flag"]
         both, either = sum(a and b for a, b in zip(pf, rf)), sum(a or b for a, b in zip(pf, rf))
         rho = spearmanr(labels["py_score"], labels["r_score"]).statistic
+        ps, rs = labels["py_score"], labels["r_score"]
+        top = max((abs(v) for v in ps), default=0.0) or 1.0
+        gap = max((abs(a - b) for a, b in zip(ps, rs)), default=0.0) / top  # 점수 최대 차이 (가장 큰 점수 대비)
         return {"flag_jaccard": both / either if either else 1.0, "score_spearman": float(rho) if math.isfinite(rho) else None,
-                "n": len(pf)}
+                "score_rel_diff": gap if math.isfinite(gap) else None, "n": len(pf)}
     from sklearn.metrics import adjusted_rand_score
 
     return {"ari": float(adjusted_rand_score(labels["py"], labels["r"])), "n": len(labels["py"])}
@@ -225,6 +228,10 @@ def _verdict(algo: dict, metrics: list[dict], coefs: list[dict], same_split: boo
         fd = agr.get("forecast_rel_diff")
         exact = exact and fd is not None and fd < 1e-6
         near = (near or (fd is not None and fd < 1e-3)) and fd is not None and fd < 0.02 and agr["same_order"]
+    if agr and "flag_jaccard" in agr:
+        # 지표(이상치 수·AUC)가 같아도 점수가 다르면 완전 일치가 아님
+        sd = agr.get("score_rel_diff")
+        exact = exact and agr["flag_jaccard"] == 1 and sd is not None and sd < 1e-6
     if algo["id"] in ("pca", "factor_analysis", "ica", "nmf") and cc is not None and cc < 0.9999:
         exact = False  # 지표가 같아도 축 방향이 다르면(분산이 0에 가까운 축 등) 완전 일치로 보지 않는다
         near = near and cc >= 0.99
@@ -262,15 +269,16 @@ def _verdict(algo: dict, metrics: list[dict], coefs: list[dict], same_split: boo
     elif algo["template"] == "survival":
         points.append("생존분석은 데이터를 나누지 않고 **두 언어 모두 같은 전체 행**(빈 값이 있는 행 제외)으로 실행했습니다. "
                       "같은 데이터면 결과가 같아야 정상입니다.")
-    elif algo["template"] in ("timeseries", "demand"):
+    elif algo["template"] in ("timeseries", "demand") and algo["template"] != "ts_anomaly":
         points.append("두 언어 모두 **같은 학습/검증 구간**(마지막 시점들을 검증으로)으로 맞추고, 전체 데이터로 다시 학습해 미래를 예측했습니다.")
         if agr and agr.get("forecast_rel_diff") is not None:
             fd = agr["forecast_rel_diff"]
             points.append(f"예측값의 최대 상대 차이 **{fd:.2e}**"
                           + (" — 두 언어의 예측이 사실상 같습니다." if fd < 1e-3 else " — 예측이 조금 다릅니다." if fd < 0.02 else " — 예측이 꽤 다릅니다.")
                           + ("" if agr["same_order"] else " 자동 탐색이 고른 차수가 서로 다릅니다 (AIC가 비슷한 후보가 여럿)."))
-    elif algo["input_mode"] == "unsupervised":
-        points.append("비지도학습은 데이터를 나누지 않고 **두 언어 모두 같은 전체 행**으로 실행했습니다.")
+    elif algo["input_mode"] == "unsupervised" or algo["template"] == "ts_anomaly":
+        points.append("시계열 이상 탐지는 검증 구간 없이 **두 언어 모두 같은 전체 시점**을 분해했습니다." if algo["template"] == "ts_anomaly"
+                      else "비지도학습은 데이터를 나누지 않고 **두 언어 모두 같은 전체 행**으로 실행했습니다.")
         if agr and "neighbor_overlap" in agr:
             cc, ov = agr.get("component_corr"), agr["neighbor_overlap"]
             if algo["id"] != "tsne" and cc is not None:
@@ -315,6 +323,13 @@ def _verdict(algo: dict, metrics: list[dict], coefs: list[dict], same_split: boo
                 "dbscan": "DBSCAN은 두 구현이 같은 정의(최소 이웃 수에 자기 자신 포함)를 쓰므로 보통 같습니다. "
                           "경계 행이 두 군집 모두에 닿으면 어느 군집에 붙을지만 다를 수 있습니다.",
                 "gmm": "가우시안 혼합은 초기값(Python: K-평균, R mclust: 계층적 군집)과 공분산 안정화 방식이 달라 확률·BIC가 조금 다를 수 있습니다.",
+                "stl_anomaly": "STL 이상 탐지는 두 언어가 같은 국소 회귀 분해(원 논문의 Fortran 구현을 옮긴 것)에 같은 창·차수·반복 횟수를 넣어, 로버스트 분해를 끄면 늘 같습니다. "
+                               "로버스트 분해는 시점 수가 홀수면 같고, 짝수면 반복 중 가중치 계산이 조금 달라져(중앙값을 고르는 부분) 몇 번째 반복부터 추세·계절이 조금 달라질 수 있습니다. "
+                               "이상으로 표시한 시점이 같은지(자카드)로 보세요.",
+                "stat_outlier": "통계적 이상치는 두 언어가 같은 정의(선형 보간 사분위 = R quantile type 7, 표본 표준편차, MAD × 1.4826)를 써서 점수까지 같아야 정상입니다.",
+                "mahalanobis": "마할라노비스 거리는 일반 추정이면 평균·공분산이 같아 점수까지 같습니다. 로버스트(MCD)는 '가장 촘촘한 절반의 행'을 무작위 출발점에서 찾아가는 근사라, "
+                               "촘촘함이 거의 같은 묶음이 여럿이면(정상 데이터가 고른 타원 모양일 때 흔함) 두 구현(Python FastMCD, R robustbase)이 몇 행 다른 묶음을 골라 점수가 조금 다릅니다. "
+                               "이상치 표시는 대개 같고, 변수가 많을수록(대략 10개 이상) 차이가 커집니다. 일반 추정으로 바꾸면 늘 같습니다.",
                 "isolation_forest": "아이솔레이션 포레스트는 무작위 분할이라 언어마다 다른 트리가 만들어집니다. "
                                     "같은 행을 이상으로 보는지(자카드)와 점수 순위 상관으로 비교하세요.",
                 "pca": "PCA는 난수 없이 같은 고유분해를 하므로 보통 소수 여러 자리까지 같습니다. 고윳값이 거의 같은 주성분끼리는 방향이 섞일 수 있습니다.",

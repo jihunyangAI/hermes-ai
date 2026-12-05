@@ -172,6 +172,10 @@ def _result_summary(result: dict | None) -> dict | None:
     if ref:  # 정답 비교 열: 열 이름과 개수만 (범주 값 자체는 보내지 않음)
         keep["reference"] = {"column": ref.get("column"), "n_positive": ref.get("n_positive"),
                              "crosstab_counts": ref.get("counts")}
+    oc = (result.get("plots") or {}).get("outlier_columns")
+    if oc:  # 통계적 이상치: 열 이름별로 기준을 벗어난 값의 수만 (값·행은 보내지 않음, 5개 미만은 0으로)
+        keep["outlier_columns"] = {"kind": oc.get("kind"), "by_feature": {f: {"high": h if h >= 5 else 0, "low": lo if lo >= 5 else 0}
+                                                                         for f, h, lo in zip(oc["features"], oc["high"], oc["low"])}}
     prof = result.get("profile")
     if prof:
         # 군집·이상치별 변수 평균의 z값과 최빈 범주의 비율 (집계치만). 5행 미만 묶음은 한 행을 되살릴 수 있어 빼고,

@@ -1,0 +1,124 @@
+{% include "python/_header.j2" %}
+import json
+import os
+import sys
+import warnings
+
+import numpy as np
+import pandas as pd
+import statsmodels
+from statsmodels.tsa.seasonal import STL
+
+warnings.filterwarnings("ignore", module="statsmodels")
+PERIOD = {{ hp.period }}  # 계절 주기 (한 주기 = {{ hp.period }}시점)
+SEASONAL_WINDOW = {{ hp.seasonal_window }}  # 계절 평활 창 (홀수, 같은 계절 위치끼리 몇 주기에 걸쳐 평균 낼지)
+TREND_WINDOW = {{ hp.trend_window }}  # 추세 평활 창 (Cleveland 등 1990 권장식: 1.5 × 주기 / (1 − 1.5 / 계절 창) 이상인 홀수)
+LOW_PASS = {{ hp.low_pass }}  # 저주파 창 (주기보다 큰 가장 작은 홀수)
+ROBUST = {{ hp.robust|py }}  # 로버스트 분해 (튀는 시점의 가중치를 낮춰 가며 반복)
+THRESHOLD = {{ hp.threshold }}  # |로버스트 z| 기준
+LOG = {{ hp.log|py }}  # 로그 변환
+
+{% include "python/_load.j2" %}
+TIME = {{ group|py }}  # 시간 열 (없으면 행 순서)
+
+# 2. 시계열 준비: 앞뒤의 빈 값은 자르고, 중간의 빈 값은 앞뒤 값을 직선으로 이어 채움
+y = df[TARGET].astype(float).to_numpy()
+ok = np.flatnonzero(~np.isnan(y))
+ROW0 = int(ok[0])  # 원래 데이터에서 첫 시점의 행 번호 (0부터)
+y = y[ok[0]:ok[-1] + 1]
+times = df[TIME].iloc[ok[0]:ok[-1] + 1].reset_index(drop=True) if TIME else None
+filled = np.isnan(y)
+if filled.any():
+    print(f"중간의 빈 값 {int(filled.sum())}개를 직선 보간으로 채웠습니다 (이 시점은 이상으로 표시하지 않음)")
+    y = pd.Series(y).interpolate(method="linear").to_numpy()
+z = np.log(y) if LOG else y
+n = len(z)
+print(f"시계열 {n:,}시점, 계절 주기 {PERIOD}")
+
+# 3. STL 분해: 시계열 = 추세 + 계절 + 나머지 (국소 회귀를 반복, R stl()과 같은 창·차수·반복 설정)
+print("[진행 30%] STL 분해", flush=True)
+stl = STL(z, period=PERIOD, seasonal=SEASONAL_WINDOW, trend=TREND_WINDOW, low_pass=LOW_PASS,
+          seasonal_deg=1, trend_deg=1, low_pass_deg=1, seasonal_jump=1, trend_jump=1, low_pass_jump=1,
+          robust=ROBUST).fit(inner_iter=1 if ROBUST else 2, outer_iter=15 if ROBUST else 0)
+trend, seasonal, resid = np.asarray(stl.trend), np.asarray(stl.seasonal), np.asarray(stl.resid)
+
+# 4. 이상 판정: 나머지를 중앙값·MAD로 표준화한 로버스트 z (이상값이 기준을 끌어당기지 않음)
+print("[진행 60%] 이상 판정", flush=True)
+center = np.median(resid)
+spread = 1.4826 * np.median(np.abs(resid - center))  # MAD × 1.4826 = 정규분포일 때 표준편차와 같은 크기
+if spread == 0:
+    spread = resid.std() or 1.0
+    print("나머지의 MAD가 0이라 표준편차로 표준화합니다.")
+zscore = (resid - center) / spread
+score = np.abs(zscore)
+flag = (score > THRESHOLD) & ~filled
+expected = np.exp(trend + seasonal) if LOG else trend + seasonal  # '평소라면' 값 = 추세 + 계절 (원래 단위)
+var = lambda v: float(np.var(v))  # noqa: E731
+result_metrics = {
+    "n_anomalies": int(flag.sum()), "anomaly_rate": float(flag.mean()),
+    "n_up": int((flag & (zscore > 0)).sum()), "n_down": int((flag & (zscore < 0)).sum()),
+    # 추세·계절의 세기 (0~1, Wang·Smith·Hyndman 2006): 나머지에 비해 그 성분이 얼마나 뚜렷한지
+    "trend_strength": max(0.0, 1 - var(resid) / var(trend + resid)) if var(trend + resid) > 0 else 0.0,
+    "seasonal_strength": max(0.0, 1 - var(resid) / var(seasonal + resid)) if var(seasonal + resid) > 0 else 0.0,
+}
+print(f"이상 {flag.sum()}시점 ({flag.mean():.1%}) — 높게 튐 {result_metrics['n_up']}, 낮게 튐 {result_metrics['n_down']} "
+      f"· 추세 세기 {result_metrics['trend_strength']:.3f}, 계절 세기 {result_metrics['seasonal_strength']:.3f}")
+
+
+# 5. 시간 축과 결과 정리
+def time_axis():
+    if times is None:
+        return list(range(1, n + 1))
+    if pd.api.types.is_numeric_dtype(times):
+        t = times.astype(float).to_numpy()
+        return [int(v) for v in t] if all(float(v).is_integer() for v in t) else [float(v) for v in t]
+    dt = pd.to_datetime(times.astype(str), errors="coerce", format="mixed")
+    if dt.isna().any():
+        return list(range(1, n + 1))
+    monthly = (dt.dt.day == 1).all() and dt.diff().median() >= pd.Timedelta(days=28)
+    fmt = "%Y-%m-%d %H:%M" if (dt.dt.hour + dt.dt.minute).any() else "%Y-%m" if monthly else "%Y-%m-%d"
+    return list(dt.dt.strftime(fmt))
+
+
+x = time_axis()
+idx = np.flatnonzero(flag)
+result = {
+    "task": "forecast",
+    "metrics": result_metrics,
+    "n_rows": n,
+    "plots": {},
+    "tsa": {
+        "x": x, "y": [float(v) for v in y], "expected": expected.round(6).tolist(), "period": PERIOD, "log": LOG,
+        "trend": trend.round(6).tolist(), "seasonal": seasonal.round(6).tolist(), "resid": resid.round(6).tolist(),
+        "z": zscore.round(4).tolist(), "threshold": THRESHOLD, "anomalies": idx.tolist(),
+    },
+    # 가장 크게 튄 시점 (앱 화면에만 표시, 행 번호는 CSV의 데이터 행 1부터)
+    "top_anomalies": [{"row": ROW0 + int(i) + 1, "score": float(score[i]),
+                       "values": {(TIME or "시점"): x[i], TARGET: float(y[i]), "평소 예상": round(float(expected[i]), 4),
+                                  "차이": round(float(y[i] - expected[i]), 4)},
+                       "reason": {"feature": TARGET, "dir": "high" if zscore[i] > 0 else "low"}}
+                      for i in np.argsort(-score)[:15] if not filled[i]],
+    "versions": {"python": sys.version.split()[0], "statsmodels": statsmodels.__version__, "pandas": pd.__version__},
+}
+counts, edges = np.histogram(zscore, bins=50)
+result["plots"]["score_hist"] = {"counts": counts.tolist(), "edges": edges.round(5).tolist(), "threshold": THRESHOLD, "signed": True}
+
+# 6. 결과 저장: 원래 데이터에 추세·계절·나머지·이상 표시 열을 붙인 CSV
+out = df.iloc[ok[0]:ok[-1] + 1].copy()
+out["추세"], out["계절"], out["나머지"] = trend.round(6), seasonal.round(6), resid.round(6)
+out["평소_예상"] = expected.round(6)
+out["로버스트_z"] = zscore.round(4)
+out["이상"] = flag.astype(int)
+print("[진행 95%] 결과 정리", flush=True)
+
+# 헤르메스 결과 저장 -- 헤르메스 앱에서 실행할 때만 동작합니다 (직접 실행 시 무시됨)
+if os.environ.get("HERMES_RESULT"):
+    out_dir = os.path.dirname(os.environ["HERMES_RESULT"])
+    out.to_csv(os.path.join(out_dir, "output.csv"), index=False, encoding="utf-8-sig")
+    with open(os.path.join(out_dir, "labels.txt"), "w") as f:  # [R로 실행해 비교]에서 시점별 결과를 맞춰 보는 데 씀
+        f.write("\n".join(f"{int(a)} {s:.10g}" for a, s in zip(flag, score)) + "\n")
+    with open(os.environ["HERMES_RESULT"], "w", encoding="utf-8") as f:
+        json.dump(result, f, ensure_ascii=False, default=float)
+else:
+    out.to_csv("hermes_ts_anomaly_result.csv", index=False, encoding="utf-8-sig")
+    print("결과를 hermes_ts_anomaly_result.csv 로 저장했습니다.")

@@ -329,9 +329,30 @@ def _cluster_points(algo_id: str, r: dict, hp: dict):
 def _anomaly_points(algo_id: str, r: dict, hp: dict):
     m, prof = r["metrics"], r.get("profile") or {}
     points, issues, tries = [], [], []
-    points.append(f"{m['n_anomalies']:,}행({_pct(m['anomaly_rate'])})을 이상치로 표시했습니다 — 이상치 비율(contamination) {hp.get('contamination')} 설정에 따라 "
-                  "점수가 높은 순서로 잘랐습니다.")
-    if m["n_anomalies"] == 0:
+    oc = (r.get("plots") or {}).get("outlier_columns")
+    if algo_id == "stat_outlier":
+        rule = (f"사분위 울타리(Q1 − {hp.get('iqr_k')}·IQR ~ Q3 + {hp.get('iqr_k')}·IQR)" if hp.get("method", "iqr") == "iqr"
+                else f"{'평균' if hp.get('method') == 'zscore' else '중앙값'} ± {hp.get('z_threshold')} × {'표준편차' if hp.get('method') == 'zscore' else '로버스트 표준편차(MAD)'}")
+        points.append(f"{m['n_anomalies']:,}행({_pct(m['anomaly_rate'])})이 어느 한 열이라도 {rule}를 벗어나 이상치로 표시됐습니다.")
+    elif algo_id == "mahalanobis":
+        points.append(f"{m['n_anomalies']:,}행({_pct(m['anomaly_rate'])})의 마할라노비스 거리²이 카이제곱 분포의 {hp.get('quantile')} 분위를 넘어 이상치로 표시됐습니다 — "
+                      + ("중심·공분산은 가장 촘촘한 절반의 행으로 로버스트하게(MCD) 추정했습니다." if hp.get("robust", True)
+                         else "중심·공분산은 모든 행으로 추정했습니다 (이상치가 많으면 이상치가 자기를 가릴 수 있음)."))
+        q = hp.get("quantile") or 0.975
+        if m["anomaly_rate"] > 3 * (1 - q) + 0.01:
+            points.append(f"정상 데이터가 정규분포라면 약 {_pct(1 - q)}만 표시돼야 하는데 그보다 많습니다 → 실제 이상이 많거나, 분포가 꼬리가 두껍거나 여러 무리로 나뉘어 있습니다.")
+    else:
+        points.append(f"{m['n_anomalies']:,}행({_pct(m['anomaly_rate'])})을 이상치로 표시했습니다 — 이상치 비율(contamination) {hp.get('contamination')} 설정에 따라 "
+                      "점수가 높은 순서로 잘랐습니다.")
+    if oc and m["n_anomalies"]:
+        tot = sorted(((h + lo, f, h, lo) for f, h, lo in zip(oc["features"], oc["high"], oc["low"]) if h + lo), reverse=True)[:3]
+        if tot:
+            what = "기준을 벗어난 값이 많은 열" if oc.get("kind") == "column" else "이상치마다 거리에 가장 크게 기여한 변수"
+            points.append(f"{what}: " + ", ".join(f"`{f}`({h}개 높음·{lo}개 낮음)" for _, f, h, lo in tot) + ".")
+    if m["n_anomalies"] == 0 and oc is not None:
+        issues.append({"issue": "기준을 넘는 행이 없습니다 → 데이터에 뚜렷한 이상이 없거나 기준이 너무 엄격합니다.",
+                       "fix": "기준값(k·z·분위)을 낮춰 보세요"})
+    elif m["n_anomalies"] == 0:
         issues.append({"issue": "이상치가 하나도 표시되지 않았습니다 → 상위 점수가 모두 같아(같은 값을 가진 행이 많음) 기준선을 넘는 행이 없습니다.",
                        "fix": "연속형 피처를 더 넣거나, LOF라면 이웃 수를 늘리세요. 아이솔레이션 포레스트와 비교해 보세요"})
     if prof.get("groups"):
@@ -343,16 +364,50 @@ def _anomaly_points(algo_id: str, r: dict, hp: dict):
                       f"ROC-AUC {auc:.3f} ({_level(auc, (0.9, 0.8, 0.7))}) — 이상 점수가 실제 이상을 위로 올리는 능력입니다.")
         points.append(f"표시한 이상치 중 실제 이상 비율(정밀도) {_pct(m['precision'])}, 실제 이상 중 잡아낸 비율(재현율) {_pct(m['recall'])}.")
         true_rate = (ref.get("n_positive") or 0) / max(r.get("n_rows") or 1, 1)
+        knob = "기준값(k·z·분위)" if oc is not None else "이상치 비율(contamination)"
         if true_rate and abs(m["anomaly_rate"] - true_rate) / true_rate > 0.5:
-            tries.append(f"이상치 비율을 실제 이상 비율({true_rate:.3g})에 가깝게 바꿔 다시 실행")
+            tries.append(f"표시 비율이 실제 이상 비율({true_rate:.3g})에 가깝도록 {knob}을 바꿔 다시 실행")
         if m["recall"] < 0.5 and auc >= 0.8:
-            issues.append({"issue": "점수 순위는 좋은데(AUC 높음) 재현율이 낮습니다 → 이상치 비율이 너무 작아 실제 이상을 많이 놓쳤습니다.",
-                           "fix": "이상치 비율(contamination)을 높이세요"})
+            issues.append({"issue": "점수 순위는 좋은데(AUC 높음) 재현율이 낮습니다 → 기준이 너무 엄격해 실제 이상을 많이 놓쳤습니다.",
+                           "fix": f"{knob}을 {'낮추세요' if oc is not None else '높이세요'}"})
         elif auc < 0.7:
             issues.append({"issue": f"AUC {auc:.3f}로 실제 이상을 잘 가려내지 못합니다 → 이상이 지금 피처로는 드러나지 않거나 방법이 맞지 않습니다.",
                            "fix": "이상과 관련 있을 피처를 추가하거나 다른 탐지 방법과 비교하세요"})
     tries.append("이상 점수 상위 행을 직접 살펴보고 실제로 이상한지 확인하기 (결과 요약의 표)")
-    tries.append(f"같은 비율로 {'LOF' if algo_id == 'isolation_forest' else '아이솔레이션 포레스트'}와 비교")
+    if algo_id == "stat_outlier":
+        tries.append("같은 피처로 마할라노비스 거리와 비교 — 각 값은 정상인데 조합이 이상한 행을 찾습니다")
+    elif algo_id == "mahalanobis":
+        tries.append("같은 피처로 통계적 이상치(IQR)와 비교 — 조합 때문에만 잡힌 행이 무엇인지 봅니다")
+        tries.append(f"로버스트 추정을 {'끄고' if hp.get('robust', True) else '켜고'} 다시 실행해 이상치가 자기를 가리는 효과 확인")
+    else:
+        tries.append(f"같은 비율로 {'LOF' if algo_id == 'isolation_forest' else '아이솔레이션 포레스트'}와 비교")
+    return points, issues, tries
+
+
+def _tsa_points(r: dict, hp: dict):
+    m, t = r["metrics"], r["tsa"]
+    points, issues, tries = [], [], []
+    n, k = r.get("n_rows") or 0, int(m["n_anomalies"])
+    points.append(f"STL로 시계열을 추세 + 계절(주기 {t.get('period')}) + 나머지로 나누고, 나머지의 로버스트 z가 ±{hp.get('threshold')}를 넘는 {k:,}시점을 이상으로 표시했습니다"
+                  + (" (로버스트 분해: 튀는 시점이 추세·계절을 끌고 가지 않게 가중치를 낮춰 반복)." if hp.get("robust", True) else "."))
+    if k:
+        points.append(f"높게 튄 시점 {int(m['n_up'])}개, 낮게 튄 시점 {int(m['n_down'])}개 — 결과 요약의 표에서 각 시점의 실제 값과 '평소라면' 값(추세 + 계절)의 차이를 보세요.")
+    ss, ts = m["seasonal_strength"], m["trend_strength"]
+    points.append(f"계절 세기 {ss:.2f}, 추세 세기 {ts:.2f} (0~1, 나머지에 비해 그 성분이 얼마나 뚜렷한지).")
+    if ss < 0.3:
+        issues.append({"issue": f"계절 세기가 {ss:.2f}로 약합니다 → 고른 주기({t.get('period')})의 반복 패턴이 데이터에 거의 없어, 분해가 이상 탐지에 큰 도움이 되지 않습니다.",
+                       "fix": "계절 주기를 다른 값으로 바꾸거나, 통계적 이상치(IQR)를 쓰세요"})
+    rate = m["anomaly_rate"]
+    if rate > 0.05:
+        issues.append({"issue": f"이상 비율이 {_pct(rate)}로 높습니다 → 나머지의 꼬리가 두껍거나, 값이 커질수록 계절 변동 폭이 커지는(곱셈형) 시계열이라 큰 값 구간의 나머지가 큽니다.",
+                       "fix": "로그 변환을 켜거나 이상 기준을 높이세요" if not hp.get("log") else "이상 기준을 높이세요"})
+    elif k == 0:
+        issues.append({"issue": "기준을 넘는 시점이 없습니다 → 뚜렷하게 튄 시점이 없거나 기준이 너무 엄격합니다.", "fix": "이상 기준을 3 정도로 낮춰 보세요"})
+    if not hp.get("log"):
+        tries.append("로그 변환을 켜고 다시 실행 — 값이 커질수록 변동도 커지는 시계열에서는 비율로 튄 시점을 더 공정하게 찾습니다")
+    tries.append("이상 기준을 3과 5로 바꿔 표시되는 시점 비교")
+    if hp.get("robust", True):
+        tries.append("로버스트 분해를 끄고 다시 실행해, 이상값이 추세·계절 모양을 끌고 가는 효과 확인")
     return points, issues, tries
 
 
@@ -939,6 +994,13 @@ def _headline(spec, r: dict, issues: list) -> tuple[str, list[dict]]:
                              ("rank_biserial", "순위이연 상관", (0.5, 0.3))):
             if k in m:
                 badge(lab, f"{m[k]:.3f}", tone(abs(m[k]), cuts))
+    elif task == "forecast" and r.get("tsa"):
+        k = int(m["n_anomalies"])
+        head = (f"{name}로 `{spec.target}`의 {r.get('n_rows', 0):,}시점 중 {k:,}시점({_pct(m['anomaly_rate'])})이 평소 패턴(추세 + 계절)에서 크게 벗어났습니다"
+                + (f" — 높게 튐 {int(m['n_up'])}, 낮게 튐 {int(m['n_down'])}." if k else "."))
+        badge("이상 시점", f"{k:,}개 ({_pct(m['anomaly_rate'])})", "ok" if k else "good")
+        badge("계절 세기", f"{m['seasonal_strength']:.2f}", tone(m["seasonal_strength"], (0.6, 0.3)))
+        badge("추세 세기", f"{m['trend_strength']:.2f}")
     elif task == "forecast" and r.get("panel"):
         w, bt, sk = m.get("wape"), m.get("backtest_wape"), m.get("skill")
         head = (f"{name}로 시계열 {int(m.get('n_series', 0)):,}개의 `{spec.target}`을(를) 예측했습니다 — 검증 구간 WAPE {_pct(w)}"
@@ -1099,6 +1161,8 @@ def _why(spec, r: dict) -> dict:
                    + (f"그룹 열 `{spec.features[0]}`" if spec.algo["id"] == "kaplan_meier" and spec.features else
                       "전체 곡선" if spec.algo["id"] == "kaplan_meier" else f"설명 변수 {len(spec.features)}개")
                    + " — 데이터를 나누지 않고 전체 행 사용")
+    elif spec.task == "forecast" and r.get("tsa"):
+        ctx.append(f"이번 데이터: {r.get('n_rows', 0):,}시점, 계절 주기 {r['tsa'].get('period')} — 검증 구간 없이 전체를 분해")
     elif spec.task == "forecast" and r.get("panel"):
         pn = r["panel"]
         ctx.append(f"이번 데이터: 시계열 {pn.get('n_series', 0):,}개 × {r.get('n_train', 0) + r.get('n_test', 0):,}시점 "
@@ -1139,6 +1203,8 @@ def explain(spec, result: dict, tuning: dict | None = None) -> dict:
         points, issues, tries = _reduction_points(a, result, spec.hyperparams)
     elif spec.algo.get("template") == "select":
         points, issues, tries = _select_points(a, spec.task, result, spec.hyperparams)
+    elif spec.task == "forecast" and result.get("tsa"):
+        points, issues, tries = _tsa_points(result, spec.hyperparams)
     elif spec.task == "forecast" and result.get("panel"):
         points, issues, tries = _panel_points(a, result, spec.hyperparams)
     elif spec.task == "forecast":

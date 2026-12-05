@@ -243,7 +243,7 @@ def run_r_compare(exp_id: int):
         "comparison": rcompare.compare(algo, exp["result"], run.result,
                                        test_rows.exists() or algo["input_mode"] in ("group", "unsupervised", "timeseries", "survival"),
                                        rcompare.read_labels(exp_dir / (f := "embedding.txt" if exp["task"] == "reduction" else "labels.txt"),
-                                                            exp_dir / "r" / f, exp["task"]))
+                                                            exp_dir / "r" / f, "anomaly" if algo["template"] == "ts_anomaly" else exp["task"]))
         if run.ok else None,
         "log": run.stdout + ("\n--- stderr ---\n" + run.stderr if run.stderr.strip() else ""),
         "runtime_sec": round(run.runtime_sec, 2),
@@ -300,7 +300,7 @@ def _refresh_commentary(exp: dict) -> None:
 def _output_csv(exp_id: int) -> Path:
     path = EXPERIMENTS_DIR / f"exp_{exp_id:05d}" / "output.csv"
     if not path.exists():
-        raise HTTPException(404, "이 실험에는 저장할 결과 데이터가 없습니다 (군집·이상치 탐지·차원축소 실험만 해당).")
+        raise HTTPException(404, "이 실험에는 저장할 결과 데이터가 없습니다 (군집·이상치 탐지·차원축소·시계열 이상 탐지 실험만 해당).")
     return path
 
 
@@ -330,7 +330,7 @@ def output_as_dataset(exp_id: int):
     name = f"{base} + {get_algorithm(exp['algorithm_id'])['name']} 결과 (실험 #{exp_id}).csv"
     new = datasets.save_upload(src, name)
     payload = _dataset_payload(new)
-    fe = {"id": exp_id, "task": exp["task"], "column": "이상치" if exp["task"] == "anomaly" else "군집", "features": exp["features"]}
+    fe = {"id": exp_id, "task": exp["task"], "column": "이상치" if exp["task"] == "anomaly" else "이상" if (exp["result"] or {}).get("tsa") else "군집", "features": exp["features"]}
     if exp["task"] == "reduction":  # 줄인 차원(PC1… 등)을 피처로, 정답 비교 열이 있으면 그것을 타겟으로 지도학습
         fe |= {"column": "", "components": (exp["result"].get("reduction") or {}).get("columns", []), "reference": exp["target"] or ""}
     payload["from_experiment"] = fe

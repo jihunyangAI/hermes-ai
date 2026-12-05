@@ -67,7 +67,7 @@ export function ModelPanel(p: Props) {
               >
                 <span className="algo-name">{adv?.level === 'recommended' && <span className="star">★ </span>}{a.name}</span>
                 <span className="algo-tasks">
-                  {a.tasks.map((t) => <span key={t} className={`badge t-${t}`}>{TASK_LABEL[t]}</span>)}
+                  {a.template === 'ts_anomaly' ? <span className="badge t-anomaly">시계열 이상 탐지</span> : a.tasks.map((t) => <span key={t} className={`badge t-${t}`}>{TASK_LABEL[t]}</span>)}
                 </span>
                 {reason && <span className="algo-why">{reason}</span>}
                 {adv && <span className={`algo-adv ${adv.level}`}>{adv.level === 'recommended' ? '추천' : '비추천'} · {adv.reason}</span>}

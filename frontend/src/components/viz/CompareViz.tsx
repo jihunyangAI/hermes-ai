@@ -9,7 +9,7 @@ const SELECT_ALGOS = ['mutual_info', 'rfe', 'lasso_select', 'permutation_select'
 /** 낮을수록 좋은 지표 */
 const LOWER_BETTER = new Set(['rmse', 'mae', 'mape', 'wape', 'backtest_wape', 'naive_rmse', 'rmse_all', 'davies_bouldin', 'inertia', 'bic', 'aic', 'p_value', 'kl_divergence', 'noise_ratio', 'relative_error', 'rmsr', 'bartlett_p', 'lr_p_value'])
 /** 좋고 나쁨이 없는 지표 (개수·크기) — 비교 대상 지표 목록에서 뺌 */
-const NEUTRAL = new Set(['n_clusters', 'n_anomalies', 'anomaly_rate', 'n', 'n_events', 'n_components', 'n_selected', 'n_features', 'components_for_80', 't', 'df', 'F', 'df_num', 'df_denom', 'U', 'median_survival', 'logrank_chi2', 'lr_chi2', 'n_users', 'n_items', 'n_eval_users', 'density', 'n_rules', 'n_test_ratings', 'n_series', 'zero_share'])
+const NEUTRAL = new Set(['n_clusters', 'n_anomalies', 'anomaly_rate', 'n', 'n_events', 'n_components', 'n_selected', 'n_features', 'components_for_80', 't', 'df', 'F', 'df_num', 'df_denom', 'U', 'median_survival', 'logrank_chi2', 'lr_chi2', 'n_users', 'n_items', 'n_eval_users', 'density', 'n_rules', 'n_test_ratings', 'n_series', 'zero_share', 'n_up', 'n_down', 'trend_strength', 'seasonal_strength'])
 
 export function CompareViz({ history, target, task: curTask, algoName, onPick, current }: {
   history: ExperimentSummary[]; target: string; task: Task; algoName: (id: string) => string; onPick: (id: number) => void; current?: number

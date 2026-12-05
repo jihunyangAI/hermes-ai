@@ -280,7 +280,7 @@ export function selectionCards(exp: Experiment): ReactElement[] {
 export function unsupervisedCards(exp: Experiment): ReactElement[] {
   const r = exp.result!
   const pl = r.plots
-  if (r.task === 'reduction') return []
+  if (r.task === 'reduction' || r.tsa) return [] // 시계열 이상 탐지는 tsaCards가 그림
   const cards: ReactElement[] = []
   const anomaly = r.task === 'anomaly'
   if (pl.scatter?.group) {
@@ -401,6 +401,33 @@ export function unsupervisedCards(exp: Experiment): ReactElement[] {
           bargap: 0, xaxis: { title: { text: '이상 점수 (클수록 이상)' } }, yaxis: { title: { text: '행 수' }, type: 'log' },
           shapes: h.threshold != null ? [{ type: 'line', x0: h.threshold, x1: h.threshold, yref: 'paper', y0: 0, y1: 1, line: { color: C.bad, dash: 'dash' } }] : [],
           margin: { l: 50, r: 10, t: 10, b: 44 },
+        }} />
+      </ChartCard>,
+    )
+  }
+  if (pl.outlier_columns && pl.outlier_columns.features.length) {
+    const oc = pl.outlier_columns
+    const byCol = oc.kind === 'column'
+    const order = oc.features.map((_, i) => i).sort((a, b) => oc.high[a] + oc.low[a] - (oc.high[b] + oc.low[b]))  // 많은 열이 위로
+    const names = order.map((i) => oc.features[i])
+    const range = (i: number) => {
+      const b = oc.bounds?.[i]
+      return b ? `<br>보통 범위 ${fmt(b[0], 4)} ~ ${fmt(b[1], 4)}` : ''
+    }
+    cards.push(
+      <ChartCard key="ocols" section="summary" name={byCol ? '열별_이상값' : '이상치_원인_변수'}
+        title={byCol ? '어느 열에서 기준을 벗어났나' : '이상치를 만든 변수는 무엇인가'}
+        help={byCol
+          ? '열마다 보통 범위를 벗어난 값의 수입니다. 한 행이 여러 열에서 벗어나면 각 열에 한 번씩 셉니다. 막대에 마우스를 올리면 그 열의 보통 범위가 보입니다.'
+          : '이상치로 표시된 행마다 거리에 가장 크게 기여한 변수 하나를 골라 센 것입니다. 각 값은 평범해도 다른 변수와의 조합이 어긋나면 그 변수가 원인으로 잡힙니다.'}>
+        <Plot height={Math.max(180, 34 * names.length + 70)} data={[
+          { type: 'bar', orientation: 'h', name: '높은 쪽', y: names, x: order.map((i) => oc.high[i]), marker: { color: C.bad },
+            customdata: order.map((i) => range(i)), hovertemplate: '%{y} 높은 쪽: %{x}개%{customdata}<extra></extra>' },
+          { type: 'bar', orientation: 'h', name: '낮은 쪽', y: names, x: order.map((i) => oc.low[i]), marker: { color: C.model },
+            customdata: order.map((i) => range(i)), hovertemplate: '%{y} 낮은 쪽: %{x}개%{customdata}<extra></extra>' },
+        ]} layout={{
+          barmode: 'stack', xaxis: { title: { text: byCol ? '기준을 벗어난 값 (개)' : '이상치 (행)' } }, yaxis: { automargin: true },
+          legend: { orientation: 'h', y: 1.08 }, margin: { l: 10, r: 10, t: 26, b: 44 },
         }} />
       </ChartCard>,
     )

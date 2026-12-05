@@ -7,6 +7,8 @@ suppressPackageStartupMessages({
   library(mclust)
 {% elif algo.id == "isolation_forest" %}
   library(isotree)
+{% elif algo.id == "mahalanobis" and hp.robust %}
+  library(robustbase)  # 최소 공분산 행렬식(MCD)
 {% endif %}
 {% if not is_anomaly %}
   library(cluster)  # 실루엣 점수
@@ -73,6 +75,68 @@ flag <- score > quantile(score, 1 - {{ hp.contamination }})  # 점수 상위 {{ 
 {% elif algo.id == "lof" %}
 score <- lof(Z, minPts = {{ hp.n_neighbors }} + 1)  # LOF (minPts는 자기 자신 포함 → 이웃 {{ hp.n_neighbors }}개)
 flag <- score > quantile(score, 1 - {{ hp.contamination }})  # 점수 상위 {{ (hp.contamination * 100)|round(1) }}%를 이상치로
+{% elif algo.id == "stat_outlier" %}
+# 열마다 '보통 범위'를 정하고 벗어난 정도를 잼 (표준화 전 원래 값, 결측은 중앙값으로 채움 -- Python과 같음)
+V <- vapply(num_cols, function(f) {
+  x <- df[[f]]
+  if (is.character(x)) x <- ifelse(is.na(x), NA, as.numeric(toupper(x) %in% c("TRUE", "T")))
+  x <- as.numeric(x); x[is.na(x)] <- median(x, na.rm = TRUE); x
+}, numeric(nrow(df)))
+V <- matrix(V, nrow = nrow(df))
+dev <- matrix(0, nrow(V), ncol(V))  # 열별 벗어난 정도 (+ 위로, − 아래로)
+CUT <- {{ hp.iqr_k if hp.method == "iqr" else hp.z_threshold }}  # {{ "사분위 울타리: Q1 − k·IQR 아래, Q3 + k·IQR 위" if hp.method == "iqr" else "|z| 기준값" }}
+for (j in seq_along(num_cols)) {
+  x <- V[, j]
+{% if hp.method == "iqr" %}
+  q <- quantile(x, c(0.25, 0.75), names = FALSE)  # type 7 = numpy 선형 보간
+  s <- q[2] - q[1]
+  d <- ifelse(x > q[2], x - q[2], ifelse(x < q[1], x - q[1], 0))  # 상자(Q1~Q3) 밖으로 나간 거리
+{% elif hp.method == "zscore" %}
+  s <- sd(x); d <- x - mean(x)
+{% else %}
+  s <- mad(x); d <- x - median(x)  # mad()는 기본으로 × 1.4826 (정규분포일 때 표준편차와 같은 크기)
+{% endif %}
+  if (s > 0) dev[, j] <- d / s else cat(num_cols[j], ": 퍼짐이 0이라 건너뜁니다\n")
+}
+score <- apply(abs(dev), 1, max)  # 이상 점수 = 가장 많이 벗어난 열의 벗어난 정도
+flag <- score > CUT
+main <- max.col(abs(dev), ties.method = "first")
+{% elif algo.id == "mahalanobis" %}
+p <- ncol(Z)
+emp_cov <- function(A) crossprod(sweep(A, 2, colMeans(A))) / nrow(A)  # 표본 수 n으로 나눈 공분산 (Python empirical_covariance와 같음)
+mdist2 <- function(A, ctr, S) { D <- sweep(A, 2, ctr); rowSums((D %*% MASS::ginv(S)) * D) }
+{% if hp.robust %}
+# 최소 공분산 행렬식(MCD): 거리² 기준으로 가장 촘촘한 h = (n + p + 1) %/% 2행을 찾고(robustbase), 그 뒤 보정·재가중은 Python 코드와 같은 식으로
+h <- (n + p + 1) %/% 2
+if (p == 1) {  # 1차원: 가장 짧은 구간에 든 h개 (scikit-learn과 같은 정확한 방법)
+  x <- Z[, 1]; xs <- sort(x)
+  w <- xs[(h + 1):n] - xs[1:(n - h)]; st <- which(w == min(w))
+  raw_c <- mean(0.5 * (xs[h + st] + xs[st]))
+  best <- order(abs(x - raw_c))[1:h]
+  raw_S <- matrix(mean((x[best] - mean(x[best]))^2))
+  if (raw_S[1, 1] == 0) stop("가장 촘촘한 절반의 행에서 값이 모두 같아(예: 0이 절반 넘는 열) 공분산을 추정할 수 없습니다. 로버스트 추정을 끄세요.")
+} else {
+  mc <- covMcd(Z, alpha = 0.5)
+  best <- mc$best
+  if (length(best) < h || qr(emp_cov(Z[best, , drop = FALSE]))$rank < p)
+    stop("가장 촘촘한 절반의 행에서 변수들이 한 직선·평면 위에 놓여(같은 값이 절반 넘는 열, 다른 열의 합인 열 등) 공분산을 추정할 수 없습니다. 로버스트 추정을 끄거나 그런 변수를 빼세요.")
+  raw_c <- colMeans(Z[best, , drop = FALSE]); raw_S <- emp_cov(Z[best, , drop = FALSE])
+}
+d_raw <- mdist2(Z, raw_c, raw_S)
+d_raw <- d_raw / (median(d_raw) / qchisq(0.5, p))  # 크기 보정: 거리² 중앙값을 카이제곱 중앙값에 맞춤
+keep <- d_raw < qchisq(0.975, p)  # 재가중: 먼 행을 빼고 다시 추정
+center <- colMeans(Z[keep, , drop = FALSE])
+S <- emp_cov(Z[keep, , drop = FALSE]) * (0.975 / pchisq(qchisq(0.975, p), p + 2))  # 2.5%를 잘라낸 만큼 공분산을 키우는 일치성 보정 (Croux·Haesbroeck 1999)
+cat("MCD:", h, "행으로 시작해", sum(keep), "행으로 중심·공분산을 추정\n")
+{% else %}
+center <- colMeans(Z); S <- cov(Z)  # 모든 행의 평균·공분산
+{% endif %}
+D <- sweep(Z, 2, center)
+contrib <- (D %*% MASS::ginv(S)) * D  # 변수별 기여 (행마다 합 = 거리²)
+score <- sqrt(pmax(rowSums(contrib), 0))  # 이상 점수 = 마할라노비스 거리
+CUT <- sqrt(qchisq({{ hp.quantile }}, p))  # 정상이면 거리² ~ 카이제곱(자유도 = 변수 수)
+flag <- score > CUT
+main <- max.col(contrib, ties.method = "first")
 {% endif %}
 
 # 4. 평가
@@ -80,6 +144,10 @@ cat("[진행 60%] 평가\n"); flush.console()
 {% if is_anomaly %}
 result_metrics <- list(n_anomalies = sum(flag), anomaly_rate = mean(flag))
 cat("이상치", sum(flag), "행 (", round(100 * mean(flag), 1), "% )\n")
+{% if algo.id in ("stat_outlier", "mahalanobis") %}
+cat("이상 점수 기준", round(CUT, 4), "초과. 이상치를 만든 변수:\n")
+print(table(변수 = num_cols[main[flag]]))
+{% endif %}
 {% if target %}
 ref <- as.character(df[[REFERENCE]])
 tb <- table(ref)

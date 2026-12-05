@@ -1,4 +1,5 @@
 {% set is_anomaly = task == "anomaly" %}
+{% set explained = algo.id in ("stat_outlier", "mahalanobis") %}{# 행마다 '어느 열 때문에'를 알려 주는 통계적 이상치 #}
 {% include "python/_header.j2" %}
 import json
 import os
@@ -27,6 +28,11 @@ from sklearn.mixture import GaussianMixture
 from sklearn.ensemble import IsolationForest
 {% elif algo.id == "lof" %}
 from sklearn.neighbors import LocalOutlierFactor
+{% elif algo.id == "mahalanobis" %}
+from scipy.stats import chi2
+{% if hp.robust %}
+from sklearn.covariance import MinCovDet
+{% endif %}
 {% endif %}
 
 SEED = {{ seed }}
@@ -86,13 +92,86 @@ score = -model.score_samples(Z)  # 이상 점수: 클수록 이상 (0~1, 평균 
 model = LocalOutlierFactor(n_neighbors={{ hp.n_neighbors }}, contamination={{ hp.contamination }})
 flag = model.fit_predict(Z) == -1  # True = 이상치
 score = -model.negative_outlier_factor_  # LOF: 1 근처 = 이웃과 밀도가 비슷, 클수록 이상
+{% elif algo.id == "stat_outlier" %}
+# 열마다 '보통 범위'를 정하고 벗어난 정도를 잼 (표준화 전 원래 값, 결측은 중앙값으로 채움)
+V = df[num_cols].astype(float)
+V = V.fillna(V.median()).to_numpy()
+dev = np.zeros_like(V)  # 열별 벗어난 정도 (+ 위로, − 아래로)
+bounds = []  # 열별 보통 범위 [아래, 위] (원래 단위)
+{% if hp.method == "iqr" %}
+CUT = {{ hp.iqr_k }}  # 사분위 울타리: Q1 − k·IQR 아래, Q3 + k·IQR 위
+{% else %}
+CUT = {{ hp.z_threshold }}  # |z| 기준값
+{% endif %}
+for j, c in enumerate(num_cols):
+    x = V[:, j]
+{% if hp.method == "iqr" %}
+    q1, q3 = np.percentile(x, [25, 75])  # 선형 보간 사분위 (R quantile type 7과 같음)
+    s = q3 - q1
+    d = np.where(x > q3, x - q3, np.where(x < q1, x - q1, 0.0))  # 상자(Q1~Q3) 밖으로 나간 거리
+    lo, hi = q1 - CUT * s, q3 + CUT * s
+{% elif hp.method == "zscore" %}
+    m, s = x.mean(), x.std(ddof=1)
+    d = x - m
+    lo, hi = m - CUT * s, m + CUT * s
+{% else %}
+    m = np.median(x)
+    s = 1.4826 * np.median(np.abs(x - m))  # 중앙절대편차(MAD) × 1.4826 = 정규분포일 때 표준편차와 같은 크기
+    d = x - m
+    lo, hi = m - CUT * s, m + CUT * s
+{% endif %}
+    if s > 0:
+        dev[:, j] = d / s
+    else:
+        print(f"'{c}'은(는) 값 대부분이 같아 퍼짐이 0이라 기준을 정할 수 없어 건너뜁니다.")
+    bounds.append([float(lo), float(hi)] if s > 0 else None)
+score = np.abs(dev).max(axis=1)  # 이상 점수 = 가장 많이 벗어난 열의 벗어난 정도 ({{ "IQR 단위" if hp.method == "iqr" else "표준편차 단위" }})
+flag = score > CUT
+main = np.abs(dev).argmax(axis=1)  # 행마다 가장 많이 벗어난 열
+direction = np.sign(dev[np.arange(n), main])
+{% elif algo.id == "mahalanobis" %}
+p = Z.shape[1]
+{% if hp.robust %}
+# 최소 공분산 행렬식(MCD): 거리² 기준으로 가장 촘촘한 h = (n + p + 1) // 2행의 중심·공분산 → 크기 보정 → 먼 행을 빼고 다시 추정(+ 일치성 보정)
+h = (n + p + 1) // 2
+try:
+    mcd = MinCovDet(support_fraction=(h + 0.5) / n, random_state=SEED).fit(Z)  # 가장 촘촘한 h행 찾기 (FastMCD)
+except ValueError:
+    sys.exit("가장 촘촘한 절반의 행에서 어떤 변수의 값이 모두 같아(예: 0이 절반 넘는 열) 공분산을 추정할 수 없습니다. 로버스트 추정을 끄거나 그 변수를 빼세요.")
+raw_c, raw_S = mcd.raw_location_, mcd.raw_covariance_
+if np.linalg.matrix_rank(raw_S) < p:
+    sys.exit("가장 촘촘한 절반의 행에서 변수들이 한 직선·평면 위에 놓여(같은 값이 절반 넘는 열, 다른 열의 합인 열 등) 공분산을 추정할 수 없습니다. "
+             "로버스트 추정을 끄거나 그런 변수를 빼세요.")
+# 보정·재가중은 R 코드와 같은 식으로 직접 (scikit-learn 버전마다 보정 공식이 달라 고정)
+Dr = Z - raw_c
+d_raw = (Dr @ np.linalg.pinv(raw_S) * Dr).sum(axis=1)
+d_raw = d_raw / (np.median(d_raw) / chi2.ppf(0.5, p))  # 크기 보정: 거리² 중앙값을 카이제곱 중앙값에 맞춤
+keep = d_raw < chi2.ppf(0.975, p)  # 재가중: 먼 행을 빼고 다시 추정
+center = Z[keep].mean(axis=0)
+cov = np.atleast_2d(np.cov(Z[keep], rowvar=False, bias=True)) * (0.975 / chi2.cdf(chi2.ppf(0.975, p), p + 2))  # 일치성 보정 (Croux·Haesbroeck 1999)
+print(f"MCD: {h:,}행으로 시작해 {keep.sum():,}행으로 중심·공분산을 추정")
+{% else %}
+center, cov = Z.mean(axis=0), np.atleast_2d(np.cov(Z, rowvar=False))  # 모든 행의 평균·공분산
+{% endif %}
+prec = np.linalg.pinv(cov)
+D = Z - center
+contrib = D * (D @ prec)  # 변수별 기여 (행마다 합 = 거리²)
+score = np.sqrt(np.maximum(contrib.sum(axis=1), 0))  # 이상 점수 = 마할라노비스 거리
+CUT = float(np.sqrt(chi2.ppf({{ hp.quantile }}, p)))  # 정상이면 거리² ~ 카이제곱(자유도 {변수 수}) → 그 {{ hp.quantile }} 분위
+flag = score > CUT
+main = contrib.argmax(axis=1)  # 행마다 거리에 가장 크게 기여한 변수
+direction = np.sign(D[np.arange(n), main])
 {% endif %}
 
 {% if is_anomaly %}
 # 4. 평가: 표시된 이상치 수{{ "와 정답 열 대비 성능" if target }}
 print("[진행 60%] 평가", flush=True)
 result_metrics = {"n_anomalies": int(flag.sum()), "anomaly_rate": float(flag.mean())}
+{% if explained %}
+print(f"이상치 {flag.sum():,}행 ({flag.mean():.1%}) · 이상 점수 기준 {CUT:.4f} 초과")
+{% else %}
 print(f"이상치 {flag.sum():,}행 ({flag.mean():.1%}) · 이상 점수 기준값 {score[flag].min():.4f} 이상" if flag.any() else "이상치 없음")
+{% endif %}
 {% if target %}
 ref = df[REFERENCE]
 vc = ref.dropna().astype(str).value_counts()
@@ -210,15 +289,35 @@ result["reference"] = {"column": REFERENCE, "positive": pos, "n_positive": int(t
 # 이상 점수 분포와 이상치로 표시한 기준선
 counts, edges = np.histogram(score, bins=40)
 result["plots"]["score_hist"] = {"counts": counts.tolist(), "edges": edges.round(5).tolist(),
+{% if explained %}
+                                 "threshold": CUT}
+# 이상치를 만든 변수: {{ "열마다 기준을 벗어난 값의 수 (한 행이 여러 열에서 벗어날 수 있음)" if algo.id == "stat_outlier" else "이상치마다 거리에 가장 크게 기여한 변수" }}
+{% if algo.id == "stat_outlier" %}
+result["plots"]["outlier_columns"] = {"kind": "column", "features": num_cols, "bounds": bounds,
+                                      "high": [int((dev[:, j] > CUT).sum()) for j in range(len(num_cols))],
+                                      "low": [int((dev[:, j] < -CUT).sum()) for j in range(len(num_cols))]}
+{% else %}
+result["plots"]["outlier_columns"] = {"kind": "main", "features": num_cols,
+                                      "high": [int((flag & (main == j) & (direction > 0)).sum()) for j in range(len(num_cols))],
+                                      "low": [int((flag & (main == j) & (direction < 0)).sum()) for j in range(len(num_cols))]}
+{% endif %}
+for f, hi_, lo_ in zip(num_cols, result["plots"]["outlier_columns"]["high"], result["plots"]["outlier_columns"]["low"]):
+    if hi_ or lo_:
+        print(f"  {f}: 높은 쪽 {hi_}, 낮은 쪽 {lo_}")
+{% else %}
                                  "threshold": float(score[flag].min()) if flag.any() else None}
+{% endif %}
 # 이상 점수가 가장 높은 행 (앱 화면에만 표시, 원본 행 번호는 CSV의 데이터 행 1부터)
 top = np.argsort(-score)[:15]
 def plain(v):
     return None if pd.isna(v) else v.item() if hasattr(v, "item") else str(v)
 
 
-result["top_anomalies"] = [{"row": int(i) + 1, "score": float(score[i]), "values": {c: plain(df.iloc[i][c]) for c in FEATURES[:12]}}
-                           for i in top]
+result["top_anomalies"] = [{"row": int(i) + 1, "score": float(score[i]), "values": {c: plain(df.iloc[i][c]) for c in FEATURES[:12]},
+{% if explained %}
+                            "reason": {"feature": num_cols[main[i]], "dir": "high" if direction[i] > 0 else "low"} if score[i] > 0 else None,
+{% endif %}
+                            } for i in top]
 {% elif algo.id in ("kmeans", "gmm", "hierarchical") %}
 # 군집 수 고르기: k를 바꿔 가며 같은 방법으로 다시 군집화해 점수 비교
 print("[진행 85%] 군집 수별 비교 (엘보·실루엣)", flush=True)

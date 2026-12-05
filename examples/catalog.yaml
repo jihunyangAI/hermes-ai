@@ -136,6 +136,16 @@
   hyperparams: { contamination: 0.03 }
   description: 설비 센서 2,000회 측정(회전수·온도·진동·압력·전력). 정상 운전이 저부하·고부하 두 모드라 국소 밀도로 보는 LOF가 잘 맞습니다. 실제 고장 라벨(fault)과 비교합니다.
   source: "헤르메스 합성 데이터 (examples/make_examples.py, 시드 고정)"
+- id: health_checkup
+  name: 건강검진 입력 오류 찾기
+  file: health_checkup.csv
+  task: anomaly
+  target: entry_error
+  features: [height_cm, weight_kg, waist_cm, sbp, dbp, glucose]
+  algorithm: mahalanobis
+  hyperparams: { robust: true, quantile: 0.999 }
+  description: 건강검진 1,500명(키·몸무게·허리둘레·혈압·혈당)에 입력 오류 45건. 키·몸무게 칸 바뀜, 혈당 자릿수, 파운드 입력은 한 열만 봐도 튀지만, 몸무게나 허리둘레에 다른 사람 값이 들어간 오류는 각 값이 흔한 범위라 변수 조합(마할라노비스 거리)으로만 찾을 수 있습니다. 통계적 이상치(IQR)와 비교해 보세요.
+  source: "헤르메스 합성 데이터 (examples/make_examples.py, 시드 고정)"
 - id: state_x77
   name: 미국 50개 주 사회 지표
   file: state_x77.csv
@@ -392,6 +402,16 @@
   algorithm: arima
   hyperparams: { p: 1, d: 0, q: 1, P: 0, D: 1, Q: 1, horizon: 48 }
   description: 한 건물의 6주간 시간별 전력 사용량(kW). 낮 2시 무렵 최고, 새벽 최저인 하루 주기와 주말 감소가 있습니다. 계절 주기 24(시간별 자동)로 다음 이틀을 예측합니다. 하루 주기만으로는 주말 패턴을 못 잡는 한계도 확인해 보세요.
+  source: "헤르메스 합성 데이터 (examples/make_examples.py, 시드 고정)"
+- id: web_traffic
+  name: 웹사이트 방문자 이상 탐지 (STL)
+  file: web_traffic.csv
+  task: forecast
+  target: visitors
+  group: date
+  algorithm: stl_anomaly
+  hyperparams: { log: true, threshold: 5 }
+  description: 웹사이트 일별 방문자 2년(731일). 꾸준한 증가 추세와 요일 주기(주말에 적음) 위에, 봇·이벤트로 급증한 날과 서버 장애로 급감한 날이 14번 섞여 있습니다. STL로 추세·요일 효과를 빼고 크게 튄 날을 찾은 뒤 incident 열(실제 사건)과 비교해 보세요.
   source: "헤르메스 합성 데이터 (examples/make_examples.py, 시드 고정)"
 - id: lung_km
   name: 폐암 환자 생존 (성별 생존곡선)

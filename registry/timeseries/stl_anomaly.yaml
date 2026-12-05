@@ -1,0 +1,79 @@
+id: stl_anomaly
+part: timeseries
+name: STL 잔차 이상 탐지
+order: 3
+tasks: [forecast]
+input_mode: timeseries
+description: 시계열을 추세 + 계절 + 나머지(잔차)로 나눈 뒤, 추세와 계절로 설명되지 않고 크게 튄 시점을 이상으로 찾습니다. 판매량이 갑자기 뛴 날, 센서 값이 비정상인 시간 같은 질문에 맞습니다.
+template: ts_anomaly
+max_rows: 20000
+hyperparameters:
+  - key: season
+    label: 계절 주기
+    type: enum
+    options: [auto, "4", "7", "12", "24", "52"]
+    default: auto
+    help: "한 주기의 길이입니다 (일별 7, 시간별 24, 월별 12). auto는 시간 열의 간격으로 정합니다. STL은 계절 주기가 꼭 필요합니다."
+    map: { python: "STL(period)", r: "ts(frequency)" }
+  - key: seasonal_window
+    label: 계절 평활 창
+    type: int
+    widget: slider
+    default: 13
+    min: 7
+    max: 101
+    step: 2
+    help: 같은 요일(같은 달)끼리 몇 주기에 걸쳐 계절 모양을 평균 낼지입니다 (홀수). 작으면 계절 모양이 빨리 변하고, 크면 거의 고정됩니다.
+    map: { python: seasonal, r: s.window }
+  - key: threshold
+    label: 이상 기준 (로버스트 z)
+    type: float
+    widget: slider
+    default: 3.5
+    min: 2
+    max: 10
+    step: 0.1
+    help: 잔차를 중앙값과 MAD(로버스트 표준편차)로 표준화한 |z|가 이보다 크면 이상으로 표시합니다 (3.5 = Iglewicz·Hoaglin 권장).
+    map: { python: THRESHOLD, r: THRESHOLD }
+  - key: robust
+    label: 로버스트 분해
+    type: bool
+    default: true
+    help: 켜면 튀는 시점의 가중치를 낮춰 가며 분해를 반복해, 이상값이 추세·계절 모양을 끌고 가지 않게 합니다 (이상 탐지에는 켜 두세요).
+    map: { python: robust, r: robust }
+  - key: log
+    label: 로그 변환
+    type: bool
+    default: false
+    help: 값이 커질수록 계절 변동 폭도 커지면(곱셈형) 로그를 취해 분해합니다. 이때 잔차는 '비율' 차이가 됩니다.
+    map: { python: np.log, r: log }
+references:
+  - { type: paper, title: "STL: A Seasonal-Trend Decomposition Procedure Based on Loess", authors: "R. B. Cleveland, W. S. Cleveland, J. E. McRae, I. Terpenning", year: 1990 }
+  - { type: book, title: "How to Detect and Handle Outliers", authors: "B. Iglewicz, D. C. Hoaglin", year: 1993 }
+  - { type: book, title: "Hyndman & Athanasopoulos, Forecasting: Principles and Practice (3판) — 3.6 STL 분해", url: "https://otexts.com/fpp3/stl.html" }
+  - { type: doc, title: "statsmodels STL", url: "https://www.statsmodels.org/stable/generated/statsmodels.tsa.seasonal.STL.html" }
+guide:
+  how: 국소 회귀(loess)를 반복해 시계열을 추세(천천히 변하는 수준) + 계절(주기마다 반복되는 모양) + 나머지로 나눕니다. 나머지는 '평소 패턴으로 설명되지 않는 부분'이라, 이 값을 중앙값과 MAD로 표준화한 |z|가 큰 시점을 이상으로 봅니다. 로버스트 분해는 튀는 시점의 영향을 줄여 가며 분해를 다시 해, 이상값이 추세·계절에 섞여 들어가지 않게 합니다.
+  strengths:
+  - 요일·계절 효과를 빼고 보므로 '주말이라 적은 날'을 이상으로 오인하지 않습니다
+  - 각 이상 시점의 '평소라면 이 정도'(추세 + 계절) 값과 차이를 함께 보여 줍니다
+  - 결과가 늘 같고 빠릅니다
+  good_when:
+  - 일별 매출·방문자·시간별 센서처럼 뚜렷한 주기가 있는 시계열에서 하루·한 시점의 튐을 찾을 때
+  weaknesses:
+  - issue: 수준이 한 번 바뀌고 계속 유지되는 변화(구조 변화)는 추세가 따라가 버려 잘 안 잡힙니다
+    fix: 그래프의 추세 선에서 꺾이는 곳을 직접 보세요
+  - issue: 계절 주기가 없는 시계열에는 쓸 수 없습니다
+    fix: 값 열 하나로 통계적 이상치(IQR)를 쓰세요
+  tries:
+  - 이상 기준을 3과 5로 바꿔 표시되는 시점 비교
+  - 로그 변환을 켜서 비율로 튄 시점 보기
+  params:
+    seasonal_window:
+      meaning: 계절 모양을 평균 낼 주기 수
+      up: 계절 모양이 거의 고정됩니다
+      down: 계절 모양이 시점마다 빨리 바뀝니다 (이상까지 계절로 흡수될 수 있음)
+    threshold:
+      meaning: 이상으로 볼 잔차의 크기 (로버스트 표준편차 배수)
+      up: 확실한 것만 표시합니다
+      down: 더 많이 표시합니다

@@ -1,0 +1,68 @@
+id: stat_outlier
+part: unsupervised
+name: 통계적 이상치 (IQR·z-점수)
+order: 7
+tasks: [anomaly]
+input_mode: unsupervised
+description: 열마다 사분위 범위(IQR)나 평균·중앙값에서 크게 벗어난 값을 찾습니다. 어느 열의 어떤 값 때문에 이상치인지 바로 보입니다. 수치형 피처만 씁니다.
+template: cluster
+hyperparameters:
+  - key: method
+    label: 기준
+    type: enum
+    options: [iqr, zscore, mad]
+    default: iqr
+    help: "iqr: 사분위 울타리(상자그림 기준, 치우친 분포에도 무난) · zscore: 평균 ± 표준편차 배수(정규분포 가정, 극단값이 평균·표준편차를 끌어당김) · mad: 중앙값 ± 중앙절대편차(극단값에 강한 z-점수)"
+    map: { python: "np.percentile / mean·std / median·MAD", r: "quantile / mean·sd / median·mad" }
+  - key: iqr_k
+    label: IQR 배수 k
+    type: float
+    widget: slider
+    default: 1.5
+    min: 0.5
+    max: 5
+    step: 0.1
+    help: "기준이 iqr일 때: Q1 − k·IQR 아래나 Q3 + k·IQR 위를 이상치로 봅니다 (1.5 = 상자그림의 수염, 3 = 아주 극단)."
+    map: { python: K, r: K }
+  - key: z_threshold
+    label: z 기준값
+    type: float
+    widget: slider
+    default: 3.5
+    min: 1.5
+    max: 10
+    step: 0.1
+    help: "기준이 zscore·mad일 때: |z|가 이보다 크면 이상치 (zscore는 보통 3, mad는 3.5 — Iglewicz·Hoaglin 권장)."
+    map: { python: Z_CUT, r: Z_CUT }
+references:
+  - { type: book, title: "Exploratory Data Analysis", authors: "J. W. Tukey", year: 1977 }
+  - { type: book, title: "How to Detect and Handle Outliers", authors: "B. Iglewicz, D. C. Hoaglin", year: 1993 }
+  - { type: doc, title: "NIST/SEMATECH e-Handbook: Detection of Outliers", url: "https://www.itl.nist.gov/div898/handbook/eda/section3/eda35h.htm" }
+guide:
+  how: 열마다 따로 '보통 범위'를 정하고(사분위 울타리, 또는 평균·중앙값 ± 몇 배의 퍼짐), 어느 한 열이라도 그 범위를 벗어난 행을 이상치로 봅니다. 이상 점수는 가장 많이 벗어난 열의 벗어난 정도입니다.
+  strengths:
+  - 왜 이상치인지(어느 열이 얼마나 벗어났는지) 바로 설명됩니다
+  - 이상치 비율을 미리 정할 필요가 없습니다 (기준을 넘는 것만 표시)
+  - 계산이 빠르고 결과가 늘 같습니다
+  good_when:
+  - 입력 오류·단위 실수처럼 한 열의 값이 터무니없이 큰 경우를 찾을 때
+  - 데이터 정제 전에 열별로 튀는 값을 훑어볼 때
+  weaknesses:
+  - issue: 각 값은 정상인데 조합이 이상한 행(예 키 150cm에 몸무게 정상, 허리둘레만 큼)은 못 찾습니다
+    fix: 마할라노비스 거리와 비교하세요
+  - issue: 분포가 한쪽으로 길게 치우친 열(금액·횟수)은 정상인 큰 값도 이상치로 표시됩니다
+    fix: k를 3으로 올리거나, 그 열을 로그로 바꾼 데이터로 다시 보세요
+  tries:
+  - 기준을 iqr·mad로 바꿔 표시되는 행이 어떻게 달라지는지 확인
+  - 같은 피처로 마할라노비스 거리와 비교해 조합 이상을 찾기
+  params:
+    method:
+      meaning: 각 열의 보통 범위를 정하는 방법
+    iqr_k:
+      meaning: 사분위 울타리의 너비 (IQR의 몇 배)
+      up: 아주 극단적인 값만 표시합니다
+      down: 조금만 벗어나도 표시합니다 (오탐↑)
+    z_threshold:
+      meaning: 몇 표준편차(또는 로버스트 표준편차) 밖을 이상치로 볼지
+      up: 확실한 것만 표시합니다
+      down: 더 많이 표시합니다

@@ -88,7 +88,7 @@ def test_health_and_registry():
     assert client.get("/api/health").json()["status"] == "ok"
     parts = client.get("/api/registry").json()["parts"]
     assert {p["id"] for p in parts} == {"statistics", "machine_learning", "neural_network", "unsupervised", "reduction", "feature", "timeseries", "demand", "recommend", "survival"}
-    assert sum(len(p["algorithms"]) for p in parts) == 48
+    assert sum(len(p["algorithms"]) for p in parts) == 51
 
 
 def test_profile_titanic():
@@ -1162,6 +1162,11 @@ UNSUP = [  # (예제, 알고리즘, 하이퍼파라미터 덮어쓰기, 기대 �
     ("wine", "gmm", {"covariance_type": "diag", "n_components": 3}, "ari"),
     ("customers", "dbscan", {"eps": 0.9}, "ari"),
     ("wine", "lof", {}, "n_anomalies"),
+    ("health_checkup", "mahalanobis", {}, "roc_auc"),
+    ("health_checkup", "mahalanobis", {"robust": False}, "roc_auc"),
+    ("health_checkup", "stat_outlier", {}, "roc_auc"),
+    ("health_checkup", "stat_outlier", {"method": "mad"}, "roc_auc"),
+    ("wine", "mahalanobis", {"robust": False}, "n_anomalies"),  # 13차원 MCD는 두 구현이 다른 국소 해를 찾을 수 있어 일반 추정으로
 ]
 
 
@@ -1169,7 +1174,7 @@ UNSUP = [  # (예제, 알고리즘, 하이퍼파라미터 덮어쓰기, 기대 �
 def test_unsupervised(example, algo, hp, metric):
     ds, ex, feats = _example_features(example)
     ref = ex.get("target") or ""
-    if algo == "lof" and example == "wine":
+    if algo in ("lof", "mahalanobis") and example == "wine":
         ref = ""  # 정답 열이 3가지라 이상치 탐지의 비교 열로는 못 씀
     hyper = {**(ex.get("hyperparams") or {}), **hp} if ex["algorithm"] == algo else hp
     exp = client.post("/api/experiments", json={"dataset_id": ds, "algorithm_id": algo, "target": ref, "features": feats,
@@ -1205,6 +1210,11 @@ def test_unsupervised(example, algo, hp, metric):
                 assert abs(rows[k]["diff"]) < 1e-6 * max(1, abs(rows[k]["python"])), rows[k]
     elif algo == "lof":
         assert agr["score_spearman"] > 0.999 and agr["flag_jaccard"] > 0.95, agr
+    elif algo == "mahalanobis" and hyper.get("robust", True):  # MCD 탐색은 근사 → 비슷하게 촘촘한 다른 묶음을 고를 수 있음
+        assert agr["flag_jaccard"] > 0.9 and agr["score_spearman"] > 0.99, agr
+    elif algo in ("stat_outlier", "mahalanobis"):  # 같은 정의 → 점수까지 같음
+        assert agr["flag_jaccard"] == 1 and agr["score_rel_diff"] < 1e-6, agr
+        assert cmp_["verdict"]["level"] == "match", cmp_["verdict"]
     elif algo == "isolation_forest":
         assert agr["score_spearman"] > 0.8, agr
     else:
@@ -2330,3 +2340,103 @@ def test_demand_r_edge_cases():
         if hp.get("d") == 0:  # 상수항은 R의 평균을 statsmodels 기준으로 바꿔 비교 ('arrivals'가 AR 계수로 잘못 섞이지 않아야 함)
             py, r = next((c["python"], c["r"]) for c in rr["comparison"]["coefficients"] if c["label"] == "intercept")
             assert abs(py - r) < 0.02 * abs(py), (py, r)
+
+
+def test_statistical_outliers():
+    """통계적 이상치: 범주형은 빼고 경고, 행마다 '어느 변수 때문에'를 알려 줌. 조합 이상(혈압 칸 바뀜)은 마할라노비스만 잡음. 1차원 MCD도 R과 같음."""
+    import pandas as pd
+    from app import assistant
+    ds, ex, feats = _example_features("health_checkup")
+    df = pd.read_csv(Path(__file__).resolve().parents[2] / "examples" / "health_checkup.csv")
+    errors = set((df.index[df.entry_error == 1] + 1).tolist())  # 실제 입력 오류 행 (1부터)
+    found = {}
+    for algo in ("stat_outlier", "mahalanobis"):
+        prev = client.post("/api/experiments/preview", json={"dataset_id": ds, "algorithm_id": algo, "target": "entry_error",
+                                                             "features": feats + ["sex"], "hyperparams": {}}).json()
+        assert any("sex" in w for w in prev["warnings"]), prev["warnings"]
+        exp = client.post("/api/experiments", json={"dataset_id": ds, "algorithm_id": algo, "target": "entry_error",
+                                                    "features": feats + ["sex"], "hyperparams": {"quantile": 0.999}}).json()
+        assert exp["status"] == "success", exp.get("error", "") + exp.get("log", "")[-2000:]
+        r = exp["result"]
+        assert all(a["reason"]["feature"] in feats for a in r["top_anomalies"])
+        oc = r["plots"]["outlier_columns"]
+        assert oc["features"] == feats and sum(oc["high"]) + sum(oc["low"]) >= r["metrics"]["n_anomalies"] * (oc["kind"] == "main")
+        out = pd.read_csv(EXPERIMENTS_DIR / f"exp_{exp['id']:05d}" / "output.csv")
+        found[algo] = set((out.index[out["이상치"] == 1] + 1).tolist())
+        summary = json.dumps(assistant._result_summary(r), ensure_ascii=False)
+        assert "P0" not in summary and "outlier_columns" in summary
+    # 조합 오류(다른 사람 몸무게·허리둘레)는 마할라노비스만 잡고, 오탐도 적음
+    only_m = (errors & found["mahalanobis"]) - found["stat_outlier"]
+    assert len(only_m) >= 8 and len(found["mahalanobis"] - errors) < len(found["stat_outlier"] - errors), (len(only_m), found)
+    # 수치형 피처가 없으면 바로 알려 줌
+    r = client.post("/api/experiments/preview", json={"dataset_id": ds, "algorithm_id": "stat_outlier", "target": "", "features": ["sex"]})
+    assert r.status_code == 400 and "수치형" in r.json()["detail"]
+    if RSCRIPT:  # 변수 하나뿐인 로버스트 추정(정확한 1차원 MCD)도 R과 같은 점수
+        exp = client.post("/api/experiments", json={"dataset_id": ds, "algorithm_id": "mahalanobis", "target": "",
+                                                    "features": ["glucose"], "hyperparams": {}}).json()
+        rr = client.post(f"/api/experiments/{exp['id']}/r").json()
+        assert rr["status"] == "success", rr["error"] + rr["log"][-2000:]
+        assert rr["comparison"]["agreement"]["score_rel_diff"] < 1e-6, rr["comparison"]["agreement"]
+
+
+def test_stl_anomaly(tmp_path, monkeypatch):
+    """STL 이상 탐지: 웹 방문자 예제의 사건 14건을 찾고, 값은 LLM 요약에 없으며, 리포트·결과 CSV가 되고, R(stl)과 같은 판정."""
+    import pandas as pd
+    from app import assistant
+    from app import settings as app_settings
+    monkeypatch.setattr(app_settings, "source_root", lambda: tmp_path)
+    ds = client.post("/api/examples/web_traffic").json()["profile"]["dataset"]["id"]
+    ex = next(e for e in client.get("/api/examples").json() if e["id"] == "web_traffic")
+    truth = set((pd.read_csv(Path(__file__).resolve().parents[2] / "examples" / "web_traffic.csv").query("incident == 1").index + 1).tolist())
+    exp = client.post("/api/experiments", json={"dataset_id": ds, "algorithm_id": "stl_anomaly", "target": "visitors", "group": "date",
+                                                "features": [], "hyperparams": ex["hyperparams"], "test_size": 0.2}).json()
+    assert exp["status"] == "success", exp.get("error", "") + exp.get("log", "")[-2000:]
+    r = exp["result"]
+    found = {i + 1 for i in r["tsa"]["anomalies"]}
+    assert truth <= found and len(found - truth) <= 8, (sorted(truth - found), len(found - truth))
+    assert r["tsa"]["period"] == 7 and r["metrics"]["seasonal_strength"] > 0.6 and len(r["tsa"]["x"]) == 731
+    assert all(a["row"] in truth for a in r["top_anomalies"][:10])
+    assert exp["hermes"]["headline"] and exp["hermes"]["results"]
+    summary = json.dumps(assistant._result_summary(r), ensure_ascii=False)
+    assert "2023-" not in summary and "2024-" not in summary and str(int(r["tsa"]["y"][0])) not in summary
+    out = pd.read_csv(EXPERIMENTS_DIR / f"exp_{exp['id']:05d}" / "output.csv")
+    assert out["이상"].sum() == r["metrics"]["n_anomalies"] and {"추세", "계절", "로버스트_z"} <= set(out.columns)
+    rep = client.post(f"/api/experiments/{exp['id']}/report", json={"format": "html", "charts": []})
+    assert rep.status_code == 200, rep.text
+    # 계절 주기를 정할 수 없으면 바로 알려 줌 (시간 열 없음 + 자동)
+    bad = client.post("/api/experiments/preview", json={"dataset_id": ds, "algorithm_id": "stl_anomaly", "target": "visitors", "group": None,
+                                                         "features": [], "hyperparams": {}})
+    assert bad.status_code == 400 and "계절 주기" in bad.json()["detail"]
+    if RSCRIPT:
+        for hp in (ex["hyperparams"], {"robust": False, "seasonal_window": 8}):  # 짝수 창은 홀수로 올림
+            e2 = exp if hp is ex["hyperparams"] else client.post("/api/experiments", json={
+                "dataset_id": ds, "algorithm_id": "stl_anomaly", "target": "visitors", "group": "date", "features": [], "hyperparams": hp}).json()
+            rr = client.post(f"/api/experiments/{e2['id']}/r").json()
+            assert rr["status"] == "success", rr["error"] + rr["log"][-2000:]
+            assert rr["comparison"]["verdict"]["level"] == "match", rr["comparison"]["agreement"]
+
+
+def test_outlier_degenerate_inputs(tmp_path):
+    """값 하나가 절반 넘는 열 · 다른 열의 합인 열: 로버스트 마할라노비스는 한국어로 막고, IQR이 0인 열은 경고, 비로버스트는 R과 일치."""
+    import numpy as np
+    import pandas as pd
+    rng = np.random.default_rng(1)
+    n = 300
+    x, y = rng.normal(size=n), rng.normal(size=n)
+    df = pd.DataFrame({"x": x, "y": y, "s": x + y, "w": rng.normal(size=n),
+                       "z": np.where(rng.random(n) < .8, 0, rng.integers(1, 5, n)).astype(float)})
+    p = tmp_path / "degenerate.csv"
+    df.to_csv(p, index=False)
+    ds = client.post("/api/datasets", files={"file": ("degenerate.csv", p.read_bytes(), "text/csv")}).json()["profile"]["dataset"]["id"]
+    body = {"dataset_id": ds, "algorithm_id": "mahalanobis", "target": None, "hyperparams": {}}
+    bad = client.post("/api/experiments/preview", json=body | {"features": ["z", "w"]})
+    assert bad.status_code == 400 and "z" in bad.json()["detail"] and "로버스트" in bad.json()["detail"]
+    exp = client.post("/api/experiments", json=body | {"features": ["x", "y", "s"]}).json()
+    assert exp["status"] == "error" and "공분산을 추정할 수 없습니다" in exp["error"]
+    exp = client.post("/api/experiments", json=body | {"features": ["x", "y", "s"], "hyperparams": {"robust": False}}).json()
+    assert exp["status"] == "success", exp.get("error")
+    warn = client.post("/api/experiments/preview", json=body | {"algorithm_id": "stat_outlier", "features": ["z", "w"]}).json()["warnings"]
+    assert any("IQR가 0" in w and "z" in w for w in warn)
+    if RSCRIPT:
+        rr = client.post(f"/api/experiments/{exp['id']}/r").json()
+        assert rr["comparison"]["verdict"]["level"] == "match", rr["comparison"]["agreement"]

@@ -414,3 +414,55 @@ df = pd.DataFrame({"hours": np.round(np.minimum(t_fail, t_end)), "failed": t_fai
                    "avg_temp": temp, "vibration": vib, "maintenance": maint})
 save(df, "machine_failure.csv")
 print("6단계 예제 저장 완료")
+
+# ================================================================ 7단계: 통계적 이상치 예제
+rng7 = np.random.default_rng(707)
+# 건강검진 측정값 1,500명 + 입력 오류 45건. 오류 중 일부는 한 열만 봐도 튀고(키·몸무게 칸 바뀜, 혈당 자릿수, 파운드 입력),
+# 일부는 각 값은 정상 범위인데 조합이 이상함(몸무게·허리둘레에 다른 사람 값) → 마할라노비스 거리가 필요
+n = 1500
+sex = rng7.choice(["F", "M"], n)
+male = sex == "M"
+height = np.where(male, rng7.normal(173, 6, n), rng7.normal(160, 5.5, n))
+bmi = rng7.normal(23.5, 3.2, n).clip(16, 38)
+weight = bmi * (height / 100) ** 2
+waist = 0.9 * weight * np.where(male, 0.95, 1.05) + rng7.normal(22, 2.5, n)
+sbp = 95 + 0.9 * bmi + rng7.normal(0, 10, n) + 8 * male
+dbp = 0.55 * sbp + rng7.normal(8, 5, n)
+glucose = 70 + 0.9 * bmi + rng7.gamma(4, 3.5, n)
+df = pd.DataFrame({"sex": sex, "height_cm": height.round(1), "weight_kg": weight.round(1), "waist_cm": waist.round(1),
+                   "sbp": sbp.round(), "dbp": dbp.round(), "glucose": glucose.round(), "entry_error": 0})
+err = rng7.choice(n, 45, replace=False)
+kind = np.arange(45) % 5
+q = df[["weight_kg", "waist_cm"]].quantile([0.1, 0.9])  # '흔한 범위' (10~90%)
+for i, k in zip(err, kind):
+    if k == 0:  # 키·몸무게 칸이 바뀜
+        df.loc[i, "height_cm"], df.loc[i, "weight_kg"] = float(df.loc[i, "weight_kg"]), float(df.loc[i, "height_cm"])
+    elif k == 1:  # 혈당 자릿수 오류
+        df.loc[i, "glucose"] *= 10
+    elif k == 2:  # 허리둘레에 다른 사람 값: 흔한 범위 안이지만 몸무게와 어긋남 (가벼우면 굵게, 무거우면 가늘게)
+        heavy = df.loc[i, "weight_kg"] > df["weight_kg"].median()
+        df.loc[i, "waist_cm"] = round(float(q.loc[0.1 if heavy else 0.9, "waist_cm"]) + rng7.uniform(-2, 2), 1)
+    elif k == 3:  # 몸무게에 다른 사람 값: 흔한 범위 안이지만 키·허리둘레와 어긋남
+        heavy = df.loc[i, "waist_cm"] > df["waist_cm"].median()
+        df.loc[i, "weight_kg"] = round(float(q.loc[0.1 if heavy else 0.9, "weight_kg"]) + rng7.uniform(-2, 2), 1)
+    else:  # 몸무게를 파운드로 입력
+        df.loc[i, "weight_kg"] = round(float(df.loc[i, "weight_kg"]) * 2.2046, 1)
+df.loc[err, "entry_error"] = 1
+df.insert(0, "person_id", [f"P{i:04d}" for i in range(1, n + 1)])
+save(df, "health_checkup.csv")
+
+# 웹사이트 일별 방문자 2년(731일): 추세 + 요일 주기 + 완만한 연간 변동 + 사건 14건(봇·이벤트 급증, 서버 장애 급감)
+d = pd.date_range("2023-01-01", "2024-12-31", freq="D")
+n = len(d)
+t = np.arange(n)
+dow = np.array([1.0, 1.08, 1.1, 1.06, 0.98, 0.72, 0.66])[d.day_of_week]  # 월~일 (주말에 적음)
+base = (5200 + 3.2 * t + 450 * np.sin(2 * np.pi * (t - 60) / 365.25)) * dow
+visits = base * np.exp(rng7.normal(0, 0.035, n))
+incident = np.zeros(n, dtype=int)
+days = np.sort(rng7.choice(np.arange(20, n - 5), 14, replace=False))
+for k, i in enumerate(days):
+    visits[i] *= rng7.uniform(1.45, 1.9) if k % 7 < 4 else rng7.uniform(0.25, 0.55)  # 급증 8건, 급감 6건
+    incident[i] = 1
+df = pd.DataFrame({"date": d.strftime("%Y-%m-%d"), "visitors": visits.round(), "incident": incident})
+save(df, "web_traffic.csv")
+print("7단계 예제 저장 완료")
