@@ -334,18 +334,48 @@ export interface Experiment {
 
 type HPVal = number | string | boolean
 /** 하이퍼파라미터 자동 탐색 결과 (학습 데이터 교차검증으로 비교한 후보 조합) */
+export type TuneMethod = 'random' | 'grid' | 'halving' | 'sobol' | 'tpe' | 'gp' | 'cmaes'
+export type TuneKind = 'binary' | 'multiclass' | 'regression'
+export interface TuneOptions { nIter: number; method: TuneMethod; scoring: string; prune: boolean }
+export const TUNE_METHODS: { id: TuneMethod; label: string; help: string; range?: boolean }[] = [
+  { id: 'random', label: '무작위 탐색', help: '후보 목록에서 조합을 무작위로 뽑아 비교합니다. 빠르고 무난한 기본값.' },
+  { id: 'grid', label: '격자 탐색 (모든 조합)', help: '후보 목록의 모든 조합을 시험합니다. 조합 수는 고정이고, 하이퍼파라미터가 많으면 오래 걸립니다.' },
+  { id: 'halving', label: '연속 절반 버리기 (Halving)', help: '조합 수의 3배 후보를 적은 행으로 먼저 평가하고, 상위 1/3만 남겨 행을 늘려 다시 평가합니다. 큰 데이터에서 시간 대비 효율이 좋습니다.' },
+  { id: 'sobol', label: '준난수 (Sobol)', help: '범위 안을 고르게 덮도록 뽑습니다. 적은 횟수에서 무작위보다 빈틈이 적습니다.', range: true },
+  { id: 'tpe', label: '베이지안 최적화 (TPE)', help: '지금까지 점수가 좋았던 쪽을 집중해서 탐색합니다 (Optuna 기본 방식). 후보 목록 사이 값도 시험합니다.', range: true },
+  { id: 'gp', label: '베이지안 최적화 (가우시안 프로세스)', help: '점수 지도를 추정해 가장 유망한 곳을 고릅니다. 시험 횟수가 적을 때 강하지만 계산이 무겁습니다 (PyTorch 필요).', range: true },
+  { id: 'cmaes', label: '진화 전략 (CMA-ES)', help: '좋은 조합 주변으로 탐색 분포를 옮겨 갑니다. 연속 값이 많을 때 강하고, 범주형 값은 무작위로 뽑습니다.', range: true },
+]
+export const TUNE_SCORING: Record<TuneKind, { id: string; label: string }[]> = {
+  binary: [{ id: 'roc_auc', label: 'ROC-AUC' }, { id: 'average_precision', label: 'PR-AUC (불균형에 유리)' }, { id: 'f1', label: 'F1' },
+    { id: 'balanced_accuracy', label: '균형 정확도' }, { id: 'accuracy', label: '정확도' }],
+  multiclass: [{ id: 'accuracy', label: '정확도' }, { id: 'balanced_accuracy', label: '균형 정확도' }, { id: 'f1_macro', label: 'F1 (macro)' }],
+  regression: [{ id: 'r2', label: 'R²' }, { id: 'neg_root_mean_squared_error', label: 'RMSE (작을수록 좋음)' }, { id: 'neg_mean_absolute_error', label: 'MAE (작을수록 좋음)' }],
+}
+export const TUNE_SCORE_LABEL: Record<string, string> = {
+  roc_auc: 'ROC-AUC', accuracy: '정확도', r2: 'R²', average_precision: 'PR-AUC', f1: 'F1', f1_macro: 'F1(macro)',
+  balanced_accuracy: '균형 정확도', neg_root_mean_squared_error: '−RMSE', neg_mean_absolute_error: '−MAE',
+}
+export type TuneState = 'complete' | 'pruned' | 'failed' | 'eliminated'
 export interface Tuning {
-  scoring: 'roc_auc' | 'accuracy' | 'r2'
+  method?: TuneMethod
+  prune?: boolean
+  scoring: string
   folds: number
   n_iter: number
   n_candidates: number
   n_train: number
   search: Record<string, HPVal[]>
+  space?: Record<string, { kind: 'cat'; choices: HPVal[] } | { kind: 'int' | 'float'; low: number; high: number; log: boolean }>
   best_params: Record<string, HPVal>
   best: number
   current: number | null
   n_failed?: number
-  trials: { params: Record<string, HPVal>; mean: number | null; std: number | null; current: boolean }[]
+  n_pruned?: number
+  importance?: Record<string, number> | null
+  halving_note?: string | null
+  history?: { order: number; mean: number | null; state: TuneState; partial: number | null; folds_done: number; stage: number | null; n_rows: number | null }[]
+  trials: { params: Record<string, HPVal>; mean: number | null; std: number | null; current: boolean; order?: number; state?: TuneState; stage?: number; n_rows?: number; survived?: boolean }[]
   runtime_sec: number
   code: string
 }
@@ -480,7 +510,8 @@ export const api = {
   preview: (spec: ExperimentSpec) =>
     request<{ code: { python: string; r: string }; warnings: string[]; task: Task }>('/experiments/preview', json(spec)),
   run: (spec: ExperimentSpec) => request<Experiment>('/experiments', json(spec)),
-  tune: (spec: ExperimentSpec, nIter: number) => request<Experiment>('/experiments/tune', json({ ...spec, n_iter: nIter })),
+  tune: (spec: ExperimentSpec, o: TuneOptions) =>
+    request<Experiment>('/experiments/tune', json({ ...spec, n_iter: o.nIter, method: o.method, scoring: o.scoring, prune: o.prune })),
   experiments: (datasetId: string) => request<ExperimentSummary[]>(`/experiments?dataset_id=${encodeURIComponent(datasetId)}`),
   experiment: (id: number) => request<Experiment>(`/experiments/${id}`),
   codeUrl: (id: number, lang: 'python' | 'r') => `/api/experiments/${id}/code/${lang}`,

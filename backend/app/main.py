@@ -170,7 +170,11 @@ def tune_experiment(payload: dict):
         n_iter = int(payload.get("n_iter") or 20)
     except (TypeError, ValueError):
         raise HTTPException(400, "탐색 조합 수는 숫자여야 합니다.") from None
-    code = codegen.generate_tune(spec, n_iter)
+    method = payload.get("method") or "random"
+    scoring = payload.get("scoring") or None
+    if not isinstance(method, str) or (scoring is not None and not isinstance(scoring, str)):
+        raise HTTPException(400, "탐색 방식과 기준 점수는 이름(문자열)이어야 합니다.")
+    code = codegen.generate_tune(spec, n_iter, method, bool(payload.get("prune")), scoring)
     with runner.session():  # 탐색과 최종 실행 사이에도 다른 실행을 막고, 중지 요청을 반영한다
         workdir = Path(tempfile.mkdtemp(prefix="tune_", dir=EXPERIMENTS_DIR))
         try:
@@ -181,7 +185,7 @@ def tune_experiment(payload: dict):
             raise HTTPException(409, "실행을 중지했습니다.")
         if not run.ok or not (run.result or {}).get("tuning"):
             raise HTTPException(500, f"자동 탐색 실패: {run.error or '결과가 없습니다'}")
-        tuning = {**run.result["tuning"], "n_iter": n_iter, "runtime_sec": round(run.runtime_sec, 2), "code": code}
+        tuning = {**run.result["tuning"], "n_iter": n_iter, "runtime_sec": round(run.runtime_sec, 2), "code": code}  # method·prune·history·importance 포함
         best = codegen.build_spec({**payload, "hyperparams": tuning["best_params"]})
         if runner.session_cancelled():
             raise HTTPException(409, "실행을 중지했습니다.")

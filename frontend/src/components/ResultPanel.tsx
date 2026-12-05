@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import type { Algorithm, ChatAction, DatasetPayload, Experiment, ExperimentResult, RRun, Tuning } from '../api'
 import type { Chat } from '../useChat'
-import { METRIC_LABEL, api, fmt, isUnsupervised } from '../api'
+import { METRIC_LABEL, TUNE_METHODS, TUNE_SCORE_LABEL, api, fmt, isUnsupervised } from '../api'
 import { highlight } from '../highlight'
 import { ChatPanel } from './ChatPanel'
 import { ModelPredict } from './ModelPredict'
@@ -330,33 +330,42 @@ function Unsupervised({ exp, r, onNotify, onDataset }: { exp: Experiment; r: Exp
   )
 }
 
-const SCORE_LABEL: Record<string, string> = { roc_auc: 'ROC-AUC', accuracy: '정확도', r2: 'R²' }
+const SCORE_LABEL = TUNE_SCORE_LABEL
+const STATE_TEXT = { pruned: '조기 중단', failed: '학습 실패', eliminated: '적은 행에서 학습 실패', complete: '' } as const
 
 function TuningView({ t }: { t: Tuning }) {
   const cur = t.trials.find((x) => x.current)?.params ?? {}
   const keys = Object.keys(t.search)
   const top = t.trials.slice(0, 10)
   const curRank = t.trials.findIndex((x) => x.current) + 1
+  const curT = t.trials.find((x) => x.current)
+  const methodLabel = TUNE_METHODS.find((m) => m.id === (t.method ?? 'random'))?.label ?? '무작위 탐색'
+  const curMissing = curT?.state === 'pruned' ? '현재 설정은 조기 중단' : t.method === 'halving' && curT?.state === 'complete' ? '현재 설정은 앞 단계에서 탈락' : '현재 설정은 학습 실패'
+
   return (
     <div className="tuning">
       <div className="tuning-head">
-        <b>🎯 자동 탐색</b> — 후보 {t.n_candidates}개 · 학습 데이터 {t.n_train}행 {t.folds}겹 교차검증 {SCORE_LABEL[t.scoring]} ·{' '}
-        {t.current == null ? '현재 설정은 학습 실패' : <>현재 설정 {fmt(t.current)}</>} → <b>최적 {fmt(t.best)}</b>
+        <b>🎯 자동 탐색</b> <span className="badge">{methodLabel}{t.prune ? ' + 조기 중단' : ''}</span> — 후보 {t.n_candidates}개 · 학습 데이터 {t.n_train}행 {t.folds}겹 교차검증 {SCORE_LABEL[t.scoring] ?? t.scoring} ·{' '}
+        {t.current == null ? curMissing : <>현재 설정 {fmt(t.current)}</>} → <b>최적 {fmt(t.best)}</b>
         {t.current != null && <> ({t.best - t.current >= 0 ? '+' : ''}{fmt(t.best - t.current)})</>} · {t.runtime_sec}초
         {!!t.n_failed && <> · 실패 {t.n_failed}개 제외</>}
-        <div className="muted small">탐색에는 테스트 데이터를 쓰지 않았습니다. 위 테스트 지표는 최적값으로 학습한 모델의 성능입니다.</div>
+        {!!t.n_pruned && <> · 조기 중단 {t.n_pruned}개</>}
+        <div className="muted small">탐색에는 테스트 데이터를 쓰지 않았습니다. 위 테스트 지표는 최적값으로 학습한 모델의 성능입니다.
+          {t.scoring.startsWith('neg_') && ' 오차 기준은 마이너스를 붙여 0에 가까울수록(클수록) 좋습니다.'}
+          {t.method === 'halving' && ' 순위는 마지막 단계(가장 많은 행)까지 살아남은 후보끼리 매겼습니다.'}
+          {t.halving_note && ` ${t.halving_note}`}</div>
       </div>
       <table className="tbl cmp">
         <thead><tr><th>순위</th><th>CV {SCORE_LABEL[t.scoring]} (평균 ± 표준편차)</th>{keys.map((k) => <th key={k}>{k}</th>)}</tr></thead>
         <tbody>
           {top.map((x, i) => (
             <tr key={i} className={i === 0 ? 'sig' : x.current ? 'cur' : ''}>
-              <td>{i + 1}{i === 0 ? ' 최적' : ''}{x.current ? ' (현재)' : ''}</td>
-              <td>{x.mean == null ? '학습 실패' : <>{fmt(x.mean)} ± {fmt(x.std)}</>}</td>
-              {keys.map((k) => <td key={k} className={x.params[k] !== cur[k] ? 'changed' : 'muted'}>{String(x.params[k])}</td>)}
+              <td>{x.survived === false ? <span className="muted">{x.n_rows}행 단계 탈락</span> : x.mean == null ? '—' : <>{i + 1}{i === 0 ? ' 최적' : ''}</>}{x.current ? ' (현재)' : ''}</td>
+              <td>{x.mean == null ? STATE_TEXT[x.state ?? 'failed'] || '학습 실패' : <>{fmt(x.mean)} ± {fmt(x.std)}</>}</td>
+              {keys.map((k) => <td key={k} className={x.params[k] !== cur[k] ? 'changed' : 'muted'}>{typeof x.params[k] === 'number' ? fmt(x.params[k] as number, 4) : String(x.params[k])}</td>)}
             </tr>
           ))}
-          {curRank > 10 && <tr className="cur"><td colSpan={2 + keys.length}>현재 설정은 {t.current == null ? '학습 실패' : `${curRank}위 (${fmt(t.current)})`}</td></tr>}
+          {curRank > 10 && <tr className="cur"><td colSpan={2 + keys.length}>{t.current == null ? curMissing : `현재 설정은 ${curRank}위 (${fmt(t.current)})`}</td></tr>}
         </tbody>
       </table>
       <details className="tune-code">

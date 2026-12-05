@@ -313,7 +313,12 @@ input[type='range'], input[type='checkbox'], input[type='radio'] { accent-color:
   margin: 6px 0 10px; border: 1px dashed var(--signal-line); border-radius: var(--r-md); padding: 9px 11px;
   font-size: var(--fs-sm); display: flex; flex-direction: column; gap: 6px; background: var(--signal-soft);
 }
-.tune-row { display: flex; gap: 6px; }
+.tune-row { display: flex; gap: 6px; align-items: center; }
+.tune-field { display: grid; grid-template-columns: 3em 1fr; align-items: center; gap: 6px; font-size: 12.5px; }
+.tune-field select { padding: 4px 6px; min-width: 0; }
+.tune-help { margin: -2px 0 0 calc(3em + 6px); line-height: 1.45; }
+.tune-prune { font-size: 12.5px; }
+.tune-grid { flex: 1; font-size: 12.5px; }
 .tune-row select { flex: 1; padding: 4px 6px; }
 .tune-row button { background: var(--signal); border-color: var(--signal); color: #fff; font-weight: 600; }
 .tune-row button:hover:not(:disabled) { background: var(--signal-hover); border-color: var(--signal-hover); color: #fff; }

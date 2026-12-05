@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { Algorithm, ChatAction, DatasetPayload, Example, Experiment, ExperimentSpec, ExperimentSummary, Part, RRun, Task } from './api'
+import type { Algorithm, ChatAction, DatasetPayload, Example, Experiment, ExperimentSpec, ExperimentSummary, Part, RRun, Task, TuneKind, TuneOptions } from './api'
 import { TASK_LABEL, api, fmt, isUnsupervised } from './api'
 import { DataPanel } from './components/DataPanel'
 import { ModelPanel } from './components/ModelPanel'
@@ -416,13 +416,13 @@ export default function App() {
   }
 
   // ---------------------------------------------------------- 자동 탐색: 탐색 → 최적값으로 실행 (엔진이 한 번에)
-  const tune = async (nIter: number) => {
+  const tune = async (opts: TuneOptions) => {
     if (!spec || running) return
     const submitted = specKey
     setRunning(true)
     setTuning(true)
     try {
-      const exp = await api.tune(spec, nIter)
+      const exp = await api.tune(spec, opts)
       if (datasetRef.current !== spec.dataset_id) return
       if (specKeyRef.current === submitted) {
         showExperiment(exp) // 최적값을 제어판에 반영
@@ -434,7 +434,7 @@ export default function App() {
       }
       setResTab(exp.status === 'success' ? 'summary' : 'hermes')
       const t = exp.tuning
-      if (t) notify(`자동 탐색 완료: 교차검증 ${fmt(t.current)} → ${fmt(t.best)}. 최적값으로 실험 #${exp.id}을 실행했습니다.`)
+      if (t) notify(`자동 탐색 완료: 교차검증 ${t.current == null ? '현재 설정 비교 불가' : fmt(t.current)} → ${fmt(t.best)}. 최적값으로 실험 #${exp.id}을 실행했습니다.`)
       refreshHistory(spec.dataset_id)
     } catch (e) {
       notify((e as Error).message)
@@ -444,6 +444,9 @@ export default function App() {
     }
   }
   const tuneBlocked = running ? '실행 중입니다' : unsupervised ? (effectiveTask === 'reduction' ? '차원축소는 자동 탐색 대신 결과의 스크리 그래프·이웃 보존도를 참고하세요' : '비지도학습은 자동 탐색 대신 결과의 군집 수 비교 그래프를 참고하세요') : algo?.template === 'select' ? '특성 선택은 자동 탐색 대신 고를 피처 수를 바꿔 기준 모델 성능을 비교하세요' : tsMode ? '시계열은 ARIMA의 [차수 자동 탐색]을 켜거나 검증 RMSE로 설정을 비교하세요' : svMode ? '생존분석은 하이퍼파라미터 탐색 대상이 아닙니다 — 변수 구성을 바꿔 일치도·AIC를 비교하세요' : recMode ? '추천은 자동 탐색 대신 설정을 바꿔 가며 NDCG@K를 비교하세요 (실험 비교 탭)' : previewError ?? (!spec ? '데이터와 모델을 먼저 고르세요' : null)
+
+  const targetUnique = cols.find((c) => c.name === target)?.unique ?? 0
+  const tuneKind: TuneKind = effectiveTask === 'regression' ? 'regression' : targetUnique === 2 ? 'binary' : 'multiclass'
 
   const closeSettings = useCallback(() => setShowSettings(false), [])
   const algoName = (id: string) => allAlgos.find((a) => a.id === id)?.name ?? id
@@ -604,7 +607,7 @@ export default function App() {
         <ModelPanel
           parts={parts} partId={partId} onPart={setPartId} algoId={algoId} onAlgo={selectAlgo}
           availability={availability} advice={advice} hp={hp} onHp={(k, v) => setHp((h) => ({ ...h, [k]: v }))}
-          onResetHp={() => algo && setHp(defaultsOf(algo))} task={effectiveTask} onTune={tune} tuneBlocked={tuneBlocked}
+          onResetHp={() => algo && setHp(defaultsOf(algo))} task={effectiveTask} onTune={tune} tuneBlocked={tuneBlocked} tuneKind={tuneKind}
         />
         <VizPanel
           payload={payload} target={unsupervised ? reference : target} task={effectiveTask} experiment={experiment} history={history} algoName={algoName}

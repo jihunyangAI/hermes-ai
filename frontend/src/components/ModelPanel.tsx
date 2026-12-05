@@ -1,7 +1,7 @@
 import type React from 'react'
 import { useEffect, useState } from 'react'
-import type { Algorithm, ComponentStatus, HyperParam, Part, Task } from '../api'
-import { TASK_LABEL, api } from '../api'
+import type { Algorithm, ComponentStatus, HyperParam, Part, Task, TuneKind, TuneMethod, TuneOptions } from '../api'
+import { TASK_LABEL, TUNE_METHODS, TUNE_SCORING, api } from '../api'
 
 type HPValue = number | string | boolean
 
@@ -17,8 +17,9 @@ interface Props {
   onHp: (key: string, v: HPValue) => void
   onResetHp: () => void
   task: Task
-  onTune: (nIter: number) => void
+  onTune: (o: TuneOptions) => void
   tuneBlocked: string | null // null = 탐색 가능, 문자열 = 불가 사유
+  tuneKind: TuneKind
 }
 
 // 파트마다 고유 색: 탭·선택된 모델 카드에 써서 지금 어느 파트를 보고 있는지 바로 구분
@@ -32,7 +33,16 @@ export function ModelPanel(p: Props) {
   const algo = part?.algorithms.find((a) => a.id === p.algoId) ?? p.parts.flatMap((x) => x.algorithms).find((a) => a.id === p.algoId)
   const params = (algo?.hyperparameters ?? []).filter((h) => !h.tasks || h.tasks.includes(p.task))
   const [nIter, setNIter] = useState(20)
+  const [method, setMethod] = useState<TuneMethod>('random')
+  const [scoring, setScoring] = useState('')
+  const [prune, setPrune] = useState(false)
   const tunable = algo?.template === 'ml' && params.some((h) => h.search && h.search.length > 1)
+  const scorings = TUNE_SCORING[p.tuneKind]
+  const score = scorings.some((s) => s.id === scoring) ? scoring : scorings[0].id // 문제 종류가 바뀌면 기본 기준으로
+  const gridSize = params.filter((h) => h.search && h.search.length > 1).reduce((n, h) => n * (h.search?.length ?? 1), 1)
+  const GRID_MAX = 500
+  const m = TUNE_METHODS.find((x) => x.id === method)!
+  const tuneOff = p.tuneBlocked ?? (method === 'grid' && gridSize > GRID_MAX ? `격자 조합이 ${gridSize.toLocaleString()}개로 너무 많습니다 (최대 ${GRID_MAX}). 다른 방식을 고르세요.` : null)
 
   return (
     <section className="panel model-panel">
@@ -86,19 +96,47 @@ export function ModelPanel(p: Props) {
       {algo?.requires?.map((c) => <RequiresBox key={`${algo.id}-${c}`} id={c} />)}
       {algo?.r_support === false && <p className="muted py-only">ⓘ Python 전용 모델 — R 코드와 Python vs R 비교는 없습니다.</p>}
       {tunable && (
-        <div className="tune-box" title={p.tuneBlocked ?? '학습 데이터 교차검증으로 후보 조합을 비교한 뒤, 가장 좋은 값으로 실험을 실행합니다'}>
+        <div className="tune-box" title={tuneOff ?? '학습 데이터 교차검증으로 후보 조합을 비교한 뒤, 가장 좋은 값으로 실험을 실행합니다'}>
           <div>
             <b>🎯 자동 탐색</b>
             <span className="muted"> — 여러 조합을 교차검증으로 비교해 최적값으로 실행</span>
           </div>
-          <div className="tune-row">
-            <select value={nIter} onChange={(e) => setNIter(+e.target.value)}>
-              <option value={10}>빠르게 (10조합)</option>
-              <option value={20}>보통 (20조합)</option>
-              <option value={40}>넓게 (40조합)</option>
+          <label className="tune-field">
+            <span>방식</span>
+            <select value={method} onChange={(e) => setMethod(e.target.value as TuneMethod)}>
+              <optgroup label="후보 목록에서">
+                {TUNE_METHODS.filter((x) => !x.range).map((x) => <option key={x.id} value={x.id}>{x.label}</option>)}
+              </optgroup>
+              <optgroup label="범위 안에서 (Optuna)">
+                {TUNE_METHODS.filter((x) => x.range).map((x) => <option key={x.id} value={x.id}>{x.label}</option>)}
+              </optgroup>
             </select>
-            <button disabled={!!p.tuneBlocked} onClick={() => p.onTune(nIter)}>탐색 후 실행</button>
+          </label>
+          <p className="muted small tune-help">{m.help}</p>
+          <label className="tune-field">
+            <span>기준</span>
+            <select value={score} onChange={(e) => setScoring(e.target.value)}>
+              {scorings.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
+            </select>
+          </label>
+          {m.range && (
+            <label className="check tune-prune" title="폴드마다 중간 점수를 보고, 다른 조합보다 확연히 나쁘면 나머지 폴드를 건너뜁니다 (Hyperband). 중단된 조합은 순위에서 빠집니다.">
+              <input type="checkbox" checked={prune} onChange={(e) => setPrune(e.target.checked)} /> 가망 없는 조합은 일찍 중단 (Hyperband)
+            </label>
+          )}
+          <div className="tune-row">
+            {method === 'grid' ? (
+              <span className={`tune-grid ${gridSize > GRID_MAX ? 'bad-text' : 'muted'}`}>모든 조합 {gridSize.toLocaleString()}개</span>
+            ) : (
+              <select value={nIter} onChange={(e) => setNIter(+e.target.value)} aria-label="조합 수">
+                <option value={10}>빠르게 ({method === 'halving' ? '30후보' : '10조합'})</option>
+                <option value={20}>보통 ({method === 'halving' ? '60후보' : '20조합'})</option>
+                <option value={40}>넓게 ({method === 'halving' ? '120후보' : '40조합'})</option>
+              </select>
+            )}
+            <button disabled={!!tuneOff} onClick={() => p.onTune({ nIter, method, scoring: score, prune: prune && !!m.range })}>탐색 후 실행</button>
           </div>
+          {tuneOff && !p.tuneBlocked && <p className="bad-text small">{tuneOff}</p>}
         </div>
       )}
       <div className="hp-list">

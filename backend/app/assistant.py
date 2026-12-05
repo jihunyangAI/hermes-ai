@@ -306,8 +306,9 @@ def build_context(dataset_id: str, current: dict | None, experiment_id: int | No
             }
             if t := exp.get("tuning"):  # 자동 탐색 후 실행한 실험: 탐색 요약 (코드·전체 후보 목록은 빼고)
                 ctx["shown_experiment"]["tuning"] = _round({
-                    k: t.get(k) for k in ("scoring", "folds", "n_candidates", "current", "best", "best_params", "search")
-                } | {"top_trials": t["trials"][:5]})
+                    k: t.get(k) for k in ("method", "prune", "scoring", "folds", "n_candidates", "n_failed", "n_pruned", "current", "best",
+                                          "best_params", "search", "importance")
+                } | {"top_trials": [{k: x.get(k) for k in ("params", "mean", "std")} for x in t["trials"][:5]]})
     hist = store.list_experiments(dataset_id)[:15]
     if hist:
         ctx["experiment_history"] = [_round({k: h.get(k) for k in ("id", "algorithm_id", "target", "task", "status",

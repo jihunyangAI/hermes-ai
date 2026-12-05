@@ -956,14 +956,56 @@ def r_unsupported(algo: dict) -> str:
 
 
 TUNE_ITERS = (10, 20, 40)
+# 탐색 방식: 목록 후보(무작위·격자·연속 절반 버리기) / 범위 탐색(Optuna: 준난수·TPE·가우시안 프로세스·CMA-ES)
+TUNE_METHODS = ("random", "grid", "halving", "sobol", "tpe", "gp", "cmaes")
+OPTUNA_METHODS = ("sobol", "tpe", "gp", "cmaes")
+GRID_MAX = 500  # 격자 탐색 최대 조합 수
+# 탐색 기준 점수 (모두 클수록 좋음 — 오차는 sklearn 관례대로 음수)
+TUNE_SCORING = {
+    "binary": ("roc_auc", "average_precision", "f1", "balanced_accuracy", "accuracy"),
+    "multiclass": ("accuracy", "balanced_accuracy", "f1_macro"),
+    "regression": ("r2", "neg_root_mean_squared_error", "neg_mean_absolute_error"),
+}
 
 
-def tune_scoring(spec: Spec) -> str:
-    """탐색 기준 점수 (클수록 좋음): 이진 분류 ROC-AUC, 다중 분류 정확도, 회귀 R²."""
+def tune_scoring(spec: Spec, requested: str | None = None) -> str:
+    """탐색 기준 점수. 기본: 이진 분류 ROC-AUC, 다중 분류 정확도, 회귀 R². requested가 있으면 이 문제에 맞는지 확인."""
     if spec.task == "regression":
-        return "r2"
-    n_classes = datasets.read_dataset(spec.dataset)[spec.target].dropna().astype(str).nunique()
-    return "roc_auc" if n_classes == 2 else "accuracy"
+        kind = "regression"
+    else:
+        n_classes = datasets.read_dataset(spec.dataset)[spec.target].dropna().astype(str).nunique()
+        kind = "binary" if n_classes == 2 else "multiclass"
+    if not requested:
+        return TUNE_SCORING[kind][0]
+    if requested not in TUNE_SCORING[kind]:
+        raise SpecError(f"'{requested}'은(는) 이 문제의 탐색 기준으로 쓸 수 없습니다. 가능한 기준: {', '.join(TUNE_SCORING[kind])}")
+    return requested
+
+
+def tune_space(spec: Spec, search: dict) -> dict:
+    """범위 탐색(Optuna)용 공간: 수치는 후보 목록의 최소~최대(지금 값이 밖이면 넓힘, 10배 이상 차이면 로그 눈금),
+    범주·'0 = 제한 없음/자동' 같은 특수값이 있는 정수는 후보 목록 그대로."""
+    space = {}
+    hps = {h["key"]: h for h in spec.algo["hyperparameters"]}
+    for k, vals in search.items():
+        h, cur = hps[k], spec.hyperparams.get(k)
+        numeric = all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in vals)
+        zero_special = 0 in vals and (h["type"] == "int" or "0 =" in str(h.get("label", "")) or "0=" in str(h.get("label", "")))
+        if not numeric or h["type"] not in ("int", "float") or zero_special:
+            choices = list(vals) + ([cur] if cur is not None and cur not in vals else [])
+            space[k] = {"kind": "cat", "choices": choices}
+            continue
+        lo, hi = min(vals), max(vals)
+        if isinstance(cur, (int, float)) and not isinstance(cur, bool):
+            lo, hi = min(lo, cur), max(hi, cur)
+        if h.get("min") is not None:
+            lo = max(lo, h["min"])
+        if h.get("max") is not None:
+            hi = min(hi, h["max"])
+        kind = "int" if h["type"] == "int" else "float"
+        space[k] = {"kind": kind, "low": int(lo) if kind == "int" else float(lo), "high": int(hi) if kind == "int" else float(hi),
+                    "log": bool(lo > 0 and hi / lo >= 10)}
+    return space
 
 
 def search_space(spec: Spec) -> dict:
@@ -980,14 +1022,25 @@ def search_space(spec: Spec) -> dict:
     return space
 
 
-def generate_tune(spec: Spec, n_iter: int) -> str:
+def generate_tune(spec: Spec, n_iter: int, method: str = "random", prune: bool = False, scoring: str | None = None) -> str:
     if spec.algo["template"] != "ml":
         raise SpecError("자동 탐색은 머신러닝 모델에서만 쓸 수 있습니다. 통계 모델은 하이퍼파라미터보다 모형 설정(변수·링크 함수 등)이 중요합니다.")
     if n_iter not in TUNE_ITERS:
         raise SpecError(f"탐색 조합 수는 {', '.join(map(str, TUNE_ITERS))} 중 하나여야 합니다.")
+    if method not in TUNE_METHODS:
+        raise SpecError(f"알 수 없는 탐색 방식입니다: {method}")
     space = search_space(spec)
     if not space:
         raise SpecError(f"{spec.algo['name']}에는 탐색할 하이퍼파라미터가 없습니다.")
+    if method == "grid":
+        n_grid = 1
+        for v in space.values():
+            n_grid *= len(v)
+        if n_grid > GRID_MAX:
+            raise SpecError(f"격자 탐색 조합이 {n_grid:,}개로 너무 많습니다 (최대 {GRID_MAX}). 무작위·TPE처럼 일부만 시험하는 방식을 고르세요.")
+    if method == "gp" and not components.installed("torch"):
+        raise SpecError("가우시안 프로세스 방식은 PyTorch(선택 설치 구성요소)가 필요합니다. 신경망 › PyTorch MLP에서 설치한 뒤 쓰거나 TPE를 고르세요.")
+    prune = bool(prune) and method in OPTUNA_METHODS
     folds = spec.cv_folds or 3
     if spec.task == "classification":
         n_min = datasets.read_dataset(spec.dataset)[spec.target].dropna().astype(str).value_counts().min()
@@ -1002,7 +1055,8 @@ def generate_tune(spec: Spec, n_iter: int) -> str:
         "test_size": spec.test_size, "seed": spec.seed, "cv_folds": 0, "scaled": spec.algo["id"] in SCALED,
         "permutation": spec.algo["id"] in PERMUTATION, "coef": spec.algo["id"] in COEF, "progress": {"fit": 5, "eval": 95},
         "created": datetime.now().strftime("%Y-%m-%d %H:%M"), "pip_packages": pip_packages, "r_packages": r_packages,
-        "search": space, "n_iter": n_iter, "folds": folds, "scoring": tune_scoring(spec),
+        "search": space, "n_iter": n_iter, "folds": folds, "scoring": tune_scoring(spec, scoring), "grid_max": GRID_MAX,
+        "method": method, "prune": prune, "space": tune_space(spec, space) if method in OPTUNA_METHODS else {},
     }
     return _env.get_template("python/tune.py.j2").render(ctx)
 

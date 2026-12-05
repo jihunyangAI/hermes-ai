@@ -1,19 +1,47 @@
 {% include "python/_ml_prep.j2" %}
-# 4. 하이퍼파라미터 자동 탐색 (무작위 탐색 + {{ folds }}겹 교차검증)
+{% set METHOD_TEXT = {"random": "무작위 탐색", "grid": "격자 탐색", "halving": "연속 절반 버리기(Successive Halving)",
+                      "sobol": "준난수(Sobol) 탐색", "tpe": "베이지안 최적화(TPE)", "gp": "베이지안 최적화(가우시안 프로세스)",
+                      "cmaes": "진화 전략(CMA-ES)"} %}
+# 4. 하이퍼파라미터 자동 탐색 ({{ METHOD_TEXT[method] }}{{ " + 조기 중단(Hyperband)" if prune else "" }} · {{ folds }}겹 교차검증)
 #    테스트 데이터는 쓰지 않는다: 학습 데이터 안에서만 교차검증으로 후보를 비교하고,
 #    찾은 최적값으로 학습한 모델의 테스트 점수는 헤르메스가 이어서 실행하는 실험에서 확인한다.
-from sklearn.base import clone
-from sklearn.model_selection import {{ "StratifiedKFold" if is_clf else "KFold" }}, ParameterSampler, cross_val_score
+import itertools
+import warnings
 
+from sklearn.base import BaseEstimator, clone
+from sklearn.metrics import get_scorer
+from sklearn.model_selection import {{ "StratifiedKFold" if is_clf else "KFold" }}, ParameterSampler
+{% if method == "halving" %}
+from sklearn.experimental import enable_halving_search_cv  # noqa: F401 - HalvingGridSearchCV를 켜는 import
+from sklearn.model_selection import HalvingGridSearchCV
+from sklearn.base import {{ "ClassifierMixin" if is_clf else "RegressorMixin" }}
+from sklearn.utils.metaestimators import available_if
+{% endif %}
+{% if method in ("sobol", "tpe", "gp", "cmaes") %}
+import optuna
+
+optuna.logging.set_verbosity(optuna.logging.WARNING)
+{% endif %}
+
+METHOD = {{ method|py }}
 BASE = {{ hp|py }}  # 제어판의 현재 값 (탐색 후보 1번)
 SEARCH = {  # 탐색할 값 후보 (헤르메스 레지스트리의 search 목록)
 {% for k, vals in search.items() %}
     {{ k|py }}: {{ vals|py }},
 {% endfor %}
 }
-N_ITER = {{ n_iter }}  # 무작위로 뽑을 조합 수
+{% if space %}
+# 범위 탐색 공간: 수치는 후보 목록의 최소~최대 사이 아무 값 (10배 이상 차이 나면 로그 눈금), 범주는 후보 그대로
+SPACE = {
+{% for k, s in space.items() %}
+    {{ k|py }}: {{ s|py }},
+{% endfor %}
+}
+{% endif %}
+N_ITER = {{ n_iter }}  # {{ "처음 후보 수 = N_ITER × 3 (적은 행으로 시작해 살아남은 후보만 행을 늘려 다시 평가)" if method == "halving" else "격자 탐색은 모든 조합을 시험하므로 쓰지 않음" if method == "grid" else "시험할 조합 수" }}
 FOLDS = {{ folds }}
-SCORING = {{ scoring|py }}  # 클수록 좋은 점수
+SCORING = {{ scoring|py }}  # 클수록 좋은 점수 (오차는 음수로 바꿔 클수록 좋게)
+PRUNE = {{ prune|py }}  # 조기 중단: 앞쪽 폴드 점수가 나쁘면 나머지 폴드를 건너뜀
 
 
 def make_estimator(hp):
@@ -127,45 +155,268 @@ def make_model(hp):
     return Pipeline([("preprocess", clone(preprocess)), ("model", make_estimator(hp))])
 
 
-# 후보: 현재 설정 + 무작위 조합 (같은 조합은 한 번만)
-candidates = [dict(BASE)]
-for c in ParameterSampler(SEARCH, n_iter=N_ITER, random_state=SEED):
-    hp = {**BASE, **c}
-    if hp not in candidates:
-        candidates.append(hp)
 splitter = {{ "StratifiedKFold" if is_clf else "KFold" }}(n_splits=FOLDS, shuffle=True, random_state=SEED)
+scorer = get_scorer(SCORING)
 {% if algo.id == "knn" %}
-fold_train = len(X_train) - -(-len(X_train) // FOLDS)  # 교차검증 한 조각의 학습 행 수 (가장 작은 경우)
-candidates = [hp for i, hp in enumerate(candidates) if i == 0 or hp["n_neighbors"] <= fold_train]  # 이웃 수는 학습 행 이하
+fold_train = len(X_train) - -(-len(X_train) // FOLDS)  # 교차검증 한 조각의 학습 행 수 (가장 작은 경우) — 이웃 수는 이 이하
 {% endif %}
 
-trials = []
+
+def ok_params(hp):
+{% if algo.id == "knn" %}
+    return hp["n_neighbors"] <= fold_train
+{% else %}
+    return True
+{% endif %}
+
+
+def _rows(a, idx):
+    return a.iloc[idx] if hasattr(a, "iloc") else a[idx]
+
+
+def cv_scores(hp, trial=None):
+    """폴드마다 학습·채점. 학습이 실패하면 NaN. trial이 있으면 폴드마다 중간 점수를 알려 조기 중단 판단을 받는다."""
+    scores = []
+    for i, (tr, va) in enumerate(splitter.split(X_train, y_train)):
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                m = make_model(hp).fit(_rows(X_train, tr), _rows(y_train, tr))
+                scores.append(float(scorer(m, _rows(X_train, va), _rows(y_train, va))))
+        except Exception:  # noqa: BLE001 - 이 조합은 이 데이터에서 학습 실패 (예: 이웃 수 > 행 수)
+            return [float("nan")]
+{% if prune %}
+        if trial is not None:
+            trial.report(float(np.mean(scores)), i)
+            if trial.should_prune():
+                raise optuna.TrialPruned()
+{% endif %}
+    return scores
+
+
+trials = []  # 시험 순서대로: 조합 · 평균 · 표준편차 · 상태(complete/pruned/failed)
+
+
+def record(hp, scores, state="complete", **extra):
+    s = np.asarray(scores, dtype=float)
+    ok = state == "complete" and len(s) and np.isfinite(s).all()
+    trials.append({"params": hp, "mean": float(s.mean()) if ok else None, "std": float(s.std(ddof=1)) if ok and len(s) > 1 else None,
+                   "current": len(trials) == 0, "order": len(trials) + 1, "state": state if ok or state != "complete" else "failed",
+                   "folds_done": int(len(s)) if state != "failed" else 0, **extra})
+    t = trials[-1]
+    print(f"  {t['order']:>3}. " + (f"{SCORING} {t['mean']:.4f} ± {t['std'] or 0:.4f}" if t["mean"] is not None else
+                                     {"pruned": f"조기 중단 ({t['folds_done']}/{FOLDS}폴드)", "failed": "학습 실패", "eliminated": "적은 행 단계에서 학습 실패 → 탈락"}.get(t["state"], t["state"]))
+          + "  " + ", ".join(f"{k}={v}" for k, v in hp.items() if v != BASE.get(k)), flush=True)
+
+
+{% if method in ("random", "grid") %}
+# 후보: 현재 설정 + {{ "격자의 모든 조합" if method == "grid" else "무작위 조합" }} (같은 조합은 한 번만)
+candidates = [dict(BASE)]
+{% if method == "grid" %}
+for combo in itertools.product(*SEARCH.values()):
+    hp = {**BASE, **dict(zip(SEARCH, combo))}
+{% else %}
+for c in ParameterSampler(SEARCH, n_iter=N_ITER, random_state=SEED):
+    hp = {**BASE, **c}
+{% endif %}
+    if hp not in candidates and ok_params(hp):
+        candidates.append(hp)
 for i, hp in enumerate(candidates, 1):
     print(f"[진행 {5 + 90 * (i - 1) // len(candidates)}%] 탐색 {i}/{len(candidates)}", flush=True)
-    scores = cross_val_score(make_model(hp), X_train, y_train, cv=splitter, scoring=SCORING)
-    trials.append({"params": hp, "mean": float(scores.mean()), "std": float(scores.std(ddof=1)), "current": i == 1})
-    print(f"  {i:>3}. {SCORING} {scores.mean():.4f} ± {scores.std(ddof=1):.4f}  "
-          + ", ".join(f"{k}={v}" for k, v in hp.items() if v != BASE.get(k)), flush=True)
+    record(hp, cv_scores(hp))
+{% elif method == "halving" %}
+# 연속 절반 버리기: 많은 후보를 적은 행으로 먼저 평가하고, 점수 상위 1/3만 남겨 행을 3배로 늘려 다시 평가 (마지막 단계 ≈ 학습 데이터 대부분)
+candidates = [dict(BASE)]
+for c in ParameterSampler(SEARCH, n_iter=N_ITER * 3, random_state=SEED):
+    hp = {**BASE, **c}
+    if hp not in candidates and ok_params(hp):
+        candidates.append(hp)
 
-ok = [t for t in trials if np.isfinite(t["mean"])]  # 학습에 실패한 조합(점수 NaN)은 순위에서 뺀다
-failed = [t for t in trials if not np.isfinite(t["mean"])]
+
+class HermesModel({{ "ClassifierMixin" if is_clf else "RegressorMixin" }}, BaseEstimator):
+    """hp(헤르메스 제어판 값 묶음)를 받아 일반 실험과 같은 모델을 만드는 감싸개 — sklearn 탐색기가 조합째로 다루게."""
+    def __init__(self, hp=None):
+        self.hp = hp
+
+    def fit(self, X, y):
+        self.model_ = make_model(self.hp).fit(X, y)
+{% if is_clf %}
+        self.classes_ = self.model_.classes_
+{% endif %}
+        return self
+
+    def predict(self, X):
+        return self.model_.predict(X)
+{% if is_clf %}
+
+    @available_if(lambda self: hasattr(self.model_, "predict_proba"))
+    def predict_proba(self, X):
+        return self.model_.predict_proba(X)
+
+    @available_if(lambda self: hasattr(self.model_, "decision_function"))
+    def decision_function(self, X):
+        return self.model_.decision_function(X)
+{% endif %}
+
+
+# 첫 단계 행 수: 너무 적으면 점수가 우연에 좌우되고 이웃 수 같은 값이 학습 불가가 된다 → 폴드당 최소 20행(분류는 클래스당 여유 포함)
+MIN_ROWS = min(len(X_train), max(20 * FOLDS, {{ "2 * FOLDS * len(classes)" if is_clf else "0" }}, len(X_train) // 27))
+print(f"[진행 10%] 후보 {len(candidates)}개를 {MIN_ROWS}행부터 평가", flush=True)
+halving_note = None
+imp_pool = None
+search = None
+try:
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        search = HalvingGridSearchCV(HermesModel(), {"hp": candidates}, factor=3, resource="n_samples", min_resources=MIN_ROWS,
+                                     cv=splitter, scoring=SCORING, refit=False, error_score=np.nan, random_state=SEED).fit(X_train, y_train)
+except ValueError as e:  # 학습 행이 너무 적어 단계를 나눌 수 없음 → 모든 후보를 전체 행으로 평가
+    halving_note = f"학습 행이 적어 단계를 나눌 수 없어 모든 후보를 전체 행으로 평가했습니다 ({e})"
+    print(halving_note, flush=True)
+    for hp in candidates:
+        record(hp, cv_scores(hp), stage=1, n_rows=int(len(X_train)), survived=True)
+if search is not None:
+    cvr = search.cv_results_
+    last = {}
+    for j in range(len(cvr["params"])):  # 후보마다 마지막으로 평가된 단계
+        k = candidates.index(cvr["params"][j]["hp"])
+        last[k] = j
+    final_iter = int(max(cvr["iter"]))
+    # 중요도는 모든 후보가 같은 행 수로 평가된 첫 단계 점수로 계산
+    imp_pool = [{"params": cvr["params"][j]["hp"], "mean": float(cvr["mean_test_score"][j])} for j in range(len(cvr["params"]))
+                if cvr["iter"][j] == 0 and np.isfinite(cvr["mean_test_score"][j])]
+    for k, hp in enumerate(candidates):
+        j = last[k]
+        scores = [cvr[f"split{f}_test_score"][j] for f in range(FOLDS)]
+        it, nres = int(cvr["iter"][j]), int(cvr["n_resources"][j])
+        surv = it == final_iter
+        state = "complete" if np.isfinite(scores).all() else "failed" if surv else "eliminated"  # 적은 행에서만 실패 = 탈락 (설정 탓 아님)
+        record(hp, scores, state, stage=it + 1, n_rows=nres, survived=surv)
+    print(f"단계 {final_iter + 1}개 · 행 수 " + " → ".join(str(int(n)) for n in search.n_resources_), flush=True)
+{% else %}
+# Optuna: {{ METHOD_TEXT[method] }} — 지금까지의 점수를 보고 다음에 시험할 조합을 고름 (첫 시험은 현재 설정)
+{% if method == "sobol" %}
+sampler = optuna.samplers.QMCSampler(qmc_type="sobol", scramble=True, seed=SEED, warn_independent_sampling=False)
+{% elif method == "tpe" %}
+sampler = optuna.samplers.TPESampler(seed=SEED, n_startup_trials=min(10, max(3, N_ITER // 4)))
+{% elif method == "gp" %}
+sampler = optuna.samplers.GPSampler(seed=SEED, n_startup_trials=min(10, max(3, N_ITER // 4)))
+{% else %}
+sampler = optuna.samplers.CmaEsSampler(seed=SEED, warn_independent_sampling=False)  # 범주형 값은 CMA-ES가 다루지 못해 무작위로 뽑음
+{% endif %}
+pruner = optuna.pruners.HyperbandPruner(min_resource=1, max_resource=FOLDS, reduction_factor=3) if PRUNE else optuna.pruners.NopPruner()
+study = optuna.create_study(direction="maximize", sampler=sampler, pruner=pruner)
+{% if algo.id == "knn" %}
+if "n_neighbors" in SPACE and SPACE["n_neighbors"].get("kind") == "int":
+    SPACE["n_neighbors"]["high"] = max(SPACE["n_neighbors"]["low"], min(SPACE["n_neighbors"]["high"], fold_train))
+{% endif %}
+study.enqueue_trial({k: BASE[k] for k in SPACE})
+
+
+def suggest(trial):
+    hp = dict(BASE)
+    for k, s in SPACE.items():
+        if s["kind"] == "cat":
+            hp[k] = trial.suggest_categorical(k, s["choices"])
+        elif s["kind"] == "int":
+            hp[k] = trial.suggest_int(k, s["low"], s["high"], log=s["log"])
+        else:
+            v = trial.suggest_float(k, s["low"], s["high"], log=s["log"])
+            hp[k] = v if v == BASE.get(k) else float(f"{v:.4g}")  # 유효숫자 4자리 (보기 좋게) — 현재 설정 값은 그대로
+    return hp
+
+
+def objective(trial):
+    print(f"[진행 {5 + 90 * trial.number // (N_ITER + 1)}%] 탐색 {trial.number + 1}/{N_ITER + 1}", flush=True)
+    hp = suggest(trial)
+    if not ok_params(hp):
+        record(hp, [], "failed")
+        return float("nan")
+    try:
+        scores = cv_scores(hp, trial)
+    except optuna.TrialPruned:
+        done = [v for v in trial.storage.get_trial(trial._trial_id).intermediate_values.values()]
+        record(hp, [], "pruned")
+        trials[-1]["folds_done"] = len(done)
+        trials[-1]["partial"] = float(done[-1]) if done else None
+        raise
+    record(hp, scores)
+    return trials[-1]["mean"] if trials[-1]["mean"] is not None else float("nan")
+
+
+with warnings.catch_warnings():
+    warnings.simplefilter("ignore")
+    study.optimize(objective, n_trials=N_ITER + 1)
+{% endif %}
+
+ok = [t for t in trials if t["mean"] is not None]  # 학습에 실패했거나 조기 중단한 조합은 순위에서 뺀다
+failed = [t for t in trials if t["state"] == "failed"]
+pruned = [t for t in trials if t["state"] == "pruned"]
+{% if method == "halving" %}
+if any(t.get("survived") for t in ok):
+    ok = [t for t in ok if t.get("survived")]  # 순위는 마지막 단계(가장 많은 행)까지 살아남은 후보끼리
+else:
+    halving_note = "마지막 단계의 후보가 모두 학습에 실패해, 앞 단계(적은 행) 점수로 최적값을 골랐습니다"
+{% endif %}
 if not ok:
     raise RuntimeError("모든 후보 조합이 교차검증에서 실패했습니다. 데이터가 너무 작거나 설정이 맞지 않습니다.")
 best = max(ok, key=lambda t: t["mean"])
-current = trials[0]["mean"] if np.isfinite(trials[0]["mean"]) else None
+current = trials[0]["mean"]
+{% if method == "halving" %}
+if not trials[0].get("survived"):
+    current = None  # 현재 설정이 앞 단계에서 탈락: 적은 행 점수라 최종 점수와 비교하지 않음
+{% endif %}
 print("[최적 조합]", best["params"])
-print(f"교차검증 {SCORING}: 현재 설정 {'실패' if current is None else f'{current:.4f}'} → 최적 {best['mean']:.4f}")
+print(f"교차검증 {SCORING}: 현재 설정 {'비교 불가' if current is None else f'{current:.4f}'} → 최적 {best['mean']:.4f}")
 if failed:
     print(f"학습에 실패한 조합 {len(failed)}개는 제외했습니다.")
+if pruned:
+    print(f"앞쪽 폴드 점수가 나빠 조기 중단한 조합 {len(pruned)}개 (나머지 폴드 학습 시간 절약)")
+
+# 하이퍼파라미터 중요도 (fANOVA): 점수 차이를 어느 하이퍼파라미터가 많이 설명하나 — 끝난 조합이 6개 이상일 때만
+importance = None
+pool = {{ "imp_pool or ok" if method == "halving" else "ok" }}
+varied = [k for k in SEARCH if len({repr(t["params"][k]) for t in pool}) > 1]
+if len(pool) >= 6 and varied:
+    try:
+        import optuna as _optuna
+        from optuna.distributions import CategoricalDistribution, FloatDistribution, IntDistribution
+        _optuna.logging.set_verbosity(_optuna.logging.WARNING)
+
+        def _dist(k):
+            vals = [t["params"][k] for t in pool]
+            if all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in vals):
+                lo, hi = min(vals), max(vals)
+                if all(isinstance(v, int) for v in vals):
+                    return IntDistribution(int(lo), int(hi))
+                return FloatDistribution(float(lo), float(hi))
+            return CategoricalDistribution(sorted({v for v in vals}, key=repr))
+
+        dists = {k: _dist(k) for k in varied}
+        st = _optuna.create_study(direction="maximize")
+        for t in pool:
+            st.add_trial(_optuna.trial.create_trial(params={k: t["params"][k] for k in varied}, distributions=dists, value=t["mean"]))
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            imp = _optuna.importance.get_param_importances(st, evaluator=_optuna.importance.FanovaImportanceEvaluator(seed=SEED))
+        importance = {k: round(float(v), 4) for k, v in imp.items()}
+        print("[중요도]", importance)
+    except Exception as e:  # noqa: BLE001 - 중요도는 보조 정보
+        print("중요도 계산 생략:", e)
 
 print("[진행 97%] 결과 정리", flush=True)
 result = {
     "task": {{ task|py }},
     "tuning": {
-        "scoring": SCORING, "folds": FOLDS, "n_candidates": len(candidates), "n_train": int(len(X_train)),
-        "search": SEARCH, "best_params": best["params"], "best": best["mean"], "current": current,
-        "n_failed": len(failed),
-        "trials": sorted(ok, key=lambda t: -t["mean"]) + [{**t, "mean": None, "std": None} for t in failed],
+        "method": METHOD, "prune": PRUNE, "scoring": SCORING, "folds": FOLDS, "n_candidates": len(trials), "n_train": int(len(X_train)),
+        "search": SEARCH, {% if space %}"space": SPACE, {% endif %}"best_params": best["params"], "best": best["mean"], "current": current,
+        "n_failed": len(failed), "n_pruned": len(pruned), "importance": importance,
+        "history": [{"order": t["order"], "mean": t["mean"], "state": t["state"], "partial": t.get("partial"), "folds_done": t["folds_done"],
+                     "stage": t.get("stage"), "n_rows": t.get("n_rows")} for t in trials],
+{% if method == "halving" %}
+        "halving_note": halving_note,
+{% endif %}
+        "trials": sorted(ok, key=lambda t: -t["mean"]) + [t for t in trials if t not in ok],
     },
 }
 if os.environ.get("HERMES_RESULT"):

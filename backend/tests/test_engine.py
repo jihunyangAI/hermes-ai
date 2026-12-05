@@ -640,6 +640,78 @@ def test_tuning_validation():
     assert "criterion" not in codegen.search_space(spec)  # 회귀에는 쓰이지 않는 파라미터는 탐색하지 않음
 
 
+@pytest.mark.parametrize("method,extra", [
+    ("grid", {"algorithm_id": "knn"}), ("halving", {}), ("sobol", {}), ("tpe", {"prune": True}), ("cmaes", {}),
+    ("tpe", {"scoring": "average_precision"}),
+])
+def test_tuning_methods(method, extra):
+    ds = _load("titanic")
+    r = client.post("/api/experiments/tune", json={"dataset_id": ds, "algorithm_id": "decision_tree", "target": "survived",
+                                                   "features": TITANIC, "n_iter": 10, "method": method, **extra})
+    assert r.status_code == 200, r.text
+    exp = r.json()
+    t = exp["tuning"]
+    assert exp["status"] == "success" and t["method"] == method and t["scoring"] == extra.get("scoring", "roc_auc")
+    assert t["trials"][0]["mean"] == t["best"] and exp["hyperparams"] == t["best_params"]
+    assert len(t["history"]) == t["n_candidates"] and [h["order"] for h in t["history"]] == list(range(1, t["n_candidates"] + 1))
+    assert sum(x["current"] for x in t["trials"]) == 1
+    if t["current"] is not None:
+        assert t["best"] >= t["current"]
+    if method == "grid":
+        from app import codegen
+        n_grid = 1
+        for v in codegen.search_space(codegen.build_spec({"dataset_id": ds, "algorithm_id": "knn", "target": "survived", "features": TITANIC})).values():
+            n_grid *= len(v)
+        assert t["n_candidates"] in (n_grid, n_grid + 1)  # 격자 전부 (+ 격자 밖 현재 설정)
+    if method == "halving":
+        stages = {h["stage"] for h in t["history"]}
+        assert len(stages) >= 2 and t["n_candidates"] > 20 and all(x["survived"] for x in t["trials"][:1])
+    if method in ("sobol", "tpe", "cmaes"):
+        assert t["space"]["max_depth"]["kind"] == "int" and not t["space"]["max_depth"]["log"] and t["space"]["min_samples_split"]["log"]
+        assert "optuna" in t["code"]
+    if extra.get("prune"):
+        assert t["prune"] is True and "HyperbandPruner" in t["code"]
+    assert t["importance"] is None or abs(sum(t["importance"].values()) - 1) < 0.01
+    assert any("자동 탐색(" in p for p in exp["hermes"]["points"])
+
+
+def test_tuning_method_validation():
+    ds = _load("titanic")
+    base = {"dataset_id": ds, "target": "survived", "features": TITANIC, "n_iter": 10}
+    r = client.post("/api/experiments/tune", json={**base, "algorithm_id": "random_forest", "method": "bogus"})
+    assert r.status_code == 400 and "탐색 방식" in r.json()["detail"]
+    r = client.post("/api/experiments/tune", json={**base, "algorithm_id": "random_forest", "scoring": "r2"})
+    assert r.status_code == 400 and "탐색 기준" in r.json()["detail"]
+    r = client.post("/api/experiments/tune", json={**base, "algorithm_id": "xgboost", "method": "grid"})
+    assert r.status_code == 400 and "격자" in r.json()["detail"]
+    r = client.post("/api/experiments/tune", json={**base, "algorithm_id": "random_forest", "method": 3})
+    assert r.status_code == 400
+    from app import codegen
+    spec = codegen.build_spec({**base, "algorithm_id": "xgboost", "hyperparams": {"learning_rate": 0.3}})
+    sp = codegen.tune_space(spec, codegen.search_space(spec))
+    assert sp["learning_rate"] == {"kind": "float", "low": 0.01, "high": 0.3, "log": True}  # 지금 값이 목록 밖이면 범위를 넓힘
+    assert sp["subsample"]["log"] is False and sp["subsample"]["high"] == 1.0
+    spec = codegen.build_spec({**base, "algorithm_id": "random_forest"})
+    sp = codegen.tune_space(spec, codegen.search_space(spec))
+    assert sp["max_depth"]["kind"] == "cat" and 0 in sp["max_depth"]["choices"]  # 0 = 제한 없음은 범위로 바꾸지 않음
+    assert sp["max_features"]["kind"] == "cat"
+    spec = codegen.build_spec({**base, "algorithm_id": "svm"})
+    sp = codegen.tune_space(spec, codegen.search_space(spec))
+    assert sp["gamma"]["kind"] == "cat" and 0.0 in sp["gamma"]["choices"]  # 0 = 자동(1/피처 수)은 연속 범위의 바닥이 아님
+
+
+def test_tuning_review_fixes():
+    ds = _load("titanic")
+    base = {"dataset_id": ds, "target": "survived", "features": TITANIC, "n_iter": 10}
+    # 연속 절반 버리기: 첫 단계가 너무 작지 않아 큰 이웃 수도 '학습 실패'로 몰리지 않음
+    t = client.post("/api/experiments/tune", json={**base, "algorithm_id": "knn", "method": "halving"}).json()["tuning"]
+    assert t["n_failed"] == 0 and min(h["n_rows"] for h in t["history"]) >= 60
+    # Optuna: 현재 설정 값은 반올림하지 않고 그대로 평가
+    t = client.post("/api/experiments/tune", json={**base, "algorithm_id": "xgboost", "method": "tpe",
+                                                   "hyperparams": {"learning_rate": 0.123456}}).json()["tuning"]
+    assert next(x for x in t["trials"] if x["current"])["params"]["learning_rate"] == 0.123456
+
+
 def test_tuning_small_data_failed_candidates_and_plain_run_flag():
     # mtcars 학습 25행·3겹 → 조각 학습 약 16행. 현재 설정 n_neighbors=20은 교차검증에서 실패(NaN)하지만 탐색은 계속된다
     ds = _load("mtcars")

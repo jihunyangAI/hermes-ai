@@ -4,6 +4,8 @@
 LLM 해설·대화는 Phase 2에서 이 모듈 뒤에 붙인다.
 """
 
+import math
+
 from .codegen import TASK_LABEL
 
 VERSION = 2  # 해설 형식 버전: 바뀌면 예전 실험을 열 때 저장된 결과로 해설을 다시 만든다
@@ -828,18 +830,46 @@ def _cv_points(task: str, r: dict):
     return points, issues, []
 
 
+TUNE_SCORE_LABEL = {"roc_auc": "ROC-AUC", "accuracy": "정확도", "r2": "R²", "average_precision": "PR-AUC", "f1": "F1",
+                    "f1_macro": "F1(macro)", "balanced_accuracy": "균형 정확도", "neg_root_mean_squared_error": "−RMSE",
+                    "neg_mean_absolute_error": "−MAE"}
+TUNE_METHOD_LABEL = {"random": "무작위 탐색", "grid": "격자 탐색", "halving": "연속 절반 버리기", "sobol": "준난수(Sobol) 탐색",
+                     "tpe": "베이지안 최적화(TPE)", "gp": "베이지안 최적화(가우시안 프로세스)", "cmaes": "진화 전략(CMA-ES)"}
+
+
 def _tuning_points(t: dict, algo: dict):
-    label = {"roc_auc": "ROC-AUC", "accuracy": "정확도", "r2": "R²"}.get(t["scoring"], t["scoring"])
+    label = TUNE_SCORE_LABEL.get(t["scoring"], t["scoring"])
+    method = t.get("method", "random")
     best_t = next(x for x in t["trials"] if x["params"] == t["best_params"])
     cur_t = next(x for x in t["trials"] if x.get("current"))
     cur = t.get("current")
     gain = t["best"] - cur if cur is not None else float("inf")
-    cur_txt = f"현재 설정 {cur:.4f} → 최적 {t['best']:.4f} ({gain:+.4f})" if cur is not None else \
-        f"현재 설정은 교차검증에서 학습에 실패 → 최적 {t['best']:.4f}"
-    points = [f"자동 탐색: 후보 {t['n_candidates']}개 조합을 학습 데이터 {t['folds']}겹 교차검증 {label}로 비교했습니다 "
+    if cur is not None:
+        cur_txt = f"현재 설정 {cur:.4f} → 최적 {t['best']:.4f} ({gain:+.4f})"
+    elif method == "halving" and cur_t.get("state") == "complete":
+        cur_txt = f"현재 설정은 적은 행 단계에서 탈락 → 최적 {t['best']:.4f}"
+    elif cur_t.get("state") == "pruned":
+        cur_txt = f"현재 설정은 앞쪽 폴드 점수가 낮아 조기 중단 → 최적 {t['best']:.4f}"
+    else:
+        cur_txt = f"현재 설정은 교차검증에서 학습에 실패 → 최적 {t['best']:.4f}"
+    how = TUNE_METHOD_LABEL.get(method, method) + (" + 조기 중단" if t.get("prune") else "")
+    points = [f"자동 탐색({how}): 후보 {t['n_candidates']}개 조합을 학습 데이터 {t['folds']}겹 교차검증 {label}로 비교했습니다 "
               f"(테스트 데이터는 탐색에 쓰지 않음). {cur_txt}."]
+    if t["scoring"].startswith("neg_"):
+        points.append(f"{label}는 오차에 마이너스를 붙인 값이라 0에 가까울수록(클수록) 좋습니다.")
     if t.get("n_failed"):
         points.append(f"학습에 실패한 조합 {t['n_failed']}개는 순위에서 제외했습니다 (데이터에 비해 설정이 맞지 않는 경우).")
+    if t.get("n_pruned"):
+        points.append(f"앞쪽 폴드 점수가 낮은 조합 {t['n_pruned']}개는 끝까지 학습하지 않고 중단해 시간을 아꼈습니다 (순위에서 제외).")
+    if method == "halving":
+        stages = sorted({h["n_rows"] for h in t.get("history", []) if h.get("n_rows")})
+        if len(stages) > 1:
+            points.append(f"연속 절반 버리기: 행 수를 {' → '.join(map(str, stages))}로 늘려 가며 상위 후보만 남겼습니다. "
+                          "적은 행에서 늦게 좋아지는 조합은 일찍 떨어질 수 있습니다.")
+    if t.get("importance"):
+        top = sorted(t["importance"].items(), key=lambda kv: -kv[1])
+        points.append("점수 차이를 가장 많이 설명한 하이퍼파라미터: " + ", ".join(f"`{k}` {v:.0%}" for k, v in top[:3])
+                      + " — 다음 탐색은 이 값들에 집중하면 효율적입니다.")
     tries = []
     changed = [f"`{k}` {cur_t['params'][k]} → {v}" for k, v in t["best_params"].items() if cur_t["params"].get(k) != v]
     if not changed:
@@ -850,14 +880,25 @@ def _tuning_points(t: dict, algo: dict):
             points.append(f"개선 폭({gain:.4f})이 교차검증 표준편차({best_t['std']:.4f})보다 작아, 기존 설정과 **사실상 비슷한 성능**입니다.")
     bounds = {h["key"]: (h.get("min"), h.get("max")) for h in algo["hyperparameters"]}
     # 후보의 끝값이면서 허용 범위 끝(예: 잎 최소 1, 비율 1.0)이나 특수값 0(제한 없음·자동)이 아닌 경우만: 바깥에 더 나은 값이 있을 수 있다
-    edge = [k for k, v in t["best_params"].items() if k in t["search"] and len(t["search"][k]) > 2
+    def _at_end(k, v):
+        sp = (t.get("space") or {}).get(k)
+        if sp and sp.get("kind") in ("int", "float"):  # 범위 탐색: 범위 끝 2% 안
+            lo, hi = sp["low"], sp["high"]
+            if sp.get("log") and lo > 0 and v > 0:
+                lo, hi, v = math.log(lo), math.log(hi), math.log(v)
+            return hi > lo and min(abs(v - lo), abs(v - hi)) <= 0.02 * (hi - lo)
+        return len(t["search"][k]) > 2 and v in (t["search"][k][0], t["search"][k][-1])
+
+    edge = [k for k, v in t["best_params"].items() if k in t["search"]
             and isinstance(v, (int, float)) and not isinstance(v, bool) and v != 0
-            and v in (t["search"][k][0], t["search"][k][-1]) and v not in bounds.get(k, ())]
+            and _at_end(k, v) and v not in bounds.get(k, ())]
     if edge:
         tries.append("최적값이 탐색 후보의 끝값입니다 (" + ", ".join(f"`{k}`={t['best_params'][k]}" for k in edge[:4])
                      + ") — 그 바깥 값을 직접 넣어 한 번 더 확인")
-    if t["n_candidates"] <= 11:
+    if t["n_candidates"] <= 11 and method != "grid":
         tries.append("자동 탐색 조합을 20~40개로 늘려 더 넓게 탐색")
+    if method in ("random", "grid", "halving") and t["n_candidates"] >= 10:
+        tries.append("탐색 방식을 베이지안 최적화(TPE)로 바꿔, 후보 목록 사이 값까지 범위로 탐색")
     return points, [], tries
 
 

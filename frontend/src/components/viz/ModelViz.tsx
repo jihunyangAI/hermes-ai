@@ -1,7 +1,7 @@
 import { isValidElement, useMemo, useState } from 'react'
 import type { ReactElement } from 'react'
 import type { Experiment, Tuning } from '../../api'
-import { METRIC_LABEL, fmt } from '../../api'
+import { METRIC_LABEL, TUNE_METHODS, TUNE_SCORE_LABEL, fmt } from '../../api'
 import { PALETTE, Plot } from '../../Plot'
 import { ChartCard, SECTION_LABEL } from './ChartCard'
 import type { Badge, Section } from './ChartCard'
@@ -68,6 +68,8 @@ export function ModelViz({ exp, onNotify }: { exp: Experiment; onNotify: (m: str
   }
   if (r.cv && cvKeys(r.cv).length) cards.push(<CvCard key="cv" section="diag" exp={exp} />)
   if (exp.tuning && tuningParams(exp.tuning).length) cards.push(<TuningCard key="tune" section="diag" tuning={exp.tuning} />)
+  if (exp.tuning?.history && exp.tuning.history.length > 2) cards.push(<TuneHistoryCard key="tune-hist" section="diag" tuning={exp.tuning} />)
+  if (exp.tuning?.importance && Object.keys(exp.tuning.importance).length > 1) cards.push(<TuneImportanceCard key="tune-imp" section="diag" tuning={exp.tuning} />)
   if (r.feature_importance?.length && !r.selection) {
     const fi = [...r.feature_importance].slice(0, 15).reverse()
     cards.push(
@@ -258,8 +260,11 @@ const CV_SCALED = ['accuracy', 'f1_macro', 'roc_auc', 'r2', 'precision', 'recall
 function cvKeys(cv: NonNullable<NonNullable<Experiment['result']>['cv']>): string[] {
   return Object.keys(cv.mean).filter((k) => CV_SCALED.includes(k) && cv.scores.some((s) => s[k] != null))
 }
+function finalTrials(t: Tuning) {
+  return t.trials.filter((x) => x.mean != null && x.survived !== false)
+}
 function tuningParams(t: Tuning): string[] {
-  const trials = t.trials.filter((x) => x.mean != null)
+  const trials = finalTrials(t)
   return trials.length < 2 ? [] : Object.keys(t.search).filter((k) => new Set(trials.map((x) => String(x.params[k]))).size > 1)
 }
 
@@ -286,11 +291,80 @@ function CvCard({ exp }: { exp: Experiment; section: Section }) {
   )
 }
 
+// ---------------------------------------------------------------- 자동 탐색 이력: 시험할수록 점수가 좋아졌나 (연속 절반 버리기는 단계별 생존)
+function TuneHistoryCard({ tuning }: { tuning: Tuning; section: Section }) {
+  const h = tuning.history ?? []
+  const scoreLabel = TUNE_SCORE_LABEL[tuning.scoring] ?? tuning.scoring
+  const method = TUNE_METHODS.find((m) => m.id === (tuning.method ?? 'random'))?.label ?? ''
+  if (tuning.method === 'halving') {
+    const stages = [...new Set(h.map((x) => x.n_rows ?? 0))].sort((a, b) => a - b)
+    const survivors = tuning.trials.filter((x) => x.survived).length
+    return (
+      <ChartCard section="diag" name="하이퍼파라미터_탐색_단계" title="단계마다 어떤 후보가 살아남았나 (연속 절반 버리기)"
+        badges={[{ label: '단계', value: `${stages.length}개` }, { label: '처음 후보', value: `${h.length}개` }, { label: '끝까지', value: `${survivors}개`, tone: 'good' }]}
+        help="점 하나 = 후보 조합 하나가 마지막으로 평가된 단계. 적은 행으로 먼저 평가해 점수 상위 1/3만 다음 단계(행 3배)로 올렸습니다. 황동 점이 마지막 단계(가장 많은 행)까지 살아남은 후보입니다. 적은 행에서 늦게 좋아지는 조합은 일찍 떨어질 수 있습니다.">
+        <Plot height={280} data={[
+          ...[false, true].map((surv) => {
+            const pts = tuning.trials.filter((x) => x.mean != null && !!x.survived === surv)
+            return {
+              type: 'scatter' as const, mode: 'markers' as const, name: surv ? '끝까지 살아남음' : '중간 탈락',
+              x: pts.map((x) => x.n_rows ?? 0), y: pts.map((x) => x.mean),
+              marker: { color: surv ? C.actual : C.muted, size: surv ? 11 : 7, opacity: surv ? 1 : 0.6 },
+              hovertemplate: `행 %{x}<br>${scoreLabel} %{y:.4f}<extra></extra>`,
+            }
+          }),
+        ]} layout={{ xaxis: { title: { text: '평가에 쓴 학습 행 수' }, type: 'log', tickvals: stages, ticktext: stages.map(String) },
+          yaxis: { title: { text: `교차검증 ${scoreLabel}` } }, legend: { orientation: 'h', y: 1.12 } }} />
+      </ChartCard>
+    )
+  }
+  const done = h.filter((x) => x.mean != null)
+  let run = -Infinity
+  const bestSoFar = h.map((x) => (x.mean != null && x.mean > run ? (run = x.mean) : run)).map((v) => (Number.isFinite(v) ? v : null))
+  const pruned = h.filter((x) => x.state === 'pruned' && x.partial != null)
+  const firstBest = done.length ? h.find((x) => x.mean === Math.max(...done.map((d) => d.mean as number)))?.order : undefined
+  return (
+    <ChartCard section="diag" name="하이퍼파라미터_탐색_이력" title={`시험할수록 점수가 좋아졌나 (${method})`}
+      badges={[{ label: '최고에 도달', value: firstBest ? `${firstBest}번째` : '—', tone: 'good' }, { label: '시험', value: `${h.length}번` },
+        ...(tuning.n_pruned ? [{ label: '조기 중단', value: `${tuning.n_pruned}번`, tone: 'warn' as const }] : [])]}
+      help={'점 = 시험 순서대로 각 조합의 교차검증 평균 점수(1번 = 현재 설정), 황동 계단선 = 그때까지의 최고 점수. ' +
+        (tuning.method && ['tpe', 'gp', 'cmaes'].includes(tuning.method) ? '베이지안·진화 방식은 앞의 결과를 보고 다음 조합을 고르므로, 뒤로 갈수록 좋은 점이 많아지는 게 정상입니다. ' : '무작위·격자·준난수는 앞의 결과와 상관없이 고르므로 점들이 고르게 흩어집니다. ') +
+        '계단선이 마지막까지 오르고 있으면 조합 수를 늘려 볼 만하고, 일찍 평평해졌으면 충분히 탐색한 것입니다.' +
+        (pruned.length ? ' × 표시 = 앞쪽 폴드 점수가 낮아 조기 중단한 조합(그때까지의 평균).' : '')}>
+      <Plot height={280} data={[
+        { type: 'scatter', mode: 'markers', name: '조합', x: done.map((x) => x.order), y: done.map((x) => x.mean),
+          marker: { color: done.map((x) => (x.order === 1 ? C.ink : C.model)), size: done.map((x) => (x.order === 1 ? 10 : 7)) },
+          hovertemplate: `%{x}번째<br>${scoreLabel} %{y:.4f}<extra></extra>` },
+        ...(pruned.length ? [{ type: 'scatter' as const, mode: 'markers' as const, name: '조기 중단', x: pruned.map((x) => x.order), y: pruned.map((x) => x.partial),
+          marker: { color: C.muted, symbol: 'x', size: 8 }, hovertemplate: `%{x}번째 (조기 중단)<br>중간 평균 %{y:.4f}<extra></extra>` }] : []),
+        { type: 'scatter', mode: 'lines', name: '그때까지 최고', x: h.map((x) => x.order), y: bestSoFar, line: { color: C.actual, width: 2.5, shape: 'hv' },
+          hovertemplate: `%{x}번째까지 최고 %{y:.4f}<extra></extra>` },
+      ]} layout={{ xaxis: { title: { text: '시험 순서' }, dtick: h.length > 25 ? 5 : 1 }, yaxis: { title: { text: `교차검증 ${scoreLabel}` } }, legend: { orientation: 'h', y: 1.12 } }} />
+    </ChartCard>
+  )
+}
+
+// ---------------------------------------------------------------- 하이퍼파라미터 중요도 (fANOVA): 점수 차이를 어느 값이 설명하나
+function TuneImportanceCard({ tuning }: { tuning: Tuning; section: Section }) {
+  const imp = Object.entries(tuning.importance ?? {}).sort((a, b) => a[1] - b[1])
+  const top = imp[imp.length - 1]
+  return (
+    <ChartCard section="diag" name="하이퍼파라미터_중요도" title="어느 하이퍼파라미터가 점수를 가장 좌우했나"
+      badges={top ? [{ label: '가장 중요', value: `${top[0]} ${(top[1] * 100).toFixed(0)}%`, tone: 'good' }] : []}
+      help="이번 탐색에서 시험한 조합들의 점수 차이를 하이퍼파라미터별로 나눠 본 값입니다 (fANOVA, 합계 100%). 높은 값은 바꾸면 점수가 크게 달라지는 하이퍼파라미터라 더 촘촘히 탐색할 가치가 있고, 낮은 값은 기본값으로 둬도 됩니다. 시험한 조합이 적으면 추정이 흔들립니다.">
+      <Plot height={Math.max(180, 60 + imp.length * 34)} data={[
+        { type: 'bar', orientation: 'h', x: imp.map(([, v]) => v * 100), y: imp.map(([k]) => k), marker: { color: imp.map(([k]) => (k === top?.[0] ? C.actual : C.model)) },
+          text: imp.map(([, v]) => `${(v * 100).toFixed(0)}%`), textposition: 'outside', hovertemplate: '%{y}<br>%{x:.1f}%<extra></extra>' },
+      ]} layout={{ xaxis: { title: { text: '점수 차이 설명 비율 (%)' }, range: [0, Math.min(100, (top?.[1] ?? 1) * 100 * 1.25)] }, yaxis: { type: 'category' }, margin: { l: 140, r: 24, t: 16, b: 40 } }} />
+    </ChartCard>
+  )
+}
+
 // ---------------------------------------------------------------- 하이퍼파라미터 자동 탐색: 값에 따라 점수가 어떻게 바뀌나
 function TuningCard({ tuning }: { tuning: Tuning; section: Section }) {
-  const trials = tuning.trials.filter((t) => t.mean != null)
+  const trials = finalTrials(tuning)
   const params = tuningParams(tuning)
-  const scoreLabel = METRIC_LABEL[tuning.scoring] ?? tuning.scoring
+  const scoreLabel = TUNE_SCORE_LABEL[tuning.scoring] ?? METRIC_LABEL[tuning.scoring] ?? tuning.scoring
   const best = trials.reduce<typeof trials[number] | null>((b, t) => (b == null || (t.mean ?? -Infinity) > (b.mean ?? -Infinity) ? t : b), null)
   const plot = useMemo(() => {
     if (params.length === 1) {
