@@ -950,7 +950,7 @@ def _recommend_points(algo_id: str, r: dict, hp: dict):
             issues.append({"issue": f"인기 상품만 추천해도 이 모델과 {'비슷한' if vs > -0.05 else '더 좋은'} 성능입니다 → 개인화의 이득이 아직 없습니다.",
                            "fix": {"item_cf": "이웃 상품 수를 바꾸거나 행렬 분해(ALS)와 비교하세요",
                                    "als": "숨은 취향 축을 줄이거나(16) 규제를 키워(1) 보세요",
-                                   "assoc_rules": "최소 지지도를 낮춰 규칙을 늘리세요",
+                                   "assoc_rules": "장바구니에 상품이 여러 개 담기는 데이터인지 확인하고, 최소 지지도를 낮추거나 EASE·아이템 협업 필터링과 비교하세요",
                                    "content_based": "상품 이름이 내용을 잘 나타내는지 확인하고, 협업 필터링과 비교하세요",
                                    "user_cf": "이웃 사용자 수를 바꾸거나 EASE·RP3β와 비교하세요",
                                    "ease": "규제 λ를 바꿔(10·500) 보세요",
@@ -976,9 +976,23 @@ def _recommend_points(algo_id: str, r: dict, hp: dict):
         points.append(f"장바구니 {int(rc.get('n_baskets', 0)):,}개" + ("" if rc.get("time_col") else "(시간 열이 없어 사용자 한 명의 전체 구매를 장바구니 하나로 봄)")
                       + f"에서 규칙 {nr:,}개를 찾았습니다"
                       + (f" — 가장 강한 규칙은 평소보다 {top['lift']:.1f}배 자주 함께 담깁니다 (향상도)." if top.get("lift") else "."))
-        if n_eval and ru / n_eval < 0.5:
+        sup, size = rc.get("support_used"), rc.get("basket_size")
+        if sup is not None and sup < hp.get("min_support", 0.01) * 0.999:
+            points.append(f"최소 지지도 {hp.get('min_support', 0.01):g}로는 규칙이 하나도 없어 {sup:.3g}까지 자동으로 낮췄습니다 "
+                          "(드문 규칙은 우연일 수 있으니 함께 담긴 횟수도 확인하세요).")
+        if size is not None and size < 1.5 and nr > 0:
+            issues.append({"issue": f"장바구니당 상품이 평균 {size:.2f}개뿐입니다 → 한 번에 하나씩 기록되는 데이터(평점·시청 기록)라 '함께 담기' 규칙이 드물고, "
+                                    "규칙으로 고른 추천이 인기 순보다 약하기 쉽습니다. 규칙 표는 '함께 소비되는 상품' 분석용으로 보세요.",
+                           "fix": "추천 정확도가 목적이면 EASE·마르코프 전이(다음 구매)·아이템 협업 필터링을 쓰세요"})
+        if nr == 0:
+            issues.append({"issue": ("지지도를 최저(두 장바구니에서 함께 나온 쌍)까지 낮춰도 신뢰도 기준을 넘는 규칙이 없습니다"
+                                     if sup is not None and sup < hp.get("min_support", 0.01) * 0.999 else "지지도·신뢰도 기준을 넘는 규칙이 없습니다")
+                                    + (f" — 장바구니당 상품이 평균 {size:.2f}개뿐이라 함께 담긴 쌍이 거의 없습니다." if size is not None and size < 1.5 else ".")
+                                    + " 추천은 모두 인기 순입니다.",
+                           "fix": "한 번에 하나씩 담기는 데이터(평점·시청 기록)는 순서 기반(마르코프 전이)·아이템 협업 필터링·EASE를 쓰세요"})
+        elif n_eval and ru / n_eval < 0.5:
             issues.append({"issue": f"검증 사용자 {n_eval:,}명 중 {ru:,}명만 규칙으로 추천받았습니다 → 나머지는 인기 순 추천입니다.",
-                           "fix": f"최소 지지도를 {hp.get('min_support', 0.01) / 2:g}처럼 낮추세요"})
+                           "fix": f"최소 지지도를 {(sup if sup is not None else hp.get('min_support', 0.01)) / 2:.3g}처럼 낮추거나 최소 신뢰도를 낮추세요"})
     if n_eval < 50:
         issues.append({"issue": f"검증한 사용자가 {n_eval}명뿐이라 지표가 우연에 크게 흔들립니다.",
                        "fix": "기간을 늘리거나 사용자가 더 많은 데이터를 쓰세요"})
@@ -1007,7 +1021,7 @@ def _rating_points(algo_id: str, r: dict, hp: dict):
                            "fix": "규제를 줄이거나, 사용자·상품마다 평점이 더 많은 데이터를 쓰세요"})
     if tm.get("rmse") and rmse > 0 and tm["rmse"] < 0.7 * rmse:
         issues.append({"issue": f"학습 RMSE {tm['rmse']:.3f}가 검증 RMSE {rmse:.3f}보다 훨씬 낮습니다 → 학습 평점에 과하게 맞춰졌습니다(과적합).",
-                       "fix": "규제를 키우세요" + (" 또는 숨은 취향 축을 줄이세요" if algo_id == "svd_rating" else "")})
+                       "fix": ("취향 축 규제를 키우거나(20·40) 숨은 취향 축을 줄이세요" if algo_id == "svd_rating" else "규제를 키우세요")})
     if rt.get("user_bias_sd") is not None:
         points.append(f"사용자 편향의 표준편차 {rt['user_bias_sd']:.2f}점, 상품 편향의 표준편차 {rt['item_bias_sd']:.2f}점 — "
                       + ("사람마다 후하고 박한 차이가 상품 차이보다 큽니다." if rt["user_bias_sd"] > rt["item_bias_sd"] else "상품마다 좋고 나쁜 차이가 사람 차이보다 큽니다."))

@@ -15,6 +15,9 @@ ITERS = {{ hp.iterations }}  # 번갈아 푸는 횟수
 {% if m in ("svd_rating", "svdpp") %}
 FACTORS = {{ hp.factors }}  # 숨은 취향 축의 개수
 {% endif %}
+{% if m == "svd_rating" %}
+REG_F = {{ hp.reg_factors }}  # 취향 축 규제 (축 값이 커지지 않게 -- 편향 규제 REG와 따로)
+{% endif %}
 {% if m == "svdpp" %}
 LR = {{ hp.lr }}  # 학습률
 {% elif m == "knn_baseline" %}
@@ -158,7 +161,7 @@ def predict(u, i):
 #    시작값: 난수 대신 정해진 작은 값 (황금비 수열) -- 언어가 달라도 같은 시작점에서 출발해 R과 결과가 같음
 Q = 0.1 * (((np.arange(n_items * FACTORS) + 1) * 0.6180339887498949) % 1 - 0.5).reshape(n_items, FACTORS)
 P = np.zeros((n_users, FACTORS))
-I1 = REG * np.eye(FACTORS + 1)
+I1 = np.diag([REG_F] * FACTORS + [REG])  # 축은 REG_F, 편향은 REG로 누름
 for it in range(ITERS):
     Qa = np.hstack([Q, np.ones((n_items, 1))])  # 상품 축 + 1(사용자 편향 자리)
     for u, r in enumerate(by_user):

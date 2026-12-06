@@ -3,6 +3,7 @@
 import json
 import os
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -2931,3 +2932,49 @@ def test_local_only_examples(monkeypatch, tmp_path):
     finally:
         monkeypatch.undo()
         datasets.example_catalog.cache_clear()
+
+
+def test_assoc_rules_auto_support():
+    """최소 지지도가 너무 높아 규칙이 없으면 반씩 낮춰 규칙을 찾고, 낮춘 값과 안내가 나온다 (R도 같은 규칙 수)."""
+    ds = _load("online_retail")
+    exp = client.post("/api/experiments", json={"dataset_id": ds, "algorithm_id": "assoc_rules", "target": "item", "group": "customer_id",
+                                                "features": ["invoice_date"], "hyperparams": {"min_support": 0.2}}).json()
+    assert exp["status"] == "success", exp.get("error")
+    rc = exp["result"]["recommend"]
+    assert rc["n_rules"] > 0 and rc["support_used"] < 0.2 and rc["basket_size"] > 1.5
+    assert any("자동으로 낮췄습니다" in p for p in exp["hermes"]["points"])
+    if RSCRIPT:
+        rr = client.post(f"/api/experiments/{exp['id']}/r").json()
+        assert rr["status"] == "success" and rr["comparison"]["verdict"]["level"] == "match", rr.get("log", "")[-2000:]
+
+
+def test_svd_factor_regularization():
+    """SVD는 취향 축 규제를 편향 규제와 따로 둔다: 축 규제를 아주 크게 하면 편향 모델과 같은 예측이 된다."""
+    ds = _load("restaurant_ratings")
+    def rmse(algo, hp):
+        e = client.post("/api/experiments", json={"dataset_id": ds, "algorithm_id": algo, "target": "restaurant", "group": "user_id",
+                                                  "features": ["rating"], "hyperparams": hp, "test_size": 0.2, "seed": 42}).json()
+        assert e["status"] == "success", e.get("error")
+        return e["result"]["metrics"]["rmse"]
+    assert abs(rmse("svd_rating", {"reg_factors": 100}) - rmse("bias_baseline", {})) < 1e-3
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows 전용")
+def test_engine_watchdog_exits_with_parent():
+    """앱(부모) 프로세스가 강제로 끝나면 엔진 감시가 엔진과 그 자식까지 끝낸다 (고아 엔진이 쌓이지 않게)."""
+    import subprocess, time
+    backend = Path(__file__).parents[1]
+    parent = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+    code = ("import subprocess, sys, time; from app import watchdog; "
+            f"watchdog.watch({parent.pid}); "
+            "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)']); time.sleep(120)")
+    engine = subprocess.Popen([sys.executable, "-c", code], cwd=backend)
+    try:
+        time.sleep(3)
+        assert engine.poll() is None  # 부모가 살아 있는 동안은 계속 동작
+        parent.kill()
+        engine.wait(timeout=20)  # 부모가 끝나면 스스로 끝남
+    finally:
+        for p in (parent, engine):
+            if p.poll() is None:
+                p.kill()

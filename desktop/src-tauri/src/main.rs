@@ -220,6 +220,7 @@ fn boot(app: &AppHandle) -> Result<(), String> {
     cmd.args(["-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", &port_s])
         .current_dir(&p.backend)
         .env("HERMES_SOURCE_DIR", &p.sources)
+        .env("HERMES_PARENT_PID", std::process::id().to_string()) // 앱이 강제로 끝나도 엔진이 스스로 끝나게
         .env("PYTHONUTF8", "1")
         .env("PYTHONIOENCODING", "utf-8")
         .stdout(Stdio::from(log.try_clone().map_err(|e| e.to_string())?))

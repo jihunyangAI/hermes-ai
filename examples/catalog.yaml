@@ -422,6 +422,16 @@
   hyperparams: { p: 1, d: 0, q: 1, P: 0, D: 1, Q: 1, horizon: 48 }
   description: 한 건물의 6주간 시간별 전력 사용량(kW). 낮 2시 무렵 최고, 새벽 최저인 하루 주기와 주말 감소가 있습니다. 계절 주기 24(시간별 자동)로 다음 이틀을 예측합니다. 하루 주기만으로는 주말 패턴을 못 잡는 한계도 확인해 보세요.
   source: "헤르메스 합성 데이터 (examples/make_examples.py, 시드 고정)"
+- id: building_power_patchtst
+  name: 건물 시간별 전력 — 시계열 트랜스포머 (PatchTST)
+  file: building_power.csv
+  task: forecast
+  target: load_kw
+  group: hour
+  algorithm: patchtst
+  hyperparams: { horizon: 48 }
+  description: 같은 건물 전력 데이터(6주, 시간별 1,008시점)를 PatchTST로 예측합니다. 최근 이틀을 조각(8시간씩, 절반 겹침)으로 잘라 트랜스포머에 넣고 다음 48시간을 한 번에 예측합니다. 같은 데이터의 ARIMA 예제와 검증 RMSE를 비교해 보세요 (PyTorch 필요, 실행 1~2분).
+  source: "헤르메스 합성 데이터 (examples/make_examples.py, 시드 고정)"
 - id: web_traffic
   name: 웹사이트 방문자 이상 탐지 (STL)
   file: web_traffic.csv

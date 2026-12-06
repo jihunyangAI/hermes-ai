@@ -30,15 +30,27 @@ hyperparameters:
     help: 사용자·상품을 표현하는 축의 개수입니다. 평점이 적으면 작게(2~8) 두세요.
     map: { python: FACTORS, r: FACTORS }
   - key: reg
-    label: 규제
+    label: 편향 규제
     type: float
     widget: slider
     default: 3
     min: 0.01
     max: 50
     step: 0.01
-    help: 축과 편향 값이 커지지 않게 누르는 세기입니다. 평점이 적으면 키우세요.
+    help: 평점이 적은 사용자·상품의 편향을 0(평균) 쪽으로 당기는 세기입니다 (편향 모델의 규제와 같은 뜻).
+    search: [1, 3, 10]
     map: { python: REG, r: REG }
+  - key: reg_factors
+    label: 취향 축 규제
+    type: float
+    widget: slider
+    default: 10
+    min: 0.5
+    max: 100
+    step: 0.5
+    help: 숨은 취향 축 값이 커지지 않게 누르는 세기입니다. 축은 잡음에 맞춰지기 쉬워 편향보다 세게 누르는 편이 대개 낫습니다. 아주 크게 하면 편향 모델과 같아집니다.
+    search: [3, 10, 20, 40]
+    map: { python: REG_F, r: REG_F }
   - key: iterations
     label: 반복 횟수
     type: int
@@ -54,7 +66,7 @@ references:
   - { type: paper, title: "Zhou et al. (2008), Large-scale parallel collaborative filtering for the Netflix Prize (ALS)", url: "https://doi.org/10.1007/978-3-540-68880-8_32" }
   - { type: doc, title: "UCI Restaurant & consumer data (Vargas-Govea et al., 2011) — 예제 데이터, CC BY 4.0", url: "https://archive.ics.uci.edu/dataset/232/restaurant+consumer+data" }
 guide:
-  how: 평점 ≈ 전체 평균 + 사용자 편향 + 상품 편향 + 사용자 축 · 상품 축. 사용자 쪽(축·편향)과 상품 쪽(축·편향)을 번갈아 규제 최소제곱으로 풉니다.
+  how: 평점 ≈ 전체 평균 + 사용자 편향 + 상품 편향 + 사용자 축 · 상품 축. 사용자 쪽(축·편향)과 상품 쪽(축·편향)을 번갈아 규제 최소제곱으로 풉니다. 축과 편향은 규제를 따로 둡니다(축은 잡음에 맞춰지기 쉬워 더 세게).
   strengths:
   - 사용자마다 다른 취향(같은 상품도 누구는 좋아하고 누구는 싫어함)을 잡습니다
   - 평점이 듬성듬성해도 비슷한 사람들의 평점으로 빈칸을 채웁니다
@@ -72,5 +84,6 @@ guide:
   params:
     k: { meaning: 추천 예시 개수, up: 더 많이 보여 줌, down: 적게 보여 줌 }
     factors: { meaning: 숨은 취향 축 개수, up: 세밀한 취향 (과적합 위험), down: 큰 취향만 }
-    reg: { meaning: 규제, up: 단순한 모형 (평점이 적을 때), down: 기록에 가깝게 맞춤 }
+    reg: { meaning: 편향 규제, up: 편향을 평균 쪽으로, down: 기록에 가깝게 맞춤 }
+    reg_factors: { meaning: 취향 축 규제, up: 축을 작게 (편향 모델에 가까워짐), down: 세밀한 취향까지 맞춤 (과적합 위험) }
     iterations: { meaning: 번갈아 푸는 횟수, up: 더 수렴, down: 빠름 }

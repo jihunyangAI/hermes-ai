@@ -259,7 +259,7 @@ export interface ExperimentResult {
     popularity: number[]; rec_counts: number[]; top20_share: number
     n_interactions: number; n_train: number; n_test: number; cold_items: number
     rules?: { antecedent: string; consequent: string; support: number; confidence: number; lift: number; count: number }[]
-    n_rules?: number; n_baskets?: number; rule_users?: number
+    n_rules?: number; n_baskets?: number; rule_users?: number; support_used?: number; basket_size?: number
     similar?: { item: string; neighbors: { item: string; sim: number }[] }[]
   }
   // 평점 예측: 숨긴 평점의 실제·예측 (최대 2000개), 사용자별 추천 예시, 상품 편향 상·하위

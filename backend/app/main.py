@@ -16,12 +16,13 @@ from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import assistant, codegen, components, console, datasets, explore, hermes, modelio, providers, rcompare, report, runner, settings, sources, store
+from . import assistant, codegen, components, console, datasets, explore, hermes, modelio, providers, rcompare, report, runner, settings, sources, store, watchdog
 from .config import EXPERIMENTS_DIR, FRONTEND_DIST, MAX_UPLOAD_MB
 from .registry import SpecError, get_algorithm, load_registry
 
 log = logging.getLogger("hermes")
 app = FastAPI(title="Hermes Engine", version="0.1.0")
+watchdog.start_from_env()  # 데스크톱 앱이 강제로 끝나도 엔진이 남지 않게
 _SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 
 

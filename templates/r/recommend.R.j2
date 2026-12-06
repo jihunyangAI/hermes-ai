@@ -209,10 +209,11 @@ for (ep in seq_len(EPOCHS)) {
     valid <- B[cbind(u, j)] == 0  # 고른 상품을 실제로 샀으면 그 묶음은 건너뜀
     xu <- X[u, , drop = FALSE]; qi <- Y[i, , drop = FALSE]; qj <- Y[j, , drop = FALSE]
     g <- valid / (1 + exp(rowSums(xu * (qi - qj))))  # 시그모이드(−점수 차)
+    # 한 묶음에서 같은 사용자·상품이 1/LR번보다 많이 나오면 더한 경사를 그만큼 줄임 (발산 방지)
     dX <- rowsum(LR * (g * (qi - qj) - REG * xu), u)
-    X[as.integer(rownames(dX)), ] <- X[as.integer(rownames(dX)), ] + dX
+    X[as.integer(rownames(dX)), ] <- X[as.integer(rownames(dX)), ] + dX * (1 / pmax(1, LR * as.vector(table(u))))
     dY <- rowsum(LR * rbind(g * xu - REG * qi, -g * xu - REG * qj), c(i, j))
-    Y[as.integer(rownames(dY)), ] <- Y[as.integer(rownames(dY)), ] + dY
+    Y[as.integer(rownames(dY)), ] <- Y[as.integer(rownames(dY)), ] + dY * (1 / pmax(1, LR * as.vector(table(c(i, j)))))
   }
   cat("[진행 ", 30 + as.integer(40 * ep / EPOCHS), "%] BPR ", ep, "/", EPOCHS, "회\n", sep = ""); flush.console()
 }
@@ -272,12 +273,20 @@ baskets <- unique(bk$.basket)
 n_baskets <- length(baskets)
 BI <- sparseMatrix(i = match(bk$.basket, baskets), j = match(bk[[ITEM]], items), x = 1, dims = c(n_baskets, n_items))
 item_n <- colSums(BI)
-pr <- summary(as(crossprod(BI), "generalMatrix"))
-pr <- pr[pr$i != pr$j & pr$x >= MIN_SUPPORT * n_baskets, ]
+pairs_all <- summary(as(crossprod(BI), "generalMatrix"))
+find_rules <- function(support, floor = 0) {  # 지지도 ≥ support(낮춘 경우엔 두 장바구니 이상)·신뢰도 ≥ MIN_CONF인 규칙
+  p <- pairs_all[pairs_all$i != pairs_all$j & pairs_all$x >= max(floor, support * n_baskets), ]
+  p[p$x / item_n[p$i] >= MIN_CONF, ]
+}
+SUPPORT_USED <- MIN_SUPPORT
+pr <- find_rules(SUPPORT_USED)
+while (nrow(pr) == 0 && SUPPORT_USED * n_baskets > 2) {  # 규칙이 없으면 지지도를 반씩 낮춤 (두 장바구니에서 함께 나온 쌍까지)
+  SUPPORT_USED <- SUPPORT_USED / 2
+  pr <- find_rules(SUPPORT_USED, 2)
+}
 conf <- pr$x / item_n[pr$i]
-pr <- pr[conf >= MIN_CONF, ]; conf <- conf[conf >= MIN_CONF]
 lift <- conf / (item_n[pr$j] / n_baskets)
-cat("장바구니", n_baskets, "개에서 규칙", nrow(pr), "개\n")
+cat("장바구니", n_baskets, "개에서 규칙", nrow(pr), "개 (지지도 >=", signif(SUPPORT_USED, 3), ")\n")
 C <- matrix(0, n_items, n_items)
 C[cbind(pr$i, pr$j)] <- conf  # C[A, B] = 신뢰도(A → B)
 score <- function(rows) {

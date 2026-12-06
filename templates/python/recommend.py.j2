@@ -245,8 +245,9 @@ for ep in range(EPOCHS):
         np.add.at(dX, u, LR * (g[:, None] * (qi - qj) - REG * xu))
         dY = np.zeros_like(Y)
         np.add.at(dY, np.r_[i, j], LR * np.vstack([g[:, None] * xu - REG * qi, -g[:, None] * xu - REG * qj]))
-        X += dX
-        Y += dY
+        # 한 묶음에서 같은 사용자·상품이 1/LR번보다 많이 나오면 더한 경사를 그만큼 줄임 (학습률·규제가 클 때 값이 튀며 발산하지 않게)
+        X += dX * (1 / np.maximum(1.0, LR * np.bincount(u, minlength=n_users)))[:, None]
+        Y += dY * (1 / np.maximum(1.0, LR * np.bincount(np.r_[i, j], minlength=n_items)))[:, None]
     print(f"[진행 {30 + int(40 * (ep + 1) / EPOCHS)}%] BPR {ep + 1}/{EPOCHS}회", flush=True)
 
 
@@ -426,13 +427,27 @@ n_baskets = len(bidx)
 BI = sparse.csr_matrix((np.ones(len(bk)), (bk["_basket"].map(bidx), bk[ITEM].map(iidx))), shape=(n_baskets, n_items))
 item_n = np.asarray(BI.sum(axis=0)).ravel()
 pair = (BI.T @ BI).tocoo()
-keep = (pair.row != pair.col) & (pair.data >= MIN_SUPPORT * n_baskets)
-a, b, n_ab = pair.row[keep], pair.col[keep], pair.data[keep]
-conf = n_ab / item_n[a]
-ok = conf >= MIN_CONF
-a, b, n_ab, conf = a[ok], b[ok], n_ab[ok], conf[ok]
+
+
+def find_rules(support, floor=0):
+    """지지도 ≥ support(낮춘 경우엔 두 장바구니 이상)·신뢰도 ≥ MIN_CONF인 규칙 (A, B, 함께 담긴 수, 신뢰도)."""
+    keep = (pair.row != pair.col) & (pair.data >= max(floor, support * n_baskets))
+    a, b, n_ab = pair.row[keep], pair.col[keep], pair.data[keep]
+    conf = n_ab / item_n[a]
+    ok = conf >= MIN_CONF
+    return a[ok], b[ok], n_ab[ok], conf[ok]
+
+
+SUPPORT_USED = MIN_SUPPORT
+a, b, n_ab, conf = find_rules(SUPPORT_USED)
+while len(a) == 0 and SUPPORT_USED * n_baskets > 2:  # 규칙이 하나도 없으면 지지도를 반씩 낮춤 (두 장바구니에서 함께 나온 쌍까지)
+    SUPPORT_USED /= 2
+    a, b, n_ab, conf = find_rules(SUPPORT_USED, 2)
+if SUPPORT_USED < MIN_SUPPORT:
+    print(f"지지도 {MIN_SUPPORT:g}로는 규칙이 없어 {SUPPORT_USED:.3g}까지 낮췄습니다")
 lift = conf / (item_n[b] / n_baskets)
-print(f"장바구니 {n_baskets:,}개에서 규칙 {len(a):,}개 (지지도 ≥ {MIN_SUPPORT:g}, 신뢰도 ≥ {MIN_CONF:g})")
+BASKET_SIZE = float(item_n.sum() / max(n_baskets, 1))  # 장바구니당 평균 상품 수
+print(f"장바구니 {n_baskets:,}개(평균 {BASKET_SIZE:.2f}개 상품)에서 규칙 {len(a):,}개 (지지도 ≥ {SUPPORT_USED:.3g}, 신뢰도 ≥ {MIN_CONF:g})")
 C = sparse.csr_matrix((conf, (a, b)), shape=(n_items, n_items)).toarray()  # C[A, B] = 신뢰도(A → B)
 
 
@@ -548,6 +563,8 @@ recommend["rules"] = [{"antecedent": str(items[a[i]]), "consequent": str(items[b
                        "confidence": float(conf[i]), "lift": float(lift[i]), "count": int(n_ab[i])} for i in order]
 recommend["n_rules"] = int(len(a))
 recommend["n_baskets"] = n_baskets
+recommend["support_used"] = float(SUPPORT_USED)
+recommend["basket_size"] = BASKET_SIZE
 users_with_rules = int(sum(bool(((C[B[r].indices].max(axis=0) if B[r].nnz else np.zeros(n_items)) > 0)[~B[r].toarray().ravel().astype(bool)].any())
                            for r in eval_users))  # 이미 산 상품을 빼고도 규칙으로 고를 상품이 남은 사용자
 recommend["rule_users"] = users_with_rules  # 규칙으로 추천받은 검증 사용자 (나머지는 인기 순)

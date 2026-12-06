@@ -8,6 +8,9 @@ ITERS <- {{ hp.iterations }}  # 번갈아 푸는 횟수
 {% if m in ("svd_rating", "svdpp") %}
 FACTORS <- {{ hp.factors }}  # 숨은 취향 축의 개수
 {% endif %}
+{% if m == "svd_rating" %}
+REG_F <- {{ hp.reg_factors }}  # 취향 축 규제 (편향 규제 REG와 따로)
+{% endif %}
 {% if m == "svdpp" %}
 LR <- {{ hp.lr }}  # 학습률
 {% elif m == "knn_baseline" %}
@@ -131,7 +134,7 @@ predict_ui <- function(u, i) mu + bu[u] + bi[i] + rowSums(Z[u, , drop = FALSE] *
 # 시작값: 난수 대신 정해진 작은 값 (황금비 수열) -- Python과 같은 시작점
 Q <- matrix(0.1 * ((seq_len(n_items * FACTORS) * 0.6180339887498949) %% 1 - 0.5), nrow = n_items, ncol = FACTORS, byrow = TRUE)
 P <- matrix(0, n_users, FACTORS)
-I1 <- REG * diag(FACTORS + 1)
+I1 <- diag(c(rep(REG_F, FACTORS), REG))  # 축은 REG_F, 편향은 REG로 누름
 for (it in seq_len(ITERS)) {
   Qa <- cbind(Q, 1)  # 상품 축 + 1(사용자 편향 자리)
   for (u in seq_len(n_users)) {
