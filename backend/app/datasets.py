@@ -85,7 +85,9 @@ def save_upload(src: Path, original_name: str) -> dict:
 # ---------------------------------------------------------------- 예제
 @lru_cache(maxsize=1)
 def example_catalog() -> list[dict]:
-    return yaml.safe_load((EXAMPLES_DIR / "catalog.yaml").read_text(encoding="utf-8"))
+    """예제 목록. 데이터 파일이 없는 예제는 뺀다 -- 재배포가 금지된 데이터(무비렌즈)는 저장소에 넣지 않고 각자 컴퓨터에만 둠 (local_only)."""
+    cat = yaml.safe_load((EXAMPLES_DIR / "catalog.yaml").read_text(encoding="utf-8"))
+    return [e for e in cat if not e.get("local_only") or (EXAMPLES_DIR / e["file"]).exists()]
 
 
 def fix_example_paths() -> None:

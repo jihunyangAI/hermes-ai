@@ -557,6 +557,30 @@
   hyperparams: {}
   description: 멕시코 산루이스포토시 등지의 식당 130곳에 고객 138명이 준 평점 1,161건 (0 = 별로, 1 = 보통, 2 = 좋음). 평점 20%를 숨기고 맞히는 RMSE를 '전체 평균으로 예측'한 기준선과 비교합니다. 평점이 사용자당 8개 남짓으로 적어, 사용자·상품 편향 모델과 RMSE가 비슷하게 나옵니다 — 두 모델을 비교해 '취향 축'이 더하는 몫을 확인해 보세요.
   source: "Vargas-Govea, González-Serna & Ponce-Medellín (2011), UCI Machine Learning Repository — Restaurant & consumer data (CC BY 4.0)"
+- id: movielens_topk
+  name: 무비렌즈 영화 추천 (EASE)
+  file: movielens_small.csv
+  local_only: true  # 재배포 금지 데이터 -- 파일이 있는 컴퓨터에서만 목록에 나옴
+  task: recommend
+  target: movie
+  group: user_id
+  features: [watched_at]
+  algorithm: ease
+  hyperparams: { k: 10 }
+  description: 무비렌즈 사용자 610명이 영화 1,297편에 남긴 평점 기록 67,898건 (평점 20개 이상인 영화만). 사용자마다 마지막으로 평가한 영화를 숨기고 '다음에 볼 영화'를 맞힙니다. 사용자별 기록이 길어(중앙값 42개 시점) 순서 모델(마르코프 전이·SASRec)이 강하게 나옵니다 — EASE·ALS·LightGCN·SASRec과 NDCG@10을 비교해 보세요.
+  source: "Harper & Konstan (2015), The MovieLens Datasets: History and Context. ACM TiiS — GroupLens ml-latest-small. 평점 20개 이상인 영화만. 연구·개인 용도로만 쓸 수 있고 재배포 금지라 저장소에는 넣지 않음(이 컴퓨터에만 있음)"
+- id: movielens_rating
+  name: 무비렌즈 영화 평점 예측 (SVD++)
+  file: movielens_small.csv
+  local_only: true  # 재배포 금지 데이터 -- 파일이 있는 컴퓨터에서만 목록에 나옴
+  task: recommend
+  target: movie
+  group: user_id
+  features: [rating]
+  algorithm: svdpp
+  hyperparams: {}
+  description: 같은 무비렌즈 기록으로 평점(0.5~5점)을 예측합니다. 평점 20%를 숨기고 RMSE를 봅니다. 편향 모델·SVD·KNN 기준선과 비교해 보세요.
+  source: "Harper & Konstan (2015), The MovieLens Datasets: History and Context. ACM TiiS — GroupLens ml-latest-small. 평점 20개 이상인 영화만. 연구·개인 용도로만 쓸 수 있고 재배포 금지라 저장소에는 넣지 않음(이 컴퓨터에만 있음)"
 - id: retail_weekly
   name: 지역×상품 주별 판매 예측 (전역 LightGBM)
   file: retail_weekly.csv

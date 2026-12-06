@@ -13,3 +13,6 @@ __pycache__/
 /predictions/
 .Rhistory
 .omc/
+
+# 재배포 금지 예제 데이터 (무비렌즈) -- 각자 컴퓨터에만
+/examples/movielens_small.csv

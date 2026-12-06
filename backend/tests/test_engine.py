@@ -2907,3 +2907,27 @@ def test_data_quality_review_cases():
     assert cl["task"] == "classification" and cl["algorithm"] == "logistic_regression" and cl["features"] == ["a", "b", "a_결측2"]
     cols = {c["name"]: c for c in new["profile"]["columns"]}
     assert cols["a_결측"]["stats"]["min"] == 7 and cols["a_결측2"]["stats"]["max"] == 1
+
+
+def test_local_only_examples(monkeypatch, tmp_path):
+    """재배포 금지 예제(local_only)는 데이터 파일이 있을 때만 목록에 나오고, 있으면 기본 설정 그대로 실행된다."""
+    from app import datasets
+    ids = {e["id"] for e in client.get("/api/examples").json()}
+    have = (datasets.EXAMPLES_DIR / "movielens_small.csv").exists()
+    assert ("movielens_topk" in ids) == have and ("movielens_rating" in ids) == have
+    if have:
+        for exid, metric in (("movielens_topk", "ndcg_vs_popularity"), ("movielens_rating", "skill")):
+            body = client.post(f"/api/examples/{exid}").json(); ex = body["example"]
+            exp = client.post("/api/experiments", json={"dataset_id": body["profile"]["dataset"]["id"], "algorithm_id": ex["algorithm"],
+                                                        "target": ex["target"], "group": ex["group"], "features": ex["features"],
+                                                        "hyperparams": ex["hyperparams"]}).json()
+            assert exp["status"] == "success" and exp["result"]["metrics"][metric] > 0.1, exp.get("error")
+    # 파일이 없는 컴퓨터(저장소를 새로 받은 경우)에서는 목록에서 빠짐
+    monkeypatch.setattr(datasets, "EXAMPLES_DIR", tmp_path)
+    (tmp_path / "catalog.yaml").write_text((Path(__file__).parents[2] / "examples" / "catalog.yaml").read_text(encoding="utf-8"), encoding="utf-8")
+    datasets.example_catalog.cache_clear()
+    try:
+        assert not [e for e in datasets.example_catalog() if e.get("local_only")]
+    finally:
+        monkeypatch.undo()
+        datasets.example_catalog.cache_clear()
