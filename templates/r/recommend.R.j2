@@ -16,6 +16,23 @@ NGRAM <- {{ hp.ngram }}  # 상품명을 단어 몇 개 묶음까지 볼지 (1 = 
 {% elif m == "assoc_rules" %}
 MIN_SUPPORT <- {{ hp.min_support }}  # 규칙에 든 두 상품이 함께 담긴 장바구니 비율의 최솟값
 MIN_CONF <- {{ hp.min_confidence }}  # 신뢰도 최솟값: A를 담은 장바구니 중 B도 담은 비율
+{% elif m == "user_cf" %}
+NEIGHBORS <- {{ hp.neighbors }}  # 사용자마다 남길 가장 비슷한 사용자 수
+{% elif m == "ease" %}
+LAMBDA <- {{ hp.reg }}  # 규제 λ (클수록 상품 사이 가중치가 작고 고르게)
+{% elif m == "rp3beta" %}
+ALPHA <- {{ hp.alpha }}  # 걸음 확률의 거듭제곱
+BETA <- {{ hp.beta }}  # 도착 상품 인기의 거듭제곱으로 나눔
+NEIGHBORS <- {{ hp.neighbors }}  # 상품마다 남길 가장 강하게 이어진 상품 수
+{% elif m == "bpr" %}
+FACTORS <- {{ hp.factors }}  # 숨은 취향 축의 개수
+LR <- {{ hp.lr }}  # 학습률
+REG <- {{ hp.reg }}  # 규제
+EPOCHS <- {{ hp.epochs }}  # 전체 구매 기록을 몇 번 훑을지
+BATCH <- 1024  # 한 번에 경사를 더하는 묶음 수
+{% elif m == "hybrid" %}
+NGRAM <- {{ hp.ngram }}  # 상품명을 단어 몇 개 묶음까지 볼지
+TEXT_WEIGHT <- {{ hp.text_weight }}  # 상품 유사도에서 이름(글) 유사도의 비중
 {% endif %}
 
 {% include "r/_load.j2" %}
@@ -138,9 +155,94 @@ for (it in seq_len(ITERS)) {
   cat("[진행 ", 30 + as.integer(40 * it / ITERS), "%] ALS ", it, "/", ITERS, "회\n", sep = ""); flush.console()
 }
 score <- function(rows) X[rows, , drop = FALSE] %*% t(Y)
-{% elif m == "content_based" %}
+{% elif m == "user_cf" %}
 
-# 4. 콘텐츠 기반: 상품 이름의 단어 TF-IDF (scikit-learn TfidfVectorizer 기본값과 같은 계산)
+# 4. 사용자 기반 협업 필터링: 산 상품이 많이 겹치는 사용자일수록 비슷함 (코사인 유사도)
+unorm <- sqrt(rowSums(B)); unorm[unorm == 0] <- 1
+score <- function(rows) {
+  S <- as.matrix(tcrossprod(B[rows, , drop = FALSE], B)) / outer(unorm[rows], unorm)
+  S[cbind(seq_along(rows), rows)] <- 0  # 자기 자신은 이웃에서 뺌
+  if (NEIGHBORS < n_users) {  # 가장 비슷한 NEIGHBORS명만 남김
+    cut <- apply(S, 1, function(v) sort(v, decreasing = TRUE)[NEIGHBORS])
+    S[sweep(S, 1, cut, "<")] <- 0
+  }
+  as.matrix(S %*% B)
+}
+{% elif m == "ease" %}
+
+# 4. EASE (Steck 2019): G = BᵀB + λI, P = G⁻¹, W = −P ÷ (열마다 P의 대각값), 대각 = 0 (닫힌 해)
+G <- as.matrix(crossprod(B)) + LAMBDA * diag(n_items)
+P <- solve(G)
+W <- -sweep(P, 2, diag(P), "/")
+diag(W) <- 0
+score <- function(rows) as.matrix(B[rows, , drop = FALSE] %*% W)
+{% elif m == "rp3beta" %}
+
+# 4. RP3β (Paudel 외 2017): 사용자 → 상품 → 사용자 → 상품 세 걸음 확률 (ALPHA제곱), 도착 상품 인기^BETA로 나눔
+deg_u <- rowSums(B)
+Pui <- as(Diagonal(x = 1 / pmax(deg_u, 1)) %*% B, "CsparseMatrix"); Pui@x <- Pui@x^ALPHA
+Piu <- as(Diagonal(x = 1 / pmax(popularity, 1)) %*% t(B), "CsparseMatrix"); Piu@x <- Piu@x^ALPHA
+W <- sweep(as.matrix(Piu %*% Pui), 2, pmax(popularity, 1)^BETA, "/")
+diag(W) <- 0
+if (NEIGHBORS < n_items) {  # 출발 상품마다 가장 강하게 이어진 NEIGHBORS개만 남김
+  cut <- apply(W, 1, function(v) sort(v, decreasing = TRUE)[NEIGHBORS])
+  W[sweep(W, 1, cut, "<")] <- 0
+}
+score <- function(rows) as.matrix(B[rows, , drop = FALSE] %*% W)
+{% elif m == "bpr" %}
+
+# 4. BPR (Rendle 외 2009): '산 상품 점수 > 안 산 상품 점수'가 되도록 순위를 직접 배우는 행렬 분해
+#    시작값·처리 순서·'안 산 상품' 고르기는 Python과 같은 정해진 수열 → 같은 순서로 학습
+PHI <- 0.6180339887498949; PLASTIC <- 0.7548776662466927; G3 <- 0.5698402909980532
+sb <- summary(as(B, "generalMatrix"))
+sb <- sb[order(sb$i, sb$j), ]  # 구매 기록(사용자, 상품) -- 사용자 순 → 상품 순
+pu <- sb$i; pi <- sb$j; npos <- length(pi)
+X <- matrix(0.1 * (((seq_len(n_users * FACTORS) + n_items * FACTORS) * PHI) %% 1 - 0.5), n_users, FACTORS, byrow = TRUE)
+Y <- matrix(0.1 * ((seq_len(n_items * FACTORS) * PHI) %% 1 - 0.5), n_items, FACTORS, byrow = TRUE)
+step <- seq_len(npos)
+for (ep in seq_len(EPOCHS)) {
+  ord <- order((step * PHI + ep * PLASTIC) %% 1, method = "radix")  # 이번 회차의 처리 순서
+  neg <- floor(((step * G3 + ep * PHI) %% 1) * n_items) + 1  # k번째로 처리하는 기록의 '안 산 상품' 후보
+  for (lo in seq(1, npos, by = BATCH)) {
+    k <- lo:min(lo + BATCH - 1, npos)
+    b <- ord[k]; u <- pu[b]; i <- pi[b]; j <- neg[k]
+    valid <- B[cbind(u, j)] == 0  # 고른 상품을 실제로 샀으면 그 묶음은 건너뜀
+    xu <- X[u, , drop = FALSE]; qi <- Y[i, , drop = FALSE]; qj <- Y[j, , drop = FALSE]
+    g <- valid / (1 + exp(rowSums(xu * (qi - qj))))  # 시그모이드(−점수 차)
+    dX <- rowsum(LR * (g * (qi - qj) - REG * xu), u)
+    X[as.integer(rownames(dX)), ] <- X[as.integer(rownames(dX)), ] + dX
+    dY <- rowsum(LR * rbind(g * xu - REG * qi, -g * xu - REG * qj), c(i, j))
+    Y[as.integer(rownames(dY)), ] <- Y[as.integer(rownames(dY)), ] + dY
+  }
+  cat("[진행 ", 30 + as.integer(40 * ep / EPOCHS), "%] BPR ", ep, "/", EPOCHS, "회\n", sep = ""); flush.console()
+}
+score <- function(rows) X[rows, , drop = FALSE] %*% t(Y)
+{% elif m == "markov" %}
+
+# 4. 마르코프 전이 (다음 장바구니): 'A를 담은 다음 장바구니에 B가 있었던 비율', 사용자 점수 = 마지막 장바구니 상품들에서 출발한 비율의 평균
+tb <- unique(train[c(USER, ".t", ITEM)])
+tb$.r <- ave(tb$.t, tb[[USER]], FUN = function(v) match(v, sort(unique(v))))  # 사용자 안에서 몇 번째 장바구니인가
+moves <- merge(data.frame(u = tb[[USER]], r = tb$.r, a = tb[[ITEM]]), data.frame(u = tb[[USER]], r = tb$.r - 1, b = tb[[ITEM]]), by = c("u", "r"))
+Tm <- as.matrix(sparseMatrix(i = match(moves$a, items), j = match(moves$b, items), x = 1, dims = c(n_items, n_items)))
+last_r <- ave(tb$.r, tb[[USER]], FUN = max)
+n_from <- tabulate(match(tb[[ITEM]][tb$.r < last_r], items), nbins = n_items)  # 다음 장바구니가 있는 A의 수
+Tm <- Tm / pmax(n_from, 1)  # T[A, B] = A를 담은 다음 장바구니에 B가 있었던 비율
+last_items <- split(match(tb[[ITEM]][tb$.r == last_r], items), tb[[USER]][tb$.r == last_r])
+cat("장바구니 사이 이동", nrow(moves), "쌍\n")
+score <- function(rows) {
+  out <- matrix(0, length(rows), n_items)
+  for (k in seq_along(rows)) {
+    li <- last_items[[users[rows[k]]]]
+    if (length(li)) out[k, ] <- colMeans(Tm[li, , drop = FALSE])
+  }
+  out
+}
+{% elif m in ("content_based", "hybrid") %}
+
+{% if m == "hybrid" %}
+# 4. 혼합 (협업 + 콘텐츠): 상품 유사도 = (1 − TEXT_WEIGHT) × 협업 코사인 + TEXT_WEIGHT × 이름 TF-IDF 코사인
+#    이름 유사도(콘텐츠 기반):{% else %}
+# 4. 콘텐츠 기반:{% endif %} 상품 이름의 단어 TF-IDF (scikit-learn TfidfVectorizer 기본값과 같은 계산)
 low <- tolower(enc2utf8(items))  # (Python의 NFC 정규화는 R 기본 기능에 없어, 악센트가 따로 저장된 글자는 다르게 나뉠 수 있음)
 # 단어 = 글자·숫자·_가 2개 이상 이어진 것 (Python \w와 같게: 결합 부호는 단어 글자로 보지 않음)
 tokens <- regmatches(low, gregexpr("(?<![\\p{L}\\p{N}_])[\\p{L}\\p{N}_]{2,}(?![\\p{L}\\p{N}_])", low, perl = TRUE))
@@ -155,6 +257,12 @@ rn <- sqrt(rowSums(V^2)); rn[rn == 0] <- 1
 V <- Diagonal(x = 1 / rn) %*% V
 S <- as.matrix(tcrossprod(V))
 diag(S) <- 0
+{% if m == "hybrid" %}
+nrm <- sqrt(popularity); nrm[nrm == 0] <- 1  # 협업 유사도: 같은 사람들이 함께 산 상품일수록 비슷함 (코사인)
+S_cf <- as.matrix(crossprod(B)) / outer(nrm, nrm)
+diag(S_cf) <- 0
+S <- (1 - TEXT_WEIGHT) * S_cf + TEXT_WEIGHT * S
+{% endif %}
 score <- function(rows) as.matrix(B[rows, , drop = FALSE] %*% S)
 {% elif m == "assoc_rules" %}
 
@@ -185,7 +293,7 @@ score <- function(rows) {
 # 5. 평가: 사용자마다 상위 TOP개 (이미 산 상품 제외, 동점은 인기 순 → 그래도 같으면 상품 이름 순)
 TOP <- min(max(K, 20), n_items)
 KS <- c(1, 2, 3, 5, 10, 15, 20, 30, 50); KS <- KS[KS <= TOP]
-CHUNK <- max(1, floor(2e7 / n_items))
+CHUNK <- max(1, floor(2e7 / {% if m == "user_cf" %}max(n_items, n_users){% else %}n_items{% endif %}))
 rank_top <- function(rows, scorer) {
   s <- scorer(rows) + matrix(1e-6 * pop_score, nrow = length(rows), ncol = n_items, byrow = TRUE)
   s[as.matrix(B[rows, , drop = FALSE]) > 0] <- -Inf

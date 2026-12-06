@@ -1,0 +1,77 @@
+id: rp3beta
+part: recommend
+name: RP3β (그래프 무작위 걸음)
+order: 10
+tasks: [recommend]
+input_mode: recommend
+description: 사용자–상품 구매 그래프에서 '사용자 → 산 상품 → 그 상품을 산 사람 → 그 사람이 산 상품'으로 세 걸음 걸을 확률로 추천하고, 인기 상품은 깎아 덜 팔린 상품도 끌어올립니다.
+template: recommend
+max_rows: 1000000
+hyperparameters:
+  - key: k
+    label: 추천 개수 (K)
+    type: int
+    widget: slider
+    default: 10
+    min: 1
+    max: 50
+    step: 1
+    help: 사용자마다 몇 개를 추천할지입니다. 지표(정밀도·재현율·NDCG@K)도 상위 K개로 계산합니다.
+    map: { python: K, r: K }
+  - key: alpha
+    label: 걸음 확률 거듭제곱 (α)
+    type: float
+    widget: slider
+    default: 1.0
+    min: 0.1
+    max: 2.0
+    step: 0.1
+    help: 걸음 확률을 몇 제곱할지입니다. 1보다 크면 확실한 연결을 더 강조합니다.
+    search: [0.5, 1.0, 1.5]
+    map: { python: ALPHA, r: ALPHA }
+  - key: beta
+    label: 인기 감점 (β)
+    type: float
+    widget: slider
+    default: 0.5
+    min: 0.0
+    max: 1.0
+    step: 0.05
+    help: 도착 상품의 인기^β로 나눕니다. 0이면 인기 상품 그대로, 클수록 덜 팔린 상품을 끌어올립니다.
+    search: [0.0, 0.3, 0.5, 0.7]
+    map: { python: BETA, r: BETA }
+  - key: neighbors
+    label: 이웃 상품 수
+    type: int
+    widget: slider
+    default: 100
+    min: 5
+    max: 500
+    step: 5
+    help: 출발 상품마다 가장 강하게 이어진 몇 개만 남길지입니다.
+    map: { python: NEIGHBORS, r: NEIGHBORS }
+references:
+  - { type: paper, title: "Paudel et al. (2017), Updatable, accurate, diverse, and scalable recommendations for interactive applications (RP3β)", url: "https://doi.org/10.1145/2955101" }
+  - { type: paper, title: "Cooper et al. (2014), Random walks in recommender systems: exact computation and simulations", url: "https://doi.org/10.1145/2567948.2579244" }
+  - { type: doc, title: "UCI Online Retail (Chen, 2015) — 예제 데이터, CC BY 4.0", url: "https://archive.ics.uci.edu/dataset/352/online+retail" }
+guide:
+  how: 사용자→상품 걸음 확률(사용자가 산 상품 중 하나를 고를 확률)과 상품→사용자 걸음 확률을 각각 α제곱해 곱한 상품→상품 전이 확률을 만들고, 도착 상품의 인기^β로 나눕니다. 사용자 점수 = 산 상품들에서 출발한 전이 세기의 합.
+  strengths:
+  - 인기 감점(β)으로 정확도와 다양성(커버리지)을 함께 조절합니다
+  - 계산이 빠르고 난수가 없습니다
+  good_when:
+  - 인기 상품만 추천되는 문제를 줄이고 싶을 때
+  - 롱테일 상품이 많은 쇼핑몰
+  weaknesses:
+  - issue: β가 너무 크면 거의 안 팔린 상품이 위로 올라와 정확도가 떨어집니다
+    fix: β를 0.3~0.7 사이에서 비교하세요
+  - issue: 상품 수 × 상품 수 표를 만들어 상품이 아주 많으면 메모리를 많이 씁니다
+    fix: 상품을 5,000개 이하로 줄이세요
+  tries:
+  - β를 0·0.5·0.8로 바꿔 NDCG와 커버리지 비교
+  - 아이템 기반 협업 필터링과 비교
+  params:
+    k: { meaning: 사용자마다 추천하는 상품 수, up: 더 많이 맞히지만(재현율↑) 정밀도는 떨어짐, down: 맨 위 몇 개의 정확도에 집중 }
+    alpha: { meaning: 걸음 확률 거듭제곱, up: 확실한 연결 강조, down: 연결을 고르게 }
+    beta: { meaning: 인기 감점, up: 덜 팔린 상품을 끌어올림 (커버리지↑), down: 인기 상품 위주 }
+    neighbors: { meaning: 상품마다 남기는 이웃 수, up: 넓게 봄, down: 강한 연결만 }

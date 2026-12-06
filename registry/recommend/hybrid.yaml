@@ -1,0 +1,65 @@
+id: hybrid
+part: recommend
+name: 혼합 추천 (협업 + 콘텐츠)
+order: 14
+tasks: [recommend]
+input_mode: recommend
+needs_text: true  # 상품 열이 이름·설명 같은 글이어야 함
+description: "'함께 산 사람' 기준 협업 유사도와 상품 이름 기준 콘텐츠 유사도를 섞어 비슷한 상품을 찾습니다. 기록이 많은 상품은 협업으로, 기록이 적은 상품은 이름으로 보완합니다."
+template: recommend
+max_rows: 1000000
+hyperparameters:
+  - key: k
+    label: 추천 개수 (K)
+    type: int
+    widget: slider
+    default: 10
+    min: 1
+    max: 50
+    step: 1
+    help: 사용자마다 몇 개를 추천할지입니다. 지표(정밀도·재현율·NDCG@K)도 상위 K개로 계산합니다.
+    map: { python: K, r: K }
+  - key: text_weight
+    label: 이름 유사도 비중
+    type: float
+    widget: slider
+    default: 0.3
+    min: 0.0
+    max: 1.0
+    step: 0.05
+    help: 상품 유사도에서 이름(글) 유사도가 차지하는 비중입니다. 0이면 아이템 협업 필터링, 1이면 콘텐츠 기반과 같습니다.
+    search: [0.1, 0.3, 0.5, 0.7]
+    map: { python: TEXT_WEIGHT, r: TEXT_WEIGHT }
+  - key: ngram
+    label: 단어 묶음 길이
+    type: enum
+    options: ["1", "2"]
+    default: "1"
+    help: 1이면 단어 하나씩, 2면 두 단어 묶음(예 'red heart')도 봅니다.
+    map: { python: "TfidfVectorizer(ngram_range)", r: NGRAM }
+references:
+  - { type: paper, title: "Burke (2002), Hybrid recommender systems: Survey and experiments", url: "https://doi.org/10.1023/A:1021240730564" }
+  - { type: paper, title: "Sarwar et al. (2001), Item-based collaborative filtering recommendation algorithms", url: "https://doi.org/10.1145/371920.372071" }
+  - { type: doc, title: "UCI Online Retail (Chen, 2015) — 예제 데이터, CC BY 4.0", url: "https://archive.ics.uci.edu/dataset/352/online+retail" }
+guide:
+  how: 상품 유사도 = (1 − 비중) × 협업 코사인(함께 산 사람 수 ÷ 각 상품 구매자 수의 기하평균) + 비중 × 상품 이름 TF-IDF 코사인. 사용자 점수 = 산 상품들과의 유사도 합.
+  strengths:
+  - 협업 필터링의 정확도와 콘텐츠 기반의 새 상품 대응을 함께 얻습니다
+  - 비중 하나로 두 방식 사이를 조절합니다
+  good_when:
+  - 상품 이름·설명이 내용을 잘 나타낼 때
+  - 기록이 적은 상품이 많을 때
+  weaknesses:
+  - issue: 상품 열이 이름이 아니라 ID면 쓸 수 없습니다
+    fix: 아이템 기반 협업 필터링을 쓰세요
+  - issue: 비중을 잘못 고르면 두 방식 중 나은 쪽보다 못할 수 있습니다
+    fix: 자동 탐색이나 0.1·0.3·0.7을 비교하세요
+  tries:
+  - 아이템 기반·콘텐츠 기반과 NDCG@K 비교
+  - 이름 유사도 비중 0.1·0.5 비교
+  params:
+    k: { meaning: 사용자마다 추천하는 상품 수, up: 더 많이 맞히지만(재현율↑) 정밀도는 떨어짐, down: 맨 위 몇 개의 정확도에 집중 }
+    text_weight: { meaning: 이름 유사도 비중, up: 이름이 비슷한 상품 위주, down: 함께 산 상품 위주 }
+    ngram:
+      meaning: 단어 묶음 길이
+      options: { "1": 단어 하나씩, "2": 두 단어 묶음까지 }

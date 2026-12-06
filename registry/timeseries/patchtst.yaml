@@ -1,0 +1,146 @@
+id: patchtst
+part: timeseries
+name: PatchTST (시계열 트랜스포머)
+order: 4
+tasks: [forecast]
+input_mode: timeseries
+description: 최근 구간을 짧은 조각(패치)으로 잘라 문장의 단어처럼 트랜스포머에 넣고, 앞으로 여러 시점을 한 번에 예측하는 딥러닝 시계열 모델입니다(2023). Python 전용이며 처음 쓸 때 PyTorch 설치가 필요합니다. 짧은 시계열(수백 시점)에서는 ARIMA·홀트-윈터스보다 약할 수 있어 비교용으로 쓰세요.
+template: timeseries
+requires: [torch]  # 선택 설치 구성요소
+r_support: false  # R 대응 코드 없음 (Python 전용)
+max_rows: 20000
+hyperparameters:
+  - key: season
+    label: 계절 주기
+    type: enum
+    options: [auto, none, "4", "7", "12", "24", "52"]
+    default: auto
+    help: "한 주기의 길이입니다 (월별 12, 분기 4, 일별 7, 시간별 24). 입력 구간 길이(자동)와 비교 기준(단순 예측)에 씁니다."
+    map: { python: PERIOD, r: "(Python 전용)" }
+  - key: lookback
+    label: 입력 구간 (0 = 자동)
+    type: int
+    widget: slider
+    default: 0
+    min: 0
+    max: 512
+    step: 1
+    help: 한 번에 보는 최근 시점 수입니다. 0이면 계절 주기의 두 배(최소 24)로 정하고, 학습 창이 부족하면 줄입니다.
+    map: { python: LOOKBACK, r: "(Python 전용)" }
+  - key: patch_len
+    label: 조각 길이
+    type: int
+    widget: slider
+    default: 8
+    min: 2
+    max: 64
+    step: 1
+    help: 입력을 몇 시점씩 잘라 '단어' 하나로 볼지입니다 (절반씩 겹침). 계절 주기의 절반 정도가 무난합니다.
+    search: [4, 6, 8, 12]
+    map: { python: PATCH, r: "(Python 전용)" }
+  - key: d_model
+    label: 벡터 크기
+    type: enum
+    options: ["16", "32", "64", "128"]
+    default: "32"
+    help: 트랜스포머 안에서 조각 하나를 표현하는 벡터의 크기입니다. 데이터가 짧으면 작게 두세요.
+    map: { python: d_model, r: "(Python 전용)" }
+  - key: layers
+    label: 트랜스포머 층 수
+    type: int
+    widget: slider
+    default: 2
+    min: 1
+    max: 4
+    step: 1
+    help: 자기 주의 집중 층을 몇 개 쌓을지입니다.
+    map: { python: num_layers, r: "(Python 전용)" }
+  - key: dropout
+    label: 드롭아웃
+    type: float
+    widget: slider
+    default: 0.2
+    min: 0.0
+    max: 0.5
+    step: 0.05
+    help: 학습 중 일부 값을 무작위로 꺼 과적합을 줄입니다.
+    map: { python: nn.Dropout, r: "(Python 전용)" }
+  - key: epochs
+    label: 학습 반복 (에포크)
+    type: int
+    widget: slider
+    default: 200
+    min: 10
+    max: 2000
+    step: 10
+    help: 학습 창 전체를 몇 번 학습할지입니다.
+    search: [100, 200, 400]
+    map: { python: EPOCHS, r: "(Python 전용)" }
+  - key: lr
+    label: 학습률
+    type: float
+    widget: slider
+    default: 0.001
+    min: 0.0001
+    max: 0.01
+    step: 0.0001
+    help: Adam 최적화의 학습률입니다.
+    search: [0.0005, 0.001, 0.003]
+    map: { python: "Adam lr", r: "(Python 전용)" }
+  - key: log
+    label: 로그 변환
+    type: bool
+    default: false
+    help: 값이 커질수록 변동 폭도 커지면 로그를 취해 맞춥니다. 예측은 원래 단위로 되돌려 보여 줍니다.
+    map: { python: np.log, r: "(Python 전용)" }
+  - key: horizon
+    label: 미래 예측 기간
+    type: int
+    widget: slider
+    default: 12
+    min: 1
+    max: 120
+    step: 1
+    help: 전체 데이터로 다시 학습한 뒤 마지막 시점 이후 몇 시점을 예측할지입니다.
+    map: { python: HORIZON, r: "(Python 전용)" }
+references:
+  - { type: paper, title: "Nie et al. (2023), A time series is worth 64 words: Long-term forecasting with transformers (PatchTST). ICLR", url: "https://arxiv.org/abs/2211.14730" }
+  - { type: paper, title: "Kim et al. (2022), Reversible instance normalization for accurate time-series forecasting against distribution shift (RevIN). ICLR", url: "https://openreview.net/forum?id=cGDAkQo1C0p" }
+  - { type: paper, title: "Zeng et al. (2023), Are transformers effective for time series forecasting? AAAI", url: "https://arxiv.org/abs/2205.13504" }
+guide:
+  how: 최근 입력 구간을 창마다 평균·표준편차로 정규화(RevIN)한 뒤 길이 P 조각(절반씩 겹침)으로 잘라 선형 변환 + 위치 벡터를 더해 트랜스포머 인코더에 넣고, 모든 조각의 출력을 이어 붙여 앞으로 H시점을 한 번에 예측합니다(직접 다단계 예측). 학습 구간에서 한 시점씩 민 창들로 평균제곱오차를 줄입니다. 예측 구간은 학습 창의 오차로 만들고, 학습 구간 안 예비 검증으로 넓힙니다.
+  strengths:
+  - 긴 시계열·여러 주기가 섞인 패턴에서 강합니다
+  - 앞으로 여러 시점을 한 번에 예측해 오차가 쌓이지 않습니다
+  - 수준이 바뀌어도(정규화) 같은 모양을 알아봅니다
+  good_when:
+  - 수천 시점 이상의 긴 시계열 (시간별 전력·트래픽 등)
+  - ARIMA로 잡기 어려운 복잡한 계절 모양
+  weaknesses:
+  - issue: 짧은 시계열(수백 시점)에서는 학습 창이 적어 ARIMA·홀트-윈터스보다 약하기 쉽습니다
+    fix: 같은 데이터로 ARIMA·홀트-윈터스와 검증 RMSE를 비교하세요
+  - issue: 난수(초기값·드롭아웃)에 따라 결과가 조금씩 달라지고 R 버전이 없습니다
+    fix: 시드를 바꿔 여러 번 실행해 보세요
+  - issue: 추세가 학습 구간 밖으로 크게 벗어나면 따라가지 못할 수 있습니다
+    fix: 로그 변환을 켜거나 추세가 강하면 ARIMA(차분)와 비교하세요
+  tries:
+  - ARIMA·홀트-윈터스·Prophet과 검증 RMSE 비교
+  - 조각 길이 4·12 비교
+  - 학습 반복을 늘리거나 드롭아웃을 바꿔 보기
+  params:
+    season:
+      meaning: 계절 주기
+      options: { auto: 시간 열 간격으로 자동, none: 계절성 없음, "4": 분기, "7": 요일, "12": 월, "24": 시간, "52": 주 }
+    lookback: { meaning: 입력 구간 길이, up: 먼 과거까지 봄 (학습 창은 줄어듦), down: 최근만 봄 }
+    patch_len: { meaning: 조각 길이, up: 큰 모양 단위로 봄, down: 세밀하게 봄 }
+    d_model:
+      meaning: 벡터 크기
+      options: { "16": 아주 작게, "32": 작게, "64": 보통, "128": 크게 }
+    layers: { meaning: 트랜스포머 층 수, up: 복잡한 패턴, down: 빠르고 단순 }
+    dropout: { meaning: 드롭아웃, up: 과적합 줄임, down: 학습 데이터에 꼭 맞춤 }
+    epochs: { meaning: 학습 반복, up: 더 오래 학습, down: 빨리 끝남 }
+    lr: { meaning: 학습률, up: 빨리 배우지만 불안정, down: 안정적이지만 느림 }
+    log:
+      meaning: 로그 변환
+      options: { "True": 변동 폭이 값에 비례할 때, "False": 원래 값 그대로 }
+    horizon: { meaning: 미래 예측 시점 수, up: 더 먼 미래까지, down: 가까운 미래만 }

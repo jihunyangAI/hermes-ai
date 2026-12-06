@@ -1,0 +1,89 @@
+id: knn_baseline
+part: recommend
+name: 평점 예측 — KNN 기준선 (상품 이웃)
+order: 16
+tasks: [recommend]
+input_mode: recommend
+rating: true  # 피처 자리 = 평점 열 (필수)
+description: 사용자·상품 편향(기준선)에 더해, '이 사용자가 비슷한 상품에 기준선보다 후하게 줬나'를 보고 평점을 고칩니다. 넷플릭스 대회 우승 팀(Koren)이 쓴 이웃 방식입니다.
+template: rating
+max_rows: 300000
+hyperparameters:
+  - key: k
+    label: 추천 개수 (K)
+    type: int
+    widget: slider
+    default: 10
+    min: 1
+    max: 50
+    step: 1
+    help: 사용자별 추천 예시에서 예측 평점이 높은 몇 개를 보여 줄지입니다 (지표에는 영향 없음).
+    map: { python: K, r: K }
+  - key: neighbors
+    label: 이웃 상품 수
+    type: int
+    widget: slider
+    default: 40
+    min: 1
+    max: 200
+    step: 1
+    help: 그 사용자가 평가한 상품 중 가장 비슷한 몇 개를 쓸지입니다.
+    search: [10, 20, 40, 80]
+    map: { python: NEIGHBORS, r: NEIGHBORS }
+  - key: shrinkage
+    label: 유사도 줄이기
+    type: float
+    widget: slider
+    default: 100
+    min: 0
+    max: 500
+    step: 5
+    help: 함께 평가한 사용자가 적은 상품 쌍의 유사도를 0 쪽으로 줄이는 세기입니다. 함께 평가한 사용자 수가 이 값보다 훨씬 많으면 거의 영향이 없습니다.
+    search: [10, 50, 100, 200]
+    map: { python: SHRINK, r: SHRINK }
+  - key: reg
+    label: 편향 규제
+    type: float
+    widget: slider
+    default: 3
+    min: 0
+    max: 50
+    step: 0.5
+    help: 평점이 몇 개뿐인 사용자·상품의 편향을 0(평균) 쪽으로 당기는 세기입니다.
+    map: { python: REG, r: REG }
+  - key: iterations
+    label: 반복 횟수
+    type: int
+    widget: slider
+    default: 10
+    min: 1
+    max: 50
+    step: 1
+    help: 기준선(사용자 편향·상품 편향)을 번갈아 고치는 횟수입니다.
+    map: { python: ITERS, r: ITERS }
+references:
+  - { type: paper, title: "Koren (2010), Factor in the neighbors: Scalable and accurate collaborative filtering", url: "https://doi.org/10.1145/1644873.1644874" }
+  - { type: doc, title: "Surprise — KNNBaseline", url: "https://surprise.readthedocs.io/en/stable/knn_inspired.html" }
+  - { type: doc, title: "UCI Restaurant & consumer data (Vargas-Govea et al., 2011) — 예제 데이터, CC BY 4.0", url: "https://archive.ics.uci.edu/dataset/232/restaurant+consumer+data" }
+guide:
+  how: 먼저 기준선(평균 + 사용자 편향 + 상품 편향)을 구하고, 기준선을 뺀 평점끼리의 상관으로 상품 유사도를 잽니다(함께 평가한 사용자가 적으면 줄임). 예측 = 기준선 + 그 사용자가 평가한 가장 비슷한 상품들의 (평점 − 기준선) 가중합 ÷ (유사도 합 + 1) (유사도 > 0만). 분모의 +1은 비슷한 상품이 거의 없을 때 예측이 기준선에 머물게 하는 완충입니다(Surprise의 KNNBaseline에는 없음).
+  strengths:
+  - "'이 상품과 비슷한 ○○를 높게 줬으니'처럼 이유를 설명할 수 있습니다"
+  - 편향 모델이 놓친 개인 취향을 이웃 상품으로 보완합니다
+  good_when:
+  - 사용자마다 평점이 여러 개 있을 때
+  - 상품 수가 수천 개 이하일 때
+  weaknesses:
+  - issue: 평점이 아주 적으면 비슷한 상품을 못 찾아 편향 모델과 같아집니다
+    fix: 편향 모델·SVD와 RMSE를 비교하세요
+  - issue: 상품 수 × 상품 수 표를 만들어 상품이 아주 많으면 느립니다
+    fix: 상품을 5,000개 이하로 줄이거나 SVD를 쓰세요
+  tries:
+  - 편향 모델·SVD·SVD++와 RMSE 비교
+  - 이웃 상품 수 10·80 비교
+  params:
+    k: { meaning: 추천 예시에 보여 줄 상품 수, up: 더 많은 추천 예시, down: 상위 몇 개만 }
+    neighbors: { meaning: 예측에 쓰는 이웃 상품 수, up: 넓게 평균 (안정적), down: 아주 비슷한 상품만 }
+    shrinkage: { meaning: 적게 겹친 상품 쌍의 유사도 줄이기, up: 확실한 유사도만 믿음, down: 적게 겹쳐도 믿음 }
+    reg: { meaning: 편향 규제, up: 평균 쪽으로 강하게, down: 기록에 꼭 맞춤 }
+    iterations: { meaning: 기준선 반복 횟수, up: 더 정확한 편향, down: 빨리 끝남 }

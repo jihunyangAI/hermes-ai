@@ -703,8 +703,8 @@ def _forecast_points(algo_id: str, r: dict, hp: dict):
             issues.append({"issue": f"단순 예측({naive})보다 오차가 {-sk:.0%} 큽니다 → 모형이 패턴을 잘못 잡았거나 검증 구간에 구조 변화가 있습니다.",
                            "fix": "계절 주기·차분·로그 변환 설정을 바꾸거나, 다른 시계열 모델과 비교하세요"})
     cov, sc = m.get("interval_coverage"), fc.get("interval_scale") or {}
-    if algo_id == "prophet" and sc and max(sc.get("test", 1), sc.get("future", 1)) > 1.01:
-        points.append(f"Prophet 자체 예측 구간은 좁게 나오기 쉬워, 실제 오차에 맞게 넓혔습니다: 검증 구간 ×{sc.get('test', 1):.2f} "
+    if algo_id in ("prophet", "patchtst") and sc and max(sc.get("test", 1), sc.get("future", 1)) > 1.01:
+        points.append(f"{'Prophet 자체' if algo_id == 'prophet' else '학습 창의 오차로 만든'} 예측 구간은 좁게 나오기 쉬워, 실제 오차에 맞게 넓혔습니다: 검증 구간 ×{sc.get('test', 1):.2f} "
                       f"(학습 구간 안 예비 검증 기준), 미래 예측 ×{sc.get('future', 1):.2f} (검증 구간 기준).")
     if cov is not None and n_test >= 10:
         inside = round(cov * n_test)
@@ -951,7 +951,15 @@ def _recommend_points(algo_id: str, r: dict, hp: dict):
                            "fix": {"item_cf": "이웃 상품 수를 바꾸거나 행렬 분해(ALS)와 비교하세요",
                                    "als": "숨은 취향 축을 줄이거나(16) 규제를 키워(1) 보세요",
                                    "assoc_rules": "최소 지지도를 낮춰 규칙을 늘리세요",
-                                   "content_based": "상품 이름이 내용을 잘 나타내는지 확인하고, 협업 필터링과 비교하세요"}.get(algo_id, "다른 추천 모델과 비교하세요")})
+                                   "content_based": "상품 이름이 내용을 잘 나타내는지 확인하고, 협업 필터링과 비교하세요",
+                                   "user_cf": "이웃 사용자 수를 바꾸거나 EASE·RP3β와 비교하세요",
+                                   "ease": "규제 λ를 바꿔(10·500) 보세요",
+                                   "rp3beta": "β(인기 낮추기)를 0·1로 바꿔 보세요",
+                                   "bpr": "학습 반복을 늘리거나 자동 탐색으로 학습률·규제를 고르세요",
+                                   "lightgcn": "학습 반복을 늘리거나 임베딩 크기를 줄여 보세요",
+                                   "markov": "사용자마다 장바구니가 여러 번 있는지 확인하고, 순서를 쓰지 않는 EASE와 비교하세요",
+                                   "sasrec": "사용자가 수천 명 이상일 때 강한 모델입니다. 학습 반복을 늘리거나 마르코프 전이와 비교하세요",
+                                   "hybrid": "이름(글) 비중을 0.1·0.6으로 바꿔 보세요"}.get(algo_id, "다른 추천 모델과 비교하세요")})
     cov, bcov = m["coverage"], base.get("coverage")
     points.append(f"커버리지 {_pct(cov)}: 전체 상품 중 한 번이라도 추천된 상품의 비율입니다"
                   + (f" (인기 기반 {_pct(bcov)})." if bcov is not None else " — 모두에게 같은 목록이라 매우 낮습니다." if algo_id == "popularity" else "."))

@@ -26,6 +26,9 @@ logging.getLogger("cmdstanpy").setLevel(logging.WARNING)  # Stan 진행 메시�
 # Windows: cmdstanpy가 tbb.dll을 찾는 명령(where.exe)의 한글 '못 찾음' 메시지에서 멈추지 않도록, Prophet에 들어 있는 TBB 폴더를 PATH에 먼저 넣음
 for _tbb in glob.glob(os.path.join(os.path.dirname(prophet.__file__), "stan_model", "cmdstan-*", "stan", "lib", "stan_math", "lib", "tbb")):
     os.environ["PATH"] = _tbb + os.pathsep + os.environ.get("PATH", "")
+{% elif m == "patchtst" %}
+import torch
+from torch import nn
 {% else %}
 from scipy import optimize
 {% endif %}
@@ -46,6 +49,15 @@ MODE = {{ hp.seasonality_mode|py }}  # 계절이 더해지는지(additive) 곱�
 FOURIER = {{ [hp.fourier_order, (hp.period // 2) or 1]|min }}  # 계절 모양을 그리는 사인·코사인 쌍 수 (주기의 절반까지)
 N_CHANGEPOINTS = {{ hp.n_changepoints }}  # 추세가 꺾일 수 있는 후보 시점 수 (학습 구간 앞 80%에 고르게)
 SEED = {{ seed }}  # 예측 구간 표본의 난수 시드
+{% elif m == "patchtst" %}
+LOOKBACK = {{ hp.lookback_used }}  # 한 번에 보는 최근 시점 수 (입력 구간{{ " — 자동" if not hp.lookback else "" }})
+PATCH = {{ hp.patch_len }}  # 조각 길이 (조각 하나 = 트랜스포머의 '단어' 하나)
+D_MODEL = {{ hp.d_model }}  # 트랜스포머 안의 벡터 크기
+N_LAYERS = {{ hp.layers }}  # 트랜스포머 층 수
+DROPOUT = {{ hp.dropout }}  # 드롭아웃 비율
+EPOCHS = {{ hp.epochs }}  # 학습 반복 수
+LR = {{ hp.lr }}  # 학습률 (Adam)
+SEED = {{ seed }}  # 초기값·학습 순서의 난수 시드
 {% else %}
 TREND = {{ hp.trend|py }}  # 추세 포함
 {% endif %}
@@ -66,6 +78,16 @@ n = len(z)
 n_train = n - N_TEST
 print(f"시계열 {n}시점 → 학습 {n_train} / 검증(마지막) {N_TEST}")
 
+{% if m in ("prophet", "patchtst") %}
+def widen(actual, pred, se):
+    """구간 보정 배율: 실제 오차가 구간 표준오차의 몇 배였는지(제곱평균의 제곱근). 1보다 작으면 넓히지 않고, 10배까지만."""
+    with np.errstate(divide="ignore", invalid="ignore"):
+        r = (actual - pred) / se
+    r = r[np.isfinite(r)]  # 구간 폭이 0인 시점은 뺌
+    return 1.0 if len(r) == 0 else float(min(10.0, max(1.0, np.sqrt(np.mean(r ** 2)))))  # 1~10배
+
+
+{% endif %}
 {% if m == "arima" %}
 
 # 3. ARIMA 적합 함수 (최대우도, 칼만 필터)
@@ -240,14 +262,6 @@ def forecast(m, k0, k1):
     return f["yhat"].to_numpy(), ((f["yhat_upper"] - f["yhat_lower"]) / (2 * stats.norm.ppf(0.975))).to_numpy()
 
 
-def widen(actual, pred, se):
-    """구간 보정 배율: 실제 오차가 구간 표준오차의 몇 배였는지(제곱평균의 제곱근). 1보다 작으면 넓히지 않고, 10배까지만."""
-    with np.errstate(divide="ignore", invalid="ignore"):
-        r = (actual - pred) / se
-    r = r[np.isfinite(r)]  # 구간 폭이 0인 시점은 뺌
-    return 1.0 if len(r) == 0 else float(min(10.0, max(1.0, np.sqrt(np.mean(r ** 2)))))  # 1~10배
-
-
 print("[진행 20%] 모형 적합", flush=True)
 model = fit(z[:n_train])
 pred_z, se_z = forecast(model, n_train, n)
@@ -263,6 +277,80 @@ if k_in >= max(2 * PERIOD, 10):
 raw_se = se_z
 se_z = se_z * SCALE_TEST
 resid = z[:n_train] - fitted
+fitdf = 0
+{% elif m == "patchtst" %}
+# 3. PatchTST (Nie 외 2023): 최근 LOOKBACK시점을 길이 PATCH 조각(절반씩 겹침)으로 잘라 '단어'처럼 트랜스포머에 넣고, 앞으로 H시점을 한 번에 예측
+#    창마다 평균·표준편차로 정규화(RevIN)해 넣고 예측을 되돌림 -- 수준이 달라져도 같은 모양을 배움
+#    학습 데이터 = 학습 구간에서 한 시점씩 밀어 가며 만든 (입력 LOOKBACK시점 → 다음 H시점) 창들
+H = max(N_TEST, HORIZON)
+STRIDE = max(1, PATCH // 2)
+N_PATCH = (LOOKBACK - PATCH) // STRIDE + 1
+torch.set_num_threads(max(1, (os.cpu_count() or 2) // 2))
+
+
+class PatchTST(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.embed = nn.Linear(PATCH, D_MODEL)  # 조각 하나 → 벡터
+        self.pos = nn.Parameter(0.02 * torch.randn(N_PATCH, D_MODEL))  # 조각 위치
+        layer = nn.TransformerEncoderLayer(D_MODEL, 4, 2 * D_MODEL, DROPOUT, batch_first=True, norm_first=True)
+        self.enc = nn.TransformerEncoder(layer, N_LAYERS, enable_nested_tensor=False)
+        self.drop = nn.Dropout(DROPOUT)
+        self.head = nn.Linear(N_PATCH * D_MODEL, H)  # 모든 조각의 출력 → 앞으로 H시점
+
+    def forward(self, x):
+        m, s = x.mean(1, keepdim=True), x.std(1, correction=0, keepdim=True) + 1e-5  # 창마다 정규화 (RevIN)
+        p = ((x - m) / s).unfold(1, PATCH, STRIDE)
+        h = self.enc(self.drop(self.embed(p) + self.pos))
+        return self.head(h.flatten(1)) * s + m
+
+
+def windows(series):
+    k = len(series) - LOOKBACK - H + 1
+    X = np.stack([series[t:t + LOOKBACK] for t in range(k)]) if k > 0 else np.zeros((0, LOOKBACK))
+    Y = np.stack([series[t + LOOKBACK:t + LOOKBACK + H] for t in range(k)]) if k > 0 else np.zeros((0, H))
+    return torch.tensor(X, dtype=torch.float32), torch.tensor(Y, dtype=torch.float32)
+
+
+def fit(series):
+    """series로 학습한 모델과, 학습 창에서의 예측 시점별 오차 제곱평균의 제곱근(구간용 표준오차)."""
+    torch.manual_seed(SEED)
+    X, Y = windows(series)
+    net = PatchTST()
+    opt = torch.optim.Adam(net.parameters(), lr=LR)
+    for ep in range(EPOCHS):
+        net.train()
+        perm = torch.randperm(len(X))
+        for lo in range(0, len(X), 64):
+            b = perm[lo:lo + 64]
+            loss = ((net(X[b]) - Y[b]) ** 2).mean()
+            opt.zero_grad()
+            loss.backward()
+            opt.step()
+    net.eval()
+    with torch.no_grad():
+        E = (Y - net(X)).numpy().astype(float)
+    return net, np.sqrt((E ** 2).mean(axis=0)), E
+
+
+def forecast(net, series):
+    with torch.no_grad():
+        return net(torch.tensor(series[-LOOKBACK:], dtype=torch.float32)[None])[0].numpy().astype(float)
+
+
+print("[진행 20%] 모형 학습", flush=True)
+print(f"입력 {LOOKBACK}시점 → 조각 {N_PATCH}개 (길이 {PATCH}, {STRIDE}시점씩 이동) → 앞으로 {H}시점 · 학습 창 {len(z[:n_train]) - LOOKBACK - H + 1}개")
+model, se_in, E = fit(z[:n_train])
+pred_z, raw_se = forecast(model, z[:n_train])[:N_TEST], se_in[:N_TEST]
+# 예측 구간 보정: 학습 창에서의 오차는 실제보다 작게 나오기 쉬움 → 학습 구간 안에서 마지막 {{ hp.n_test }}시점을 떼어 한 번 더 학습·예측해 보고, 실제 오차에 맞게 넓힘
+k_in = n_train - N_TEST
+SCALE_TEST = 1.0
+if k_in - LOOKBACK - H + 1 >= 8:
+    inner, inner_se, _ = fit(z[:k_in])
+    SCALE_TEST = widen(z[k_in:n_train], forecast(inner, z[:k_in])[:N_TEST], inner_se[:N_TEST])
+    print(f"예측 구간 보정 배율 (학습 구간 안 예비 검증): {SCALE_TEST:.3f}")
+se_z = raw_se * SCALE_TEST
+resid = E[:, 0]  # 학습 창의 한 시점 앞 오차 (시간 순)
 fitdf = 0
 {% endif %}
 
@@ -312,6 +400,16 @@ last = point(final, n - 1, n + 1)["trend"].to_numpy()
 coefficients = [  # 마지막 추세 기울기(시점당 — 미래 예측이 이 기울기로 이어짐)와 실제로 꺾인 변화점 수
     {"term": "trend_slope", "coef": float(last[1] - last[0]), "std_err": None, "p_value": None, "ci_low": None, "ci_high": None},
     {"term": "changepoints_used", "coef": int((np.abs(delta) > 0.01).sum()), "std_err": None, "p_value": None, "ci_low": None, "ci_high": None},
+]
+{% elif m == "patchtst" %}
+final, fse_all, _ = fit(z)
+fz = forecast(final, z)[:HORIZON]
+SCALE_FUTURE = widen(z[n_train:], pred_z, raw_se)  # 미래 구간 배율: 검증 구간에서 실제 오차와 (보정 전) 구간을 견줘 정함
+print(f"예측 구간 보정 배율 (검증 구간 기준, 미래 예측에 적용): {SCALE_FUTURE:.3f}")
+fse = fse_all[:HORIZON] * SCALE_FUTURE
+coefficients = [  # 신경망이라 해석할 계수 대신 구조 정보
+    {"term": "lookback", "coef": int(LOOKBACK), "std_err": None, "p_value": None, "ci_low": None, "ci_high": None},
+    {"term": "n_parameters", "coef": int(sum(p.numel() for p in final.parameters())), "std_err": None, "p_value": None, "ci_low": None, "ci_high": None},
 ]
 {% else %}
 final, fprm = fit(z)
@@ -371,11 +469,11 @@ result = {
         "resid_pacf": [float(v) for v in pacf_vals], "decomp": decomp,
 {% if m == "arima" %}
         "order": list(ORDER), "seasonal_order": list(SEASONAL_ORDER),
-{% elif m == "prophet" %}
+{% elif m in ("prophet", "patchtst") %}
         "interval_scale": {"test": SCALE_TEST, "future": SCALE_FUTURE},
 {% endif %}
     },
-    "versions": {"python": sys.version.split()[0], "statsmodels": statsmodels.__version__, "pandas": pd.__version__{% if m == "prophet" %}, "prophet": prophet.__version__{% endif %}},
+    "versions": {"python": sys.version.split()[0], "statsmodels": statsmodels.__version__, "pandas": pd.__version__{% if m == "prophet" %}, "prophet": prophet.__version__{% elif m == "patchtst" %}, "torch": torch.__version__{% endif %}},
 }
 print("[진행 95%] 결과 정리", flush=True)
 

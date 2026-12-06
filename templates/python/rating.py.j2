@@ -12,8 +12,14 @@ SEED = {{ seed }}
 TEST_SIZE = {{ test_size }}  # 검증용으로 숨길 평점 비율
 REG = {{ hp.reg }}  # 규제: 평점이 적은 사용자·상품의 값을 평균 쪽으로 당기는 세기
 ITERS = {{ hp.iterations }}  # 번갈아 푸는 횟수
-{% if m == "svd_rating" %}
+{% if m in ("svd_rating", "svdpp") %}
 FACTORS = {{ hp.factors }}  # 숨은 취향 축의 개수
+{% endif %}
+{% if m == "svdpp" %}
+LR = {{ hp.lr }}  # 학습률
+{% elif m == "knn_baseline" %}
+NEIGHBORS = {{ hp.neighbors }}  # 예측에 쓸 가장 비슷한 상품 수 (그 사용자가 평가한 상품 중에서)
+SHRINK = {{ hp.shrinkage }}  # 함께 평가한 사용자가 적은 상품 쌍의 유사도를 0 쪽으로 줄이는 세기
 {% endif %}
 
 {% include "python/_load.j2" %}
@@ -76,6 +82,76 @@ for it in range(ITERS):
 
 def predict(u, i):
     return mu + bu[u] + bi[i]
+{% elif m == "knn_baseline" %}
+for it in range(ITERS):  # 기준선(평균 + 사용자 편향 + 상품 편향)부터 구함 -- 편향 모델과 같은 계산
+    bi = np.array([(tr[r] - mu - bu[tu[r]]).sum() / (len(r) + REG) for r in by_item])
+    bu = np.array([(tr[r] - mu - bi[ti[r]]).sum() / (len(r) + REG) for r in by_user])
+
+# 5. KNN-기준선 (Koren 2010, 상품 기반): 예측 = 기준선 + 비슷한 상품에 그 사용자가 준 평점이 기준선보다 얼마나 높았나의 가중평균
+#    상품 유사도 = 기준선을 뺀 평점끼리의 상관 (함께 평가한 사용자 기준), 함께 평가한 사용자가 적으면 SHRINK만큼 0 쪽으로 줄임
+#    가중평균의 분모에 1을 더해, 비슷한 상품이 거의 없을 때 작은 유사도 몇 개가 예측을 크게 흔들지 않게 함
+from scipy import sparse
+
+res = tr - (mu + bu[tu] + bi[ti])  # 기준선을 뺀 평점
+Rres = sparse.csr_matrix((res, (tu, ti)), shape=(n_users, n_items))
+M = sparse.csr_matrix((np.ones(len(tr)), (tu, ti)), shape=(n_users, n_items))
+num = (Rres.T @ Rres).toarray()
+A2 = (Rres.multiply(Rres).T @ M).toarray()  # A2[i, j] = i·j를 함께 평가한 사용자들의 i 잔차 제곱합
+n_common = (M.T @ M).toarray()
+den = np.sqrt(A2 * A2.T)
+shrunk = np.maximum(n_common - 1, 0)
+S = np.divide(num, den, out=np.zeros_like(num), where=den > 0) * np.divide(shrunk, shrunk + SHRINK, out=np.zeros_like(num), where=shrunk > 0)
+np.fill_diagonal(S, 0)
+print(f"[진행 60%] 상품 유사도 계산 (상품 {n_items:,}개)", flush=True)
+
+
+def predict(u, i):
+    u, i = np.asarray(u), np.asarray(i)
+    out = mu + bu[u] + bi[i]
+    for uu in np.unique(u):
+        sel = np.flatnonzero(u == uu)
+        r = by_user[uu]
+        if not len(r):
+            continue
+        S_sub = S[np.ix_(i[sel], ti[r])]  # 예측할 상품 × 그 사용자가 평가한 상품
+        if len(r) > NEIGHBORS:  # 가장 비슷한 NEIGHBORS개만 (동점은 평가 기록 순)
+            keep = np.zeros(S_sub.shape, bool)
+            np.put_along_axis(keep, np.argsort(-S_sub, axis=1, kind="stable")[:, :NEIGHBORS], True, axis=1)
+            S_sub = np.where(keep, S_sub, 0)
+        w = np.maximum(S_sub, 0)  # 비슷한(유사도 > 0) 상품만
+        sw = w.sum(axis=1)
+        out[sel] += (w @ res[r]) / (sw + 1)  # 분모 +1: 이웃 유사도 합이 작으면(근거가 약하면) 기준선 쪽에 머무름
+    return out
+{% elif m == "svdpp" %}
+# 5. SVD++ (Koren 2008): 평점 ≈ 평균 + 사용자 편향 + 상품 편향 + 상품 축 · (사용자 축 + 그 사용자가 평가한 상품들의 '암묵 축' 합 / √개수)
+#    '어떤 상품에 평점을 남겼나' 자체도 취향 정보로 씀. 사용자마다 그 사용자의 평점 전체로 한 번에 경사를 더해 갱신 (순서 고정 → R과 같은 결과)
+#    평점이 1/LR개(기본 약 140개)보다 많은 사용자는 사용자 쪽 경사를 그만큼 나눠 더함
+#    시작값: 상품 축은 정해진 작은 값 (황금비 수열), 사용자 축·암묵 축은 0
+Q = 0.1 * (((np.arange(n_items * FACTORS) + 1) * 0.6180339887498949) % 1 - 0.5).reshape(n_items, FACTORS)
+P = np.zeros((n_users, FACTORS))
+Yi = np.zeros((n_items, FACTORS))
+for it in range(ITERS):
+    for u, r in enumerate(by_user):
+        if not len(r):
+            continue
+        js = ti[r]
+        s = 1 / np.sqrt(len(js))
+        z = P[u] + s * Yi[js].sum(axis=0)
+        q = Q[js]
+        e = tr[r] - (mu + bu[u] + bi[js] + q @ z)  # 이 사용자 평점들의 오차
+        c = 1 / max(1.0, LR * len(js))  # 평점이 아주 많은 사용자는 합친 경사를 줄임 (한 번에 너무 크게 고쳐 발산하지 않게)
+        g = c * (e @ q)
+        bu[u] += LR * (c * e.sum() - REG * bu[u])
+        bi[js] += LR * (e - REG * bi[js])
+        Q[js] += LR * (e[:, None] * z - REG * q)
+        P[u] += LR * (g - REG * P[u])
+        Yi[js] += LR * (s * g - REG * Yi[js])
+    print(f"[진행 {30 + int(40 * (it + 1) / ITERS)}%] SVD++ {it + 1}/{ITERS}회", flush=True)
+Z = np.array([P[u] + (Yi[ti[r]].sum(axis=0) / np.sqrt(len(r)) if len(r) else 0) for u, r in enumerate(by_user)])  # 사용자 최종 취향
+
+
+def predict(u, i):
+    return mu + bu[u] + bi[i] + (Z[u] * Q[i]).sum(axis=-1)
 {% else %}
 # 5. 행렬 분해 (편향 + 숨은 취향 축, ALS): 평점 ≈ 전체 평균 + 사용자 편향 + 상품 편향 + 사용자 축 · 상품 축
 #    사용자 쪽([축, 편향])과 상품 쪽([축, 편향])을 번갈아 규제 최소제곱으로 풂

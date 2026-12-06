@@ -88,7 +88,7 @@ def test_health_and_registry():
     assert client.get("/api/health").json()["status"] == "ok"
     parts = client.get("/api/registry").json()["parts"]
     assert {p["id"] for p in parts} == {"statistics", "machine_learning", "neural_network", "unsupervised", "reduction", "feature", "timeseries", "demand", "recommend", "survival"}
-    assert sum(len(p["algorithms"]) for p in parts) == 53
+    assert sum(len(p["algorithms"]) for p in parts) == 64
 
 
 def test_profile_titanic():
@@ -1357,6 +1357,26 @@ def test_prophet_forecast():
     assert cmp_["verdict"]["level"] in ("match", "close"), cmp_["verdict"]
 
 
+@pytest.mark.skipif(not _has_torch(), reason="PyTorch 미설치")
+def test_patchtst_forecast():
+    """PatchTST: 긴 시계열(CO2 월별)에서 단순 예측보다 낫고, 구간 보정·구조 정보가 나오며, R 버전은 없다."""
+    ex = client.post("/api/examples/mauna_loa_co2").json()
+    e = ex["example"]
+    exp = client.post("/api/experiments", json={"dataset_id": ex["profile"]["dataset"]["id"], "algorithm_id": "patchtst", "target": e["target"],
+                                                "group": e["group"], "features": [], "hyperparams": {"horizon": 12, "epochs": 100}}).json()
+    assert exp["status"] == "success", exp["error"] + exp["log"][-2000:]
+    res = exp["result"]
+    assert res["metrics"]["skill"] > 0.5 and res["versions"]["torch"]
+    fc = res["forecast"]
+    assert len(fc["future"]) == 12 and all(lo <= f <= hi for lo, f, hi in zip(fc["future_lo"], fc["future"], fc["future_hi"]))
+    assert fc["interval_scale"]["test"] >= 1 and 0 <= res["metrics"]["interval_coverage"] <= 1
+    assert {c["term"] for c in res["coefficients"]} == {"lookback", "n_parameters"}
+    # 입력 구간이 학습 창을 남기지 못할 만큼 길면 줄이고 경고
+    r = client.post("/api/experiments/preview", json={"dataset_id": ex["profile"]["dataset"]["id"], "algorithm_id": "patchtst", "target": e["target"],
+                                                     "group": e["group"], "features": [], "hyperparams": {"lookback": 512}}).json()
+    assert any("줄였습니다" in w for w in r["warnings"]), r["warnings"]
+
+
 # ---------------------------------------------------------------- 1단계 코드 리뷰 반영
 @pytest.mark.skipif(not RSCRIPT, reason="Rscript 없음")
 @pytest.mark.parametrize("hp", [{"penalty": "ridge", "alpha": 10}, {"penalty": "elasticnet", "alpha": 0.5, "l1_ratio": 0.5},
@@ -2335,10 +2355,16 @@ def test_demand_future_categories_and_privacy(tmp_path):
 
 
 
-@pytest.mark.parametrize("algo", ["popularity", "item_cf", "als", "assoc_rules", "content_based"])
+REC_TORCH = ("sasrec", "lightgcn")
+
+
+@pytest.mark.parametrize("algo", ["popularity", "item_cf", "als", "assoc_rules", "content_based", "user_cf", "ease", "rp3beta",
+                                  "bpr", "markov", "hybrid", "sasrec", "lightgcn"])
 def test_recommend(algo):
     """온라인 쇼핑몰 예제: 마지막 구매를 숨기고 맞히기. 개인화 모델은 인기 기반보다 나아야 하고, 상품명·고객 ID는 LLM 요약에 없어야 한다."""
     from app import assistant
+    if algo in REC_TORCH and not _has_torch():
+        pytest.skip("PyTorch 미설치")
     ds = _load("online_retail")
     exp = client.post("/api/experiments", json={"dataset_id": ds, "algorithm_id": algo, "target": "item", "group": "customer_id",
                                                 "features": ["invoice_date"], "hyperparams": {}, "test_size": 0.2, "seed": 42}).json()
@@ -2354,11 +2380,12 @@ def test_recommend(algo):
     if algo == "popularity":
         assert r["baseline"] is None and m["coverage"] < 0.1
     else:
-        assert m["ndcg_vs_popularity"] > (0.0 if algo == "als" else 0.1), m
+        # SASRec은 사용자 340명 데이터에서는 인기 기반보다 약함(문서화된 약점) — 실행·형식만 확인
+        assert m["ndcg_vs_popularity"] > {"als": 0.0, "bpr": 0.0, "lightgcn": 0.0, "sasrec": -0.3}.get(algo, 0.1), m
         assert rc["curve"]["baseline_ndcg"]
     if algo == "assoc_rules":
         assert rc["rules"] and all(x["lift"] > 1 and x["confidence"] >= 0.1 for x in rc["rules"]) and rc["rule_users"] > 0
-    if algo in ("item_cf", "content_based"):
+    if algo in ("item_cf", "content_based", "hybrid", "ease", "rp3beta"):
         assert rc["similar"] and rc["similar"][0]["neighbors"]
     assert "NDCG" in exp["hermes"]["headline"] and exp["hermes"]["results"]
     summary = json.dumps(assistant._result_summary(r), ensure_ascii=False)
@@ -2383,6 +2410,10 @@ def test_recommend_validation():
     # 콘텐츠 기반은 상품 열이 글이어야 함 (숫자 ID 거부)
     r = client.post("/api/experiments/preview", json={**base, "algorithm_id": "content_based", "target": "quantity"})
     assert r.status_code == 400 and "글" in r.json()["detail"], r.text
+    # 순서 기반(마르코프·SASRec)은 구매 일시 열이 꼭 있어야 함
+    for algo in ("markov", "sasrec"):
+        r = client.post("/api/experiments/preview", json={**base, "algorithm_id": algo, "features": []})
+        assert r.status_code == 400 and "시간" in r.json()["detail"], r.text
     # 평점 예측: 평점 열은 하나, 수치형
     rb = {**base, "algorithm_id": "bias_baseline"}
     for bad in ([], ["invoice_date"], ["quantity", "unit_price"]):
@@ -2396,8 +2427,16 @@ def test_recommend_validation():
     ("online_retail", "item", "customer_id", [], "content_based"),
     ("online_retail", "item", "customer_id", ["invoice_date"], "als"),
     ("online_retail", "item", "customer_id", [], "assoc_rules"),
+    ("online_retail", "item", "customer_id", ["invoice_date"], "user_cf"),
+    ("online_retail", "item", "customer_id", ["invoice_date"], "ease"),
+    ("online_retail", "item", "customer_id", ["invoice_date"], "rp3beta"),
+    ("online_retail", "item", "customer_id", ["invoice_date"], "bpr"),
+    ("online_retail", "item", "customer_id", ["invoice_date"], "markov"),
+    ("online_retail", "item", "customer_id", [], "hybrid"),
     ("restaurant_ratings", "restaurant", "user_id", ["rating"], "bias_baseline"),
     ("restaurant_ratings", "restaurant", "user_id", ["rating"], "svd_rating"),
+    ("restaurant_ratings", "restaurant", "user_id", ["rating"], "knn_baseline"),
+    ("restaurant_ratings", "restaurant", "user_id", ["rating"], "svdpp"),
 ])
 def test_recommend_r_parity(ex, target, group, feats, algo):
     """추천·평점 예측의 R 코드는 같은 숨긴 기록으로 Python과 소수 여러 자리까지 같아야 한다."""
@@ -2415,7 +2454,7 @@ def test_rating_prediction():
     """식당 평점 예제: 숨긴 평점의 RMSE가 전체 평균 예측보다 낮아야 하고, 식당 이름·사용자 ID는 LLM 요약에 없어야 한다."""
     from app import assistant
     ds = _load("restaurant_ratings")
-    for algo in ("bias_baseline", "svd_rating"):
+    for algo in ("bias_baseline", "svd_rating", "knn_baseline", "svdpp"):
         exp = client.post("/api/experiments", json={"dataset_id": ds, "algorithm_id": algo, "target": "restaurant", "group": "user_id",
                                                     "features": ["rating"], "hyperparams": {}, "test_size": 0.2, "seed": 42}).json()
         assert exp["status"] == "success", exp.get("error", "") + exp.get("log", "")[-2000:]

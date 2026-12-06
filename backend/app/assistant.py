@@ -88,6 +88,8 @@ SYSTEM_PROMPT = """너는 '헤르메스'다. 사용자의 PC에서 동작하는 
      판매가 없는 시점이 많은(0이 많은) 상품 수요는 croston(method sba, 단종 상품이 있으면 tsb), 매번 팔리고 시계열이 많으면 lgbm_global.
      둘을 함께 실행해 백테스트 WAPE로 비교하길 권한다.
      계절성이 뚜렷하면 holt_winters, 해석 가능한 계수·차수 탐색이 필요하면 arima(auto: true)를 쓴다.
+     수천 시점 이상의 긴 시계열(시간별 전력·트래픽)에서 딥러닝과 비교하고 싶으면 patchtst(트랜스포머, PyTorch 필요)를 함께 넣는다
+     (짧은 시계열에선 약하므로 단독으로 쓰지 않는다).
      '사건(사망·이탈·고장·해지)까지 걸린 시간'을 다루면 생존분석(kaplan_meier·cox, input_mode=survival)을 쓴다:
      target에 시간 열(일·개월·가동 시간), group에 사건 여부 열(1/0·참/거짓·'이탈/유지'처럼 두 값), features는
      kaplan_meier면 그룹을 나눌 범주형 열 0~1개, cox면 위험 요인 후보 열들. 아직 사건이 없는 행(중도절단)을 버리지 않으므로
@@ -95,8 +97,11 @@ SYSTEM_PROMPT = """너는 '헤르메스'다. 사용자의 PC에서 동작하는 
      '누가 무엇을 샀나(봤나)' 기록으로 '고객에게 무엇을 추천할까·함께 팔리는 상품'을 다루면 추천(popularity·item_cf·als·assoc_rules,
      input_mode=recommend)을 쓴다: target에 상품 열(상품명·상품 ID), group에 사용자 열(고객 ID), features에는 구매 일시 열
      0~1개(있으면 꼭 넣는다 — 마지막 구매로 검증). 기준선 popularity를 항상 함께 넣고, 설명이 필요하면 item_cf·assoc_rules,
-     표가 매우 희소하면 als. '함께 담기는 상품·묶음 판매'가 목표면 assoc_rules. 상품 열이 상품명·설명 같은 글이면 content_based도 비교한다
-     (ID 열이면 쓰지 않는다). 사용자가 상품에 준 **평점 열**(1~5점 등)이 있고 '평점을 예측'하려면 bias_baseline·svd_rating을 쓰고
+     표가 매우 희소하면 als. 정확도가 중요하면 강한 기준선 ease·rp3beta를 꼭 비교하고(대개 가장 높음), 비슷한 고객 기준 설명은 user_cf,
+     순위 학습 행렬 분해는 bpr, 그래프 신경망은 lightgcn(PyTorch 필요). 구매 일시가 있고 '다음 구매'가 목표면 markov(다음 장바구니,
+     시간 열 필수)·sasrec(트랜스포머, PyTorch 필요, 사용자가 많을 때). '함께 담기는 상품·묶음 판매'가 목표면 assoc_rules.
+     상품 열이 상품명·설명 같은 글이면 content_based·hybrid(협업 + 이름)도 비교한다
+     (ID 열이면 쓰지 않는다). 사용자가 상품에 준 **평점 열**(1~5점 등)이 있고 '평점을 예측'하려면 bias_baseline·svd_rating·svdpp·knn_baseline을 쓰고
      features에 평점 열 하나만 넣는다 (시간 열 아님).
    - hyperparams는 기본값에서 바꿀 것만 적는다. 행이 적으면(수천 행 이하) cv_folds 5를 권한다.
    - model_advice: 이 데이터·목표에 **쓸 수는 있지만 의미가 적은** 알고리즘마다 not_recommended를, 시나리오에 쓴 알고리즘에 recommended를 단다.

@@ -1,0 +1,123 @@
+id: sasrec
+part: recommend
+name: SASRec (트랜스포머 순차 추천)
+order: 13
+tasks: [recommend]
+input_mode: recommend
+needs_time: true  # 구매 순서가 필요해 시간 열 필수
+description: 사용자의 구매 순서를 문장처럼 보고, 트랜스포머(자기 주의 집중)로 다음에 살 상품을 예측합니다. 최근 구매일수록, 순서가 의미 있을수록 강합니다. Python 전용이며 처음 쓸 때 PyTorch 설치가 필요합니다.
+template: recommend
+requires: [torch]  # 선택 설치 구성요소
+r_support: false  # R 대응 코드 없음 (Python 전용)
+max_rows: 500000
+hyperparameters:
+  - key: k
+    label: 추천 개수 (K)
+    type: int
+    widget: slider
+    default: 10
+    min: 1
+    max: 50
+    step: 1
+    help: 사용자마다 몇 개를 추천할지입니다. 지표(정밀도·재현율·NDCG@K)도 상위 K개로 계산합니다.
+    map: { python: K, r: K }
+  - key: dim
+    label: 임베딩 크기
+    type: int
+    widget: slider
+    default: 64
+    min: 16
+    max: 256
+    step: 16
+    help: 상품을 표현하는 벡터의 크기입니다. 기록이 적으면 작게 두세요.
+    search: [32, 64, 128]
+    map: { python: "nn.Embedding(dim)", r: "(Python 전용)" }
+  - key: blocks
+    label: 트랜스포머 층 수
+    type: int
+    widget: slider
+    default: 2
+    min: 1
+    max: 4
+    step: 1
+    help: 자기 주의 집중 층을 몇 개 쌓을지입니다.
+    map: { python: "TransformerEncoder(num_layers)", r: "(Python 전용)" }
+  - key: heads
+    label: 주의 집중 머리 수
+    type: enum
+    options: ["1", "2", "4"]
+    default: "2"
+    help: 여러 관점으로 동시에 앞 구매를 보는 수입니다 (임베딩 크기를 나눌 수 있어야 함).
+    map: { python: nhead, r: "(Python 전용)" }
+  - key: maxlen
+    label: 최근 장바구니 수
+    type: int
+    widget: slider
+    default: 20
+    min: 2
+    max: 100
+    step: 1
+    help: 사용자마다 최근 몇 번의 장바구니(주문)까지 볼지입니다.
+    map: { python: MAXLEN, r: "(Python 전용)" }
+  - key: dropout
+    label: 드롭아웃
+    type: float
+    widget: slider
+    default: 0.2
+    min: 0.0
+    max: 0.6
+    step: 0.05
+    help: 학습 중 일부 값을 무작위로 꺼 과적합을 줄입니다.
+    map: { python: nn.Dropout, r: "(Python 전용)" }
+  - key: epochs
+    label: 학습 반복 (에포크)
+    type: int
+    widget: slider
+    default: 50
+    min: 1
+    max: 300
+    step: 1
+    help: 전체 구매 순서를 몇 번 학습할지입니다.
+    map: { python: EPOCHS, r: "(Python 전용)" }
+  - key: lr
+    label: 학습률
+    type: float
+    widget: slider
+    default: 0.003
+    min: 0.0001
+    max: 0.01
+    step: 0.0001
+    help: Adam 최적화의 학습률입니다.
+    search: [0.001, 0.003, 0.005]
+    map: { python: "Adam lr", r: "(Python 전용)" }
+references:
+  - { type: paper, title: "Kang & McAuley (2018), Self-attentive sequential recommendation (SASRec)", url: "https://arxiv.org/abs/1808.09781" }
+  - { type: paper, title: "Vaswani et al. (2017), Attention is all you need", url: "https://arxiv.org/abs/1706.03762" }
+  - { type: doc, title: "UCI Online Retail (Chen, 2015) — 예제 데이터, CC BY 4.0", url: "https://archive.ics.uci.edu/dataset/352/online+retail" }
+guide:
+  how: 사용자의 최근 구매 상품 순서를 임베딩 + 위치 임베딩으로 바꿔 인과 마스크(앞 구매만 보기)를 건 트랜스포머에 넣고, 각 위치에서 다음 상품을 전체 상품 중 고르는 분류(교차 엔트로피)로 학습합니다. 추천은 마지막 위치의 출력과 상품 임베딩의 내적 순입니다.
+  strengths:
+  - 구매 순서와 최근성을 자동으로 반영합니다
+  - 먼 과거 구매 중 지금과 관련 있는 것에 주의를 집중합니다
+  good_when:
+  - 사용자마다 구매·조회 순서가 길게 쌓인 데이터
+  - 다음 구매가 직전 몇 번의 구매에 달려 있을 때
+  weaknesses:
+  - issue: 기록이 적으면(사용자 수백 명) 고전 모델(EASE·아이템 기반)보다 약하기 쉽습니다
+    fix: 같은 데이터로 EASE·마르코프 전이와 비교하세요
+  - issue: 난수(초기값·드롭아웃)에 따라 결과가 조금씩 달라지고 R 버전이 없습니다
+    fix: 시드를 바꿔 여러 번 실행해 보세요
+  tries:
+  - 마르코프 전이·EASE와 NDCG@K 비교
+  - 학습 반복을 늘리거나 임베딩 크기를 줄여 보기
+  params:
+    k: { meaning: 사용자마다 추천하는 상품 수, up: 더 많이 맞히지만(재현율↑) 정밀도는 떨어짐, down: 맨 위 몇 개의 정확도에 집중 }
+    dim: { meaning: 임베딩 크기, up: 세밀한 표현 (과적합 위험), down: 단순한 표현 }
+    blocks: { meaning: 트랜스포머 층 수, up: 복잡한 순서 패턴, down: 빠르고 단순 }
+    heads:
+      meaning: 주의 집중 머리 수
+      options: { "1": 한 관점, "2": 두 관점, "4": 네 관점 }
+    maxlen: { meaning: 볼 최근 구매 수, up: 오래된 구매까지, down: 최근 구매만 }
+    dropout: { meaning: 드롭아웃, up: 과적합 줄임, down: 학습 데이터에 꼭 맞춤 }
+    epochs: { meaning: 학습 반복, up: 더 오래 학습, down: 빨리 끝남 }
+    lr: { meaning: 학습률, up: 빨리 배우지만 불안정, down: 안정적이지만 느림 }

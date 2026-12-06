@@ -458,6 +458,18 @@ def _timeseries_spec(ds: dict, algo: dict, df: pd.DataFrame, cols: list[str], pa
     if s > 1 and n_train < 2 * s + 2:
         raise SpecError(f"계절 주기 {s}로 맞추려면 학습 구간에 두 주기 이상({2 * s + 2}시점)이 필요합니다 (현재 {n_train}시점). "
                         "계절 주기를 '없음'으로 하거나 더 긴 데이터를 쓰세요.")
+    if algo["id"] == "patchtst":
+        h = max(n_test, hp["horizon"])  # 한 번에 예측하는 길이 (검증 구간과 미래 중 긴 쪽)
+        room = n_train - h + 1 - 8  # 학습 창이 8개 이상 나오는 가장 긴 입력 길이
+        if hp["lookback"] and hp["lookback"] < max(hp["patch_len"], 8):
+            raise SpecError(f"입력 구간({hp['lookback']}시점)은 8시점 이상이고 조각 길이({hp['patch_len']}) 이상이어야 합니다. 입력 구간을 늘리거나 0(자동)으로 두세요.")
+        lookback = min(hp["lookback"] or max(2 * s, 24, 2 * hp["patch_len"]), room)
+        if lookback < max(hp["patch_len"], 8):
+            raise SpecError(f"PatchTST는 '최근 입력 구간 + 앞으로 {h}시점'짜리 학습 창이 8개 이상 필요한데, 학습 구간 {n_train}시점으로는 부족합니다. "
+                            "미래 예측 기간·검증 비율을 줄이거나 더 긴 데이터를 쓰세요.")
+        if hp["lookback"] and lookback < hp["lookback"]:
+            warnings.append(f"입력 구간 {hp['lookback']}시점은 학습 창이 너무 적어져 {lookback}시점으로 줄였습니다.")
+        hp["lookback_used"] = lookback
     features = _exog_features(algo, df, cols, payload, target, time_col, warnings) if algo.get("exog") else []
     if algo["id"] == "lgbm_demand":
         lags, rolls = _demand_lags(s, n_train)
@@ -716,7 +728,7 @@ def _survival_spec(ds: dict, algo: dict, df: pd.DataFrame, cols: list[str], payl
     return Spec(ds, algo, "survival", target, features, event_col, hp, 0.2, 42, warnings, 0, num_features)
 
 
-MAX_REC_ITEMS = 5000  # 상품×상품 표를 메모리에 만드는 모델(아이템 협업 필터링·연관 규칙)의 상품 수 상한
+MAX_REC_ITEMS = 5000  # 상품×상품 표를 메모리에 만드는 모델(아이템 협업 필터링·연관 규칙·EASE 등)의 상품 수 상한
 
 
 def _recommend_spec(ds: dict, algo: dict, df: pd.DataFrame, cols: list[str], payload: dict) -> Spec:
@@ -733,6 +745,8 @@ def _recommend_spec(ds: dict, algo: dict, df: pd.DataFrame, cols: list[str], pay
         return _rating_spec(ds, algo, df, payload, item, user, features)
     if len(features) > 1:
         raise SpecError("시간 열은 하나만 고를 수 있습니다 (구매 일시처럼 순서를 나타내는 열).")
+    if algo.get("needs_time") and not features:
+        raise SpecError(f"{algo['name']}은(는) 구매 순서로 학습해 시간 열(구매 일시)이 필요합니다. 피처 자리에서 시간 열을 고르세요.")
     try:
         test_size = float(payload.get("test_size", 0.2))
         seed = int(payload.get("seed", 42))
@@ -777,7 +791,7 @@ def _recommend_spec(ds: dict, algo: dict, df: pd.DataFrame, cols: list[str], pay
         names = d[item].astype(str)
         if datasets.column_kind(df[item]) == "numeric" or names.str.count(r"[^\W\d_]{2,}").mean() < 1:
             raise SpecError(f"{algo['name']}은(는) 상품 열이 이름·설명 같은 글이어야 합니다. '{item}'은(는) 단어가 거의 없는 ID 열입니다.")
-    if algo["id"] in ("item_cf", "assoc_rules", "content_based") and n_items > MAX_REC_ITEMS:
+    if algo["id"] in ("item_cf", "assoc_rules", "content_based", "ease", "rp3beta", "markov", "hybrid", "sasrec") and n_items > MAX_REC_ITEMS:
         raise SpecError(f"{algo['name']}은(는) 상품 {MAX_REC_ITEMS:,}개 이하에서만 쓸 수 있습니다 (현재 {n_items:,}개). "
                         "구매가 적은 상품을 빼거나 행렬 분해(ALS)를 쓰세요.")
     if n_items > 0.5 * len(d):
@@ -817,6 +831,9 @@ def _rating_spec(ds: dict, algo: dict, df: pd.DataFrame, payload: dict, item: st
         warnings.append(f"사용자 열 '{user}'의 값이 거의 행마다 달라 사용자별 평점이 거의 없습니다. 고객 ID 열이 맞는지 확인하세요.")
     if d.duplicated([user, item]).any():
         warnings.append("같은 사용자가 같은 상품에 평점을 여러 번 준 행이 있습니다. 평균 하나로 합쳐 씁니다 (학습·검증에 나뉘어 답이 새지 않게).")
+    if algo["id"] == "knn_baseline" and d[item].nunique() > 3000:  # 상품×상품 표를 여러 개 만듦
+        raise SpecError(f"{algo['name']}은(는) 상품 3,000개 이하에서만 쓸 수 있습니다 (현재 {d[item].nunique():,}개). "
+                        "평점 행렬 분해(SVD)를 쓰세요.")
     hp = resolve_hyperparams(algo, "recommend", payload.get("hyperparams"))
     return Spec(ds, algo, "recommend", item, features, user, hp, test_size, seed, warnings, 0, [])
 
@@ -931,7 +948,8 @@ def _packages(spec: Spec) -> tuple[str, list[str]]:
     if spec.algo["template"] == "panel":
         return "pandas numpy" + (" lightgbm" if a == "lgbm_global" else ""), ["lightgbm"] if a == "lgbm_global" else []
     if spec.algo["template"] in ("recommend", "rating"):
-        return "pandas numpy scipy" + (" scikit-learn" if a == "content_based" else ""), ["Matrix"] if spec.algo["template"] == "recommend" else []
+        py = "pandas numpy scipy" + (" scikit-learn" if a in ("content_based", "hybrid") else "") + (" torch" if a in ("sasrec", "lightgcn") else "")
+        return py, ["Matrix"] if spec.algo["template"] == "recommend" or a == "knn_baseline" else []
     py = "pandas numpy scikit-learn matplotlib" + {"xgboost": " xgboost", "lightgbm": " lightgbm", "torch_mlp": " torch", "tabnet": " torch pytorch-tabnet"}.get(a, "")
     r = {"decision_tree": ["rpart"], "random_forest": ["ranger"], "xgboost": ["xgboost"], "lightgbm": ["lightgbm"],
          "svm": ["e1071"], "knn": ["kknn"], "linear_model": ["glmnet"], "extra_trees": ["ranger"], "gradient_boosting": ["gbm"],

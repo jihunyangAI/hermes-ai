@@ -1,0 +1,55 @@
+id: ease
+part: recommend
+name: EASE (닫힌 해 선형 추천)
+order: 9
+tasks: [recommend]
+input_mode: recommend
+description: 상품마다 '이 상품을 샀나'를 다른 상품들의 구매 여부로 맞히는 선형 모델을 한 번의 역행렬 계산으로 풉니다. 단순하지만 여러 비교 연구에서 딥러닝 추천과 대등하거나 앞선 강한 기준 모델입니다.
+template: recommend
+max_rows: 1000000
+hyperparameters:
+  - key: k
+    label: 추천 개수 (K)
+    type: int
+    widget: slider
+    default: 10
+    min: 1
+    max: 50
+    step: 1
+    help: 사용자마다 몇 개를 추천할지입니다. 지표(정밀도·재현율·NDCG@K)도 상위 K개로 계산합니다.
+    map: { python: K, r: K }
+  - key: reg
+    label: 규제 (λ)
+    type: float
+    widget: slider
+    default: 100
+    min: 1
+    max: 5000
+    step: 1
+    help: 상품 사이 가중치가 커지지 않게 누르는 세기입니다. 기록이 많을수록 크게(수백~수천) 둡니다.
+    search: [10, 50, 100, 300, 1000]
+    map: { python: LAMBDA, r: LAMBDA }
+references:
+  - { type: paper, title: "Steck (2019), Embarrassingly shallow autoencoders for sparse data (EASE)", url: "https://arxiv.org/abs/1905.03375" }
+  - { type: paper, title: "Dacrema, Cremonesi & Jannach (2019), Are we really making much progress? A worrying analysis of recent neural recommendation approaches", url: "https://arxiv.org/abs/1907.06902" }
+  - { type: doc, title: "UCI Online Retail (Chen, 2015) — 예제 데이터, CC BY 4.0", url: "https://archive.ics.uci.edu/dataset/352/online+retail" }
+guide:
+  how: G = BᵀB + λI의 역행렬 P를 구하고, 가중치 W = −P ÷ (P의 대각값), 대각은 0으로 둡니다(자기 자신으로 자기를 맞히지 못하게). 사용자 점수 = 산 상품 행들의 W 합.
+  strengths:
+  - 반복 학습·난수가 없어 결과가 늘 같고 빠릅니다
+  - 음의 가중치로 '함께 잘 안 사는 상품'도 반영합니다
+  - 협업 필터링 계열에서 정확도가 가장 높은 편입니다
+  good_when:
+  - 상품이 수천 개 이하일 때
+  - 강한 기준 모델이 필요할 때
+  weaknesses:
+  - issue: 상품 수 × 상품 수 역행렬을 계산해 상품이 아주 많으면 느립니다
+    fix: 상품을 5,000개 이하로 줄이세요
+  - issue: 규제(λ)에 성능이 민감합니다
+    fix: 자동 탐색이나 10·100·1000을 비교하세요
+  tries:
+  - 아이템 기반 협업 필터링·ALS와 NDCG@K 비교
+  - 규제를 10·1000으로 바꿔 보기
+  params:
+    k: { meaning: 사용자마다 추천하는 상품 수, up: 더 많이 맞히지만(재현율↑) 정밀도는 떨어짐, down: 맨 위 몇 개의 정확도에 집중 }
+    reg: { meaning: 가중치 규제 세기, up: 인기 상품 위주로 무난하게, down: 세밀한 상품 관계 (과적합 위험) }

@@ -1,0 +1,43 @@
+id: markov
+part: recommend
+name: 마르코프 전이 (다음 장바구니 예측)
+order: 12
+tasks: [recommend]
+input_mode: recommend
+needs_time: true  # 구매 순서가 필요해 시간 열 필수
+description: "'A를 산 다음 주문에 B를 샀다'는 순서 기록으로 다음 구매를 예측합니다. 사용자의 마지막 장바구니에서 이어지기 쉬운 상품을 추천합니다. 시간 열이 필요합니다."
+template: recommend
+max_rows: 1000000
+hyperparameters:
+  - key: k
+    label: 추천 개수 (K)
+    type: int
+    widget: slider
+    default: 10
+    min: 1
+    max: 50
+    step: 1
+    help: 사용자마다 몇 개를 추천할지입니다. 지표(정밀도·재현율·NDCG@K)도 상위 K개로 계산합니다.
+    map: { python: K, r: K }
+references:
+  - { type: paper, title: "Rendle, Freudenthaler & Schmidt-Thieme (2010), Factorizing personalized Markov chains for next-basket recommendation", url: "https://doi.org/10.1145/1772690.1772773" }
+  - { type: paper, title: "Shani, Heckerman & Brafman (2005), An MDP-based recommender system", url: "https://jmlr.org/papers/v6/shani05a.html" }
+  - { type: doc, title: "UCI Online Retail (Chen, 2015) — 예제 데이터, CC BY 4.0", url: "https://archive.ics.uci.edu/dataset/352/online+retail" }
+guide:
+  how: 사용자마다 장바구니(같은 시점의 구매)를 시간 순으로 놓고, 연달은 두 장바구니에서 (앞 상품 A, 다음 상품 B) 쌍을 셉니다. 전이 비율 = A를 담은 다음 장바구니에 B가 있었던 비율. 사용자 점수 = 마지막 장바구니 상품들에서 출발한 전이 비율의 평균.
+  strengths:
+  - 구매 순서(소모품 재구매·세트 상품의 다음 단계)를 잡습니다
+  - 계산이 단순하고 이유를 설명하기 쉽습니다
+  good_when:
+  - 사용자마다 여러 번 주문한 기록이 있을 때
+  - "'다음에 무엇을 살까'가 직전 구매에 달려 있을 때"
+  weaknesses:
+  - issue: 마지막 장바구니만 보므로 오래된 취향은 반영하지 못합니다
+    fix: 아이템 기반 협업 필터링이나 SASRec과 비교하세요
+  - issue: 주문이 한 번뿐인 사용자는 인기 순으로만 추천됩니다
+    fix: 주문이 여러 번인 사용자가 많은 데이터에서 쓰세요
+  tries:
+  - 아이템 기반 협업 필터링과 NDCG@K 비교
+  - SASRec(트랜스포머)과 비교
+  params:
+    k: { meaning: 사용자마다 추천하는 상품 수, up: 더 많이 맞히지만(재현율↑) 정밀도는 떨어짐, down: 맨 위 몇 개의 정확도에 집중 }

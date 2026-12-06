@@ -5,8 +5,14 @@ SEED <- {{ seed }}
 TEST_SIZE <- {{ test_size }}  # 검증용으로 숨길 평점 비율
 REG <- {{ hp.reg }}  # 규제: 평점이 적은 사용자·상품의 값을 평균 쪽으로 당기는 세기
 ITERS <- {{ hp.iterations }}  # 번갈아 푸는 횟수
-{% if m == "svd_rating" %}
+{% if m in ("svd_rating", "svdpp") %}
 FACTORS <- {{ hp.factors }}  # 숨은 취향 축의 개수
+{% endif %}
+{% if m == "svdpp" %}
+LR <- {{ hp.lr }}  # 학습률
+{% elif m == "knn_baseline" %}
+NEIGHBORS <- {{ hp.neighbors }}  # 예측에 쓸 가장 비슷한 상품 수
+SHRINK <- {{ hp.shrinkage }}  # 함께 평가한 사용자가 적은 상품 쌍의 유사도를 0 쪽으로 줄이는 세기
 {% endif %}
 
 {% include "r/_load.j2" %}
@@ -59,6 +65,67 @@ for (it in seq_len(ITERS)) {
   bu <- vapply(by_user, function(r) sum(tr[r] - mu - bi[ti[r]]) / (length(r) + REG), 0)
 }
 predict_ui <- function(u, i) mu + bu[u] + bi[i]
+{% elif m == "knn_baseline" %}
+for (it in seq_len(ITERS)) {  # 기준선(평균 + 사용자 편향 + 상품 편향)부터 구함
+  bi <- vapply(by_item, function(r) sum(tr[r] - mu - bu[tu[r]]) / (length(r) + REG), 0)
+  bu <- vapply(by_user, function(r) sum(tr[r] - mu - bi[ti[r]]) / (length(r) + REG), 0)
+}
+# 5. KNN-기준선 (Koren 2010, 상품 기반): 예측 = 기준선 + 비슷한 상품의 (평점 − 기준선) 가중평균
+library(Matrix)
+res <- tr - (mu + bu[tu] + bi[ti])  # 기준선을 뺀 평점
+Rres <- sparseMatrix(i = tu, j = ti, x = res, dims = c(n_users, n_items))
+M <- sparseMatrix(i = tu, j = ti, x = 1, dims = c(n_users, n_items))
+num <- as.matrix(crossprod(Rres))
+A2 <- as.matrix(crossprod(Rres^2, M))  # A2[i, j] = i·j를 함께 평가한 사용자들의 i 잔차 제곱합
+n_common <- as.matrix(crossprod(M))
+den <- sqrt(A2 * t(A2))
+shrunk <- pmax(n_common - 1, 0)
+S <- ifelse(den > 0, num / den, 0) * ifelse(shrunk > 0, shrunk / (shrunk + SHRINK), 0)
+diag(S) <- 0
+predict_ui <- function(u, i) {
+  out <- mu + bu[u] + bi[i]
+  for (uu in unique(u)) {
+    sel <- which(u == uu); r <- by_user[[uu]]
+    if (!length(r)) next
+    S_sub <- S[i[sel], ti[r], drop = FALSE]
+    if (length(r) > NEIGHBORS) {  # 가장 비슷한 NEIGHBORS개만 (동점은 평가 기록 순)
+      keep <- t(apply(S_sub, 1, function(v) seq_along(v) %in% order(0 - v)[seq_len(NEIGHBORS)]))
+      S_sub[!keep] <- 0
+    }
+    w <- pmax(S_sub, 0)
+    sw <- rowSums(w)
+    out[sel] <- out[sel] + as.vector(w %*% res[r]) / (sw + 1)  # 분모 +1: 근거가 약하면 기준선 쪽에 머무름
+  }
+  out
+}
+{% elif m == "svdpp" %}
+# 5. SVD++ (Koren 2008): 평점 ≈ 평균 + 편향들 + 상품 축 · (사용자 축 + 평가한 상품들의 암묵 축 합 / √개수)
+#    사용자마다 그 사용자의 평점 전체로 한 번에 경사를 더해 갱신 (Python과 같은 순서·같은 시작값)
+Q <- matrix(0.1 * ((seq_len(n_items * FACTORS) * 0.6180339887498949) %% 1 - 0.5), nrow = n_items, ncol = FACTORS, byrow = TRUE)
+P <- matrix(0, n_users, FACTORS)
+Yi <- matrix(0, n_items, FACTORS)
+for (it in seq_len(ITERS)) {
+  for (u in seq_len(n_users)) {
+    r <- by_user[[u]]
+    if (!length(r)) next
+    js <- ti[r]
+    s <- 1 / sqrt(length(js))
+    z <- P[u, ] + s * colSums(Yi[js, , drop = FALSE])
+    q <- Q[js, , drop = FALSE]
+    e <- tr[r] - (mu + bu[u] + bi[js] + as.vector(q %*% z))
+    c <- 1 / max(1, LR * length(js))  # 평점이 아주 많은 사용자는 합친 경사를 줄임 (발산 방지)
+    g <- c * as.vector(crossprod(q, e))
+    bu[u] <- bu[u] + LR * (c * sum(e) - REG * bu[u])
+    bi[js] <- bi[js] + LR * (e - REG * bi[js])
+    Q[js, ] <- Q[js, ] + LR * (outer(e, z) - REG * q)
+    P[u, ] <- P[u, ] + LR * (g - REG * P[u, ])
+    Yi[js, ] <- Yi[js, ] + LR * (matrix(s * g, length(js), FACTORS, byrow = TRUE) - REG * Yi[js, , drop = FALSE])
+  }
+  cat("[진행 ", 30 + as.integer(40 * it / ITERS), "%] SVD++ ", it, "/", ITERS, "회\n", sep = ""); flush.console()
+}
+Z <- matrix(vapply(seq_len(n_users), function(u) { r <- by_user[[u]]; P[u, ] + if (length(r)) colSums(Yi[ti[r], , drop = FALSE]) / sqrt(length(r)) else 0 }, numeric(FACTORS)),
+            ncol = FACTORS, byrow = TRUE)
+predict_ui <- function(u, i) mu + bu[u] + bi[i] + rowSums(Z[u, , drop = FALSE] * Q[i, , drop = FALSE])
 {% else %}
 # 5. 행렬 분해 (편향 + 숨은 취향 축, ALS): 사용자 쪽([축, 편향])과 상품 쪽([축, 편향])을 번갈아 규제 최소제곱으로 풂
 # 시작값: 난수 대신 정해진 작은 값 (황금비 수열) -- Python과 같은 시작점

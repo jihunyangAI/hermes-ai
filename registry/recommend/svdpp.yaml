@@ -1,0 +1,90 @@
+id: svdpp
+part: recommend
+name: 평점 예측 — SVD++ (암묵 피드백 반영)
+order: 17
+tasks: [recommend]
+input_mode: recommend
+rating: true  # 피처 자리 = 평점 열 (필수)
+description: SVD 행렬 분해에 '그 사용자가 어떤 상품들에 평점을 남겼나'라는 정보를 더합니다. 점수 자체뿐 아니라 무엇을 평가했는지도 취향 신호로 씁니다. 넷플릭스 대회에서 가장 정확했던 단일 모델 중 하나입니다.
+template: rating
+max_rows: 300000
+hyperparameters:
+  - key: k
+    label: 추천 개수 (K)
+    type: int
+    widget: slider
+    default: 10
+    min: 1
+    max: 50
+    step: 1
+    help: 사용자별 추천 예시에서 예측 평점이 높은 몇 개를 보여 줄지입니다 (지표에는 영향 없음).
+    map: { python: K, r: K }
+  - key: factors
+    label: 숨은 취향 축 개수
+    type: int
+    widget: slider
+    default: 8
+    min: 1
+    max: 64
+    step: 1
+    help: 사용자·상품을 표현하는 축의 개수입니다. 평점이 적으면 작게(2~8) 두세요.
+    search: [2, 4, 8, 16]
+    map: { python: FACTORS, r: FACTORS }
+  - key: lr
+    label: 학습률
+    type: float
+    widget: slider
+    default: 0.007
+    min: 0.0005
+    max: 0.05
+    step: 0.0005
+    help: 한 번에 값을 얼마나 크게 고칠지입니다.
+    search: [0.003, 0.007, 0.015]
+    map: { python: LR, r: LR }
+  - key: reg
+    label: 규제
+    type: float
+    widget: slider
+    default: 0.05
+    min: 0.0
+    max: 1.0
+    step: 0.005
+    help: 편향·축 값이 커지지 않게 누르는 세기입니다.
+    search: [0.02, 0.05, 0.1, 0.3]
+    map: { python: REG, r: REG }
+  - key: iterations
+    label: 학습 반복 (에포크)
+    type: int
+    widget: slider
+    default: 30
+    min: 1
+    max: 200
+    step: 1
+    help: 모든 사용자를 한 바퀴씩 몇 번 학습할지입니다.
+    map: { python: ITERS, r: ITERS }
+references:
+  - { type: paper, title: "Koren (2008), Factorization meets the neighborhood: a multifaceted collaborative filtering model (SVD++)", url: "https://doi.org/10.1145/1401890.1401944" }
+  - { type: doc, title: "Surprise — SVDpp", url: "https://surprise.readthedocs.io/en/stable/matrix_factorization.html" }
+  - { type: doc, title: "UCI Restaurant & consumer data (Vargas-Govea et al., 2011) — 예제 데이터, CC BY 4.0", url: "https://archive.ics.uci.edu/dataset/232/restaurant+consumer+data" }
+guide:
+  how: 평점 ≈ 평균 + 사용자 편향 + 상품 편향 + 상품 축 · (사용자 축 + 그 사용자가 평가한 상품들의 암묵 축 합 ÷ √개수). 사용자마다 그 사용자의 평점 전체로 경사를 한 번에 더해 고칩니다(순서 고정이라 R과 같은 결과).
+  strengths:
+  - 평점이 적은 사용자도 '무엇을 평가했나'로 취향을 짐작합니다
+  - SVD보다 대체로 RMSE가 조금 낮습니다
+  good_when:
+  - 사용자마다 평가한 상품 목록이 취향을 드러낼 때
+  - SVD보다 한 단계 정확한 모델이 필요할 때
+  weaknesses:
+  - issue: 학습률·규제·반복에 민감하고 SVD보다 느립니다
+    fix: 자동 탐색으로 학습률·규제를 고르세요
+  - issue: 평점이 아주 적으면 편향 모델과 비슷합니다
+    fix: 편향 모델과 RMSE를 비교하세요
+  tries:
+  - SVD·KNN 기준선과 RMSE 비교
+  - 숨은 취향 축 2·16 비교
+  params:
+    k: { meaning: 추천 예시에 보여 줄 상품 수, up: 더 많은 추천 예시, down: 상위 몇 개만 }
+    factors: { meaning: 숨은 취향 축 개수, up: 세밀한 취향 (과적합 위험), down: 큰 경향만 }
+    lr: { meaning: 학습률, up: 빨리 배우지만 불안정, down: 안정적이지만 느림 }
+    reg: { meaning: 규제, up: 단순한 모형, down: 기록에 꼭 맞춤 }
+    iterations: { meaning: 학습 반복, up: 더 오래 학습, down: 빨리 끝남 }
